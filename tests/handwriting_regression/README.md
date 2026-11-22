@@ -43,4 +43,4 @@ Every case also checks that a verified reading is exact.
 Synthetic only: test seeds drawn at random, EMNIST test capitals or
 handwriting fonts under the SIL Open Font License, simulated paper and
 camera. Pages are stored in grayscale, at most 1728 px on the long side
-(JPEG 75), except one page whose mechanism needs the full resolution.
+(JPEG 75), except two pages whose mechanism needs the full resolution.

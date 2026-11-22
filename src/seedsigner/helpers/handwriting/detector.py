@@ -133,7 +133,7 @@ FINGERPRINT_CROPS = (CROP_VARIANTS[0], (0.6, 0.6, 0.5))
 FINGERPRINT_MIN_LENGTH = 2.0
 FINGERPRINT_MAX_LINES = 3
 FINGERPRINT_TAIL = True       # the last piece of the first or last line of a column, far from the word, is tried as the
-                              # fingerprint (« 12. GUARD 2cd9b02c », find_words)
+                              # fingerprint ("12. GUARD 2cd9b02c", find_words)
 TAIL_GAP = 1.5                # heights between the word and that piece, at least
 FINGERPRINT_OPTIONAL_ANY = True  # with a valid count and no line passing the fingerprint thresholds, the one line outside
                               # the words (or tail) passing the loose margin is checked, the list kept if it matches no
@@ -176,7 +176,7 @@ SMALL_HEIGHT = 4.8
 # follow one another, up to the next box of its row, the next column or INK_REACH heights
 INK_REACH = 6.0               # farthest a line is extended on either side, in heights
 INK_GAP = 0.8                 # largest gap between two strokes of one word, in heights (GRID_WORD_GAP: between words)
-INK_DIGIT_GAP = 1.8           # the same for a line tried as the fingerprint (digits written apart: « 0c5 23866 »)
+INK_DIGIT_GAP = 1.8           # the same for a line tried as the fingerprint (digits written apart: "0c5 23866")
 INK_BAND = 0.3                # strokes are looked for this many heights on either side of the center line
 INK_STRIP = 16                # height of a line in the strip analysed, in pixels (the photo is reduced to it)
 INK_LEVEL = 0.5               # ink: darker than this share of the way from the background to the darkest strokes
@@ -197,7 +197,7 @@ BRIDGE_ROLES = False          # (variant) a row across the columns is left out o
 INK_MIN_WORD = 1.0            # ink at least this long (heights) in an empty numbered slot may be a word (anchored_slots)
 
 # A first or last row of a list holding at most this many pieces is tried as the fingerprint when the other words
-# make a valid count (extra_rows: « FP: 1a2b 3c4d »)
+# make a valid count (extra_rows: "FP: 1a2b 3c4d")
 MAX_EXTRA_ROW_PIECES = 3
 
 # Expected duration on a Pi Zero, in seconds (see Progress in __init__.py): network and decoding, reading of a number
@@ -684,7 +684,9 @@ class InkReach:
         # runs, does not); a column next to a dark one (the edge of the sheet) is no stroke either
         inked = mask[top:bottom].sum(0) >= max(2, INK_THICK * rows / 2)
         near = max(1, int(INK_EDGE * rows / 2))
-        dark = np.convolve(dark, np.ones(2 * near + 1), "same") > 0
+        # full convolution cut to the band: "same" returns max(len(dark), kernel) values, longer than a band narrower
+        # than the kernel; on a wider band both give the same values
+        dark = np.convolve(dark, np.ones(2 * near + 1))[near:near + len(dark)] > 0
         # height of the strokes of each column (mean row of its ink, in heights from the center line)
         counts = mask.sum(0)
         middle = np.where(counts > 0, (mask * np.arange(rows)[:, None]).sum(0) / np.maximum(counts, 1), np.nan)
@@ -1016,7 +1018,7 @@ def chained_rows(boxes: list[Box], h: float) -> list[list[Box]]:
 def row_words(boxes: list[Box], chained: bool = False) -> list[list[Box]] | None:
     """
         Words written one after the other along a few rows, without columns
-        (« wide toss supply version motor / pupil toy … »): rows of boxes on
+        ("wide toss supply version motor / pupil toy …"): rows of boxes on
         the same line, split into words where the gap exceeds GRID_WORD_GAP
         heights, read left to right, row after row. Every row but the last
         holds at least MIN_ROW_WORDS words and every word is at least
@@ -1944,7 +1946,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                 if fingerprint(crop):
                     accepted.append((line, crop))
                     break
-        # a fingerprint written on the row of the first or last word of a column, after it (« 12. GUARD 2cd9b02c »):
+        # a fingerprint written on the row of the first or last word of a column, after it ("12. GUARD 2cd9b02c"):
         # the last piece of that line, more than TAIL_GAP heights after the piece before it, is tried as the fingerprint;
         # taken, it is cut off the line (tails: (line, piece, end of the word))
         tails = []

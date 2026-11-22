@@ -1055,6 +1055,41 @@
     "never_false_sure": true
    },
    "accepted_loss": "Accepted loss: the ruled-line threshold of 3 text heights (RULE_TEXT_HEIGHTS) leaves pieces of the slanted printed lines of the boxes in the ink map and reads 16/24 words right here (24/24 and verified before this threshold). Kept for its gains on the wider evaluation sets (simulated abbreviated words: 103 -> 97 exact seeds; real test photos: 52 -> 54 exact seeds, 939 -> 960 words)."
+  },
+  {
+   "id": "s-narrow-ink-band",
+   "fix": "ink columns of a word box narrower than the dark-edge kernel",
+   "source": "synthetic",
+   "image": "images/s-narrow-ink-band.jpg",
+   "rotation": 0,
+   "mechanism": "A word box whose ink band is narrower than the dark-edge kernel: the engine raised an error (array lengths differ) and the page was not read.",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
+   },
+   "expected": {
+    "words": [
+     "uncover",
+     "lamp",
+     "shine",
+     "twice",
+     "furnace",
+     "donor",
+     "basket",
+     "harvest",
+     "nothing",
+     "spell",
+     "unfair",
+     "meat"
+    ],
+    "never_false_sure": true,
+    "verified": true,
+    "status": "valid",
+    "fingerprint": "5078bd3a"
+   }
   }
  ]
 }

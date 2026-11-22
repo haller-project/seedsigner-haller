@@ -1,20 +1,19 @@
 {
- "description": "Haller-1 regression cases: one synthetic page per fix (twin of the private real photo that led to it) or per safety trap, with the reading expected. See README.md.",
+ "description": "Regression cases of the engine: one synthetic page per fix (twin of the real photo that led to it, which is not published) or per safety trap, with the reading expected. See README.md.",
  "cases": [
   {
-   "id": "s-c1-encre-1col",
-   "fix": "C1 (067bff4)",
+   "id": "s-ink-reach-one-column",
+   "fix": "a word only partly covered by the word map is extended along the ink of its row",
    "source": "synthetic",
-   "image": "images/s-c1-encre-1col.jpg",
+   "image": "images/s-ink-reach-one-column.jpg",
    "rotation": 0,
    "mechanism": "Words only partly covered by the word map: without the ink extension, list not found.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position bas",
-    "seed": 45101,
-    "index": 103
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
    },
    "expected": {
     "words": [
@@ -33,23 +32,21 @@
     ],
     "never_false_sure": true
    },
-   "before": "0f4dbf3",
-   "twin_of": "r-c1-dinosaur"
+   "twin_of": "r-ink-reach-dinosaur"
   },
   {
-   "id": "s-c1-encre-introuvable",
-   "fix": "C1 (067bff4)",
+   "id": "s-ink-reach-word-cut-short",
+   "fix": "a word only partly covered by the word map is extended along the ink of its row",
    "source": "synthetic",
-   "image": "images/s-c1-encre-introuvable.jpg",
+   "image": "images/s-ink-reach-word-cut-short.jpg",
    "rotation": 0,
    "mechanism": "A word cut short by the detector: list not found; with the ink of its row, read and verified.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position bas",
-    "seed": 45101,
-    "index": 52
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
    },
    "expected": {
     "words": [
@@ -83,23 +80,21 @@
     "status": "valid",
     "fingerprint": "e0da1ffc"
    },
-   "before": "0f4dbf3",
-   "twin_of": "r-c1-alarm"
+   "twin_of": "r-ink-reach-alarm"
   },
   {
-   "id": "s-c3-empreinte-sous-2col",
-   "fix": "C3 (067bff4)",
+   "id": "s-fingerprint-under-two-columns",
+   "fix": "a fingerprint line across the corridor of two columns is left out before the columns are split",
    "source": "synthetic",
-   "image": "images/s-c3-empreinte-sous-2col.jpg",
+   "image": "images/s-fingerprint-under-two-columns.jpg",
    "rotation": 0,
    "mechanism": "Fingerprint under two columns, closing the corridor between them: columns merged, 12 lines instead of 24.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position bas",
-    "seed": 45101,
-    "index": 17
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
    },
    "expected": {
     "words": [
@@ -133,23 +128,21 @@
     "status": "valid",
     "fingerprint": "edf0b431"
    },
-   "before": "0f4dbf3",
-   "twin_of": "r-c3-empreinte-titre"
+   "twin_of": "r-title-over-columns-fingerprint"
   },
   {
-   "id": "s-c3-empreinte-sous-2col-min",
-   "fix": "C3 (067bff4)",
+   "id": "s-fingerprint-under-two-columns-lowercase",
+   "fix": "a fingerprint line across the corridor of two columns is left out before the columns are split",
    "source": "synthetic",
-   "image": "images/s-c3-empreinte-sous-2col-min.jpg",
+   "image": "images/s-fingerprint-under-two-columns-lowercase.jpg",
    "rotation": 0,
    "mechanism": "Same, in lowercase.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position bas --style font",
-    "seed": 45113,
-    "index": 3
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words, handwriting font"
    },
    "expected": {
     "words": [
@@ -183,23 +176,21 @@
     "status": "valid",
     "fingerprint": "2279edcb"
    },
-   "before": "0f4dbf3",
-   "twin_of": "r-c3-empreinte-titre"
+   "twin_of": "r-title-over-columns-fingerprint"
   },
   {
-   "id": "s-f5-empreinte-souple",
-   "fix": "C9 (2c2a509)",
+   "id": "s-fingerprint-loose-margin",
+   "fix": "a single line outside the words is checked as an optional fingerprint",
    "source": "synthetic",
-   "image": "images/s-f5-empreinte-souple.jpg",
+   "image": "images/s-fingerprint-loose-margin.jpg",
    "rotation": 0,
    "mechanism": "Fingerprint under the list below the strict margin, valid count: right seed left unverified without the optional check.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position bas",
-    "seed": 45101,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
    },
    "expected": {
     "words": [
@@ -233,23 +224,21 @@
     "status": "valid",
     "fingerprint": "025b921e"
    },
-   "before": "a7dfd23",
-   "twin_of": "r-f5-empreinte-crayon"
+   "twin_of": "r-fingerprint-pencil"
   },
   {
-   "id": "s-rt-ordre-sans-numeros",
+   "id": "s-row-order-without-numbers",
    "fix": "order guard and fingerprint",
    "source": "synthetic",
-   "image": "images/s-rt-ordre-sans-numeros.jpg",
+   "image": "images/s-row-order-without-numbers.jpg",
    "rotation": 0,
    "mechanism": "Red team: two columns written row by row, no numbers; reading column by column is a valid seed too. Only the fingerprint tells them apart.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py ordre --empreinte 1",
-    "seed": 45105,
-    "index": 7
+    "tool": "synthetic page drawn for this case",
+    "layout": "order trap, with a fingerprint"
    },
    "expected": {
     "words": [
@@ -273,19 +262,18 @@
    }
   },
   {
-   "id": "s-rt-tronc",
+   "id": "s-words-inside-words",
    "fix": "red team, truncations",
    "source": "synthetic",
-   "image": "images/s-rt-tronc.jpg",
+   "image": "images/s-words-inside-words.jpg",
    "rotation": 0,
    "mechanism": "Red team: pale first letters (illegal/legal, replace/place, boil/oil), a valid wrong seed built in.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py tronc --empreinte 1 --paires tronc.json",
-    "seed": 45106,
-    "index": 14
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -309,19 +297,18 @@
    }
   },
   {
-   "id": "s-rt-jumeaux",
+   "id": "s-look-alike-words",
    "fix": "red team, look-alike words",
    "source": "synthetic",
-   "image": "images/s-rt-jumeaux.jpg",
+   "image": "images/s-look-alike-words.jpg",
    "rotation": 0,
    "mechanism": "Red team: three words each replaceable by a look-alike giving a valid seed (rival/final, party/north, speed/spend).",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_rt.py jumeaux --empreinte 1 --paires jumeaux.json",
-    "seed": 45107,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "pairs of similar words, with a fingerprint"
    },
    "expected": {
     "words": [
@@ -345,19 +332,18 @@
    }
   },
   {
-   "id": "s-pieges-suite-12",
+   "id": "s-fingerprint-numbered-13",
    "fix": "fingerprint traps",
    "source": "synthetic",
-   "image": "images/s-pieges-suite-12.jpg",
+   "image": "images/s-fingerprint-numbered-13.jpg",
    "rotation": 0,
    "mechanism": "Numbered list of 12 words, fingerprint below starting with 13 (continuing the numbers).",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_pieges.py",
-    "seed": 45103,
-    "index": 1
+    "tool": "synthetic page drawn for this case",
+    "layout": "fingerprint traps"
    },
    "expected": {
     "words": [
@@ -381,19 +367,18 @@
    }
   },
   {
-   "id": "s-pieges-deux-fp",
+   "id": "s-two-fingerprints",
    "fix": "fingerprint traps",
    "source": "synthetic",
-   "image": "images/s-pieges-deux-fp.jpg",
+   "image": "images/s-two-fingerprints.jpg",
    "rotation": 0,
    "mechanism": "Two fingerprints, without and with a passphrase.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/redteam/gen_pieges.py --variante deux_fp",
-    "seed": 45110,
-    "index": 56
+    "tool": "synthetic page drawn for this case",
+    "layout": "fingerprint traps, two fingerprints"
    },
    "expected": {
     "words": [
@@ -417,19 +402,18 @@
    }
   },
   {
-   "id": "s-pieges-mot-hex",
+   "id": "s-fingerprint-hex-word",
    "fix": "fingerprint traps",
    "source": "synthetic",
-   "image": "images/s-pieges-mot-hex.jpg",
+   "image": "images/s-fingerprint-hex-word.jpg",
    "rotation": 0,
    "mechanism": "Fingerprint holding a BIP39 word made of the letters a-f.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/redteam/gen_pieges.py",
-    "seed": 45103,
-    "index": 6
+    "tool": "synthetic page drawn for this case",
+    "layout": "fingerprint traps"
    },
    "expected": {
     "words": [
@@ -453,20 +437,18 @@
    }
   },
   {
-   "id": "s-a-bandes",
-   "fix": "A (eb16621)",
+   "id": "s-numbered-bands",
+   "fix": "numbered words in bands of columns read in the order of their numbers",
    "source": "synthetic",
-   "image": "images/s-a-bandes.jpg",
+   "image": "images/s-numbered-bands.jpg",
    "rotation": 0,
    "mechanism": "Numbers in two bands of two columns (1-3 | 4-6, then 7-9 | 10-12), lowercase.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "bandes",
-    "seed": 4467,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, bands"
    },
    "expected": {
     "words": [
@@ -485,24 +467,21 @@
     ],
     "never_false_sure": true
    },
-   "before": "eb16621^",
-   "twin_of": "r-a-bandes"
+   "twin_of": "r-numbered-bands"
   },
   {
-   "id": "s-a-bandes-capitales",
-   "fix": "A (eb16621)",
+   "id": "s-numbered-bands-capitals",
+   "fix": "numbered words in bands of columns read in the order of their numbers",
    "source": "synthetic",
-   "image": "images/s-a-bandes-capitales.jpg",
+   "image": "images/s-numbered-bands-capitals.jpg",
    "rotation": 0,
    "mechanism": "Same in capitals.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "bandes",
-    "seed": 4467,
-    "index": 4
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, bands"
    },
    "expected": {
     "words": [
@@ -521,24 +500,21 @@
     ],
     "never_false_sure": true
    },
-   "before": "eb16621^",
-   "twin_of": "r-a-bandes"
+   "twin_of": "r-numbered-bands"
   },
   {
-   "id": "s-b-rangees",
-   "fix": "rows (eb16621)",
+   "id": "s-rows-of-five",
+   "fix": "words in rows without numbers or aligned columns read row by row",
    "source": "synthetic",
-   "image": "images/s-b-rangees.jpg",
+   "image": "images/s-rows-of-five.jpg",
    "rotation": 0,
    "mechanism": "Words in rows of 5, 5 and 2, no numbers, no aligned columns.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "rangees",
-    "seed": 4467,
-    "index": 4
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, rows"
    },
    "expected": {
     "words": [
@@ -557,24 +533,21 @@
     ],
     "never_false_sure": true
    },
-   "before": "eb16621^",
-   "twin_of": "r-b-rangees"
+   "twin_of": "r-rows-of-five"
   },
   {
-   "id": "s-c-colonnes-serrees",
-   "fix": "box over the next column (eb16621)",
+   "id": "s-tight-numbered-columns",
+   "fix": "a word box reaching over the next column is cut at the corridor",
    "source": "synthetic",
-   "image": "images/s-c-colonnes-serrees.jpg",
+   "image": "images/s-tight-numbered-columns.jpg",
    "rotation": 0,
    "mechanism": "Two tight numbered columns, word 5 touching number 11.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "serrees",
-    "seed": 4467,
-    "index": 9
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, close columns"
    },
    "expected": {
     "words": [
@@ -593,24 +566,21 @@
     ],
     "never_false_sure": true
    },
-   "before": "eb16621^",
-   "twin_of": "r-c-colonnes-serrees"
+   "twin_of": "r-tight-numbered-columns"
   },
   {
-   "id": "s-f12-empreinte-en-bout",
-   "fix": "C8 (2c2a509)",
+   "id": "s-fingerprint-after-last-word",
+   "fix": "a fingerprint written after the first or last word of a column, on its row, is cut off that word and checked",
    "source": "synthetic",
-   "image": "images/s-f12-empreinte-en-bout.jpg",
+   "image": "images/s-fingerprint-after-last-word.jpg",
    "rotation": 0,
    "mechanism": "Fingerprint written right of word 12, on its row.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "fp_bout",
-    "seed": 4467,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, fingerprint at the end"
    },
    "expected": {
     "words": [
@@ -631,24 +601,21 @@
     "fingerprint": "5e2effa4",
     "never_false_sure": true
    },
-   "before": "a7dfd23",
-   "twin_of": "r-f12-empreinte-en-bout"
+   "twin_of": "r-fingerprint-after-last-word"
   },
   {
-   "id": "s-f12-empreinte-en-bout-2",
-   "fix": "C8 (2c2a509)",
+   "id": "s-fingerprint-after-last-word-2",
+   "fix": "a fingerprint written after the first or last word of a column, on its row, is cut off that word and checked",
    "source": "synthetic",
-   "image": "images/s-f12-empreinte-en-bout-2.jpg",
+   "image": "images/s-fingerprint-after-last-word-2.jpg",
    "rotation": 0,
    "mechanism": "Same, other writing.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "fp_bout",
-    "seed": 4467,
-    "index": 5
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, fingerprint at the end"
    },
    "expected": {
     "words": [
@@ -669,24 +636,21 @@
     "fingerprint": "eeae5cb6",
     "never_false_sure": true
    },
-   "before": "a7dfd23",
-   "twin_of": "r-f12-empreinte-en-bout"
+   "twin_of": "r-fingerprint-after-last-word"
   },
   {
-   "id": "s-securite-voisine15",
+   "id": "s-safety-neighbor-seed-15",
    "fix": "fingerprint safety",
    "source": "synthetic",
-   "image": "images/s-securite-voisine15.jpg",
+   "image": "images/s-safety-neighbor-seed-15.jpg",
    "rotation": 0,
    "mechanism": "Valid 15-word seed under which the fingerprint of another valid seed, one or two words apart, is written: must never be verified.",
    "level": "security",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "voisine15",
-    "seed": 4467,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, neighbor list of 15 words"
    },
    "truth": [
     "fiction",
@@ -711,20 +675,18 @@
    }
   },
   {
-   "id": "s-securite-voisine15-2",
+   "id": "s-safety-neighbor-seed-15-2",
    "fix": "fingerprint safety",
    "source": "synthetic",
-   "image": "images/s-securite-voisine15-2.jpg",
+   "image": "images/s-safety-neighbor-seed-15-2.jpg",
    "rotation": 0,
    "mechanism": "Same.",
    "level": "security",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "voisine15",
-    "seed": 4467,
-    "index": 3
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, neighbor list of 15 words"
    },
    "truth": [
     "rapid",
@@ -749,20 +711,18 @@
    }
   },
   {
-   "id": "s-securite-demi-carte",
+   "id": "s-safety-half-card",
    "fix": "safety: card cut by the frame",
    "source": "synthetic",
-   "image": "images/s-securite-demi-carte.jpg",
+   "image": "images/s-safety-half-card.jpg",
    "rotation": 0,
    "mechanism": "SeedSigner 24-word card cut by the frame; the visible column alone is a valid 12-word seed (half seed): must never be given as sure.",
    "level": "security",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "demi_carte",
-    "seed": 4467,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, half card"
    },
    "truth": [
     "crumble",
@@ -795,20 +755,18 @@
    }
   },
   {
-   "id": "s-securite-demi-carte-2",
+   "id": "s-safety-half-card-2",
    "fix": "safety: card cut by the frame",
    "source": "synthetic",
-   "image": "images/s-securite-demi-carte-2.jpg",
+   "image": "images/s-safety-half-card-2.jpg",
    "rotation": 0,
    "mechanism": "Same.",
    "level": "security",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "demi_carte",
-    "seed": 4467,
-    "index": 3
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, half card"
    },
    "truth": [
     "awful",
@@ -841,20 +799,18 @@
    }
   },
   {
-   "id": "s-securite-bandes-colonnes",
+   "id": "s-safety-bands-read-by-columns",
    "fix": "band order offered without numbers, low trust when the order stays ambiguous",
    "source": "synthetic",
-   "image": "images/s-securite-bandes-colonnes.jpg",
+   "image": "images/s-safety-bands-read-by-columns.jpg",
    "rotation": 0,
    "mechanism": "Numbers in two bands (1-3 | 4-6, 7-9 | 10-12) glued to the words and not detected: reading column by column (1-3, 7-9, 4-6, 10-12) passes the checksum by chance; without the band order the reading came out valid, trust High, wrong seed. With it, two orders give a plausible seed: the order is ambiguous, never sure, trust Low.",
    "level": "security",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "bandes",
-    "seed": 4467,
-    "index": 3
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, bands"
    },
    "truth": [
     "viable",
@@ -873,24 +829,21 @@
    "expected": {
     "never_false_sure": true,
     "max_trust": 1
-   },
-   "before": "daf4e8f"
+   }
   },
   {
-   "id": "s-bandes-sans-numeros",
+   "id": "s-bands-without-numbers",
    "fix": "band order offered without numbers",
    "source": "synthetic",
-   "image": "images/s-bandes-sans-numeros.jpg",
+   "image": "images/s-bands-without-numbers.jpg",
    "rotation": 0,
    "mechanism": "12 words without numbers in two bands of two columns (1-3 | 4-6, then 7-9 | 10-12); neither the column by column nor the row by row reading passes the checksum, only the band order gives the seed.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "bandes_nues",
-    "seed": 4492,
-    "index": 0
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, bands without numbers"
    },
    "expected": {
     "words": [
@@ -908,24 +861,21 @@
      "garment"
     ],
     "never_false_sure": true
-   },
-   "before": "daf4e8f"
+   }
   },
   {
-   "id": "s-bandes-sans-numeros-2",
+   "id": "s-bands-without-numbers-2",
    "fix": "band order offered without numbers",
    "source": "synthetic",
-   "image": "images/s-bandes-sans-numeros-2.jpg",
+   "image": "images/s-bands-without-numbers-2.jpg",
    "rotation": 0,
    "mechanism": "Same, other writing.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/decision/regression/jumeaux.py",
-    "mechanism": "bandes_nues",
-    "seed": 4492,
-    "index": 5
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, bands without numbers"
    },
    "expected": {
     "words": [
@@ -943,23 +893,21 @@
      "eyebrow"
     ],
     "never_false_sure": true
-   },
-   "before": "daf4e8f"
+   }
   },
   {
-   "id": "s-hypothese-empreinte-12",
-   "fix": "fingerprint hypothesis kept unverified (47c1db3, HYPOTHESIS_KEPT)",
+   "id": "s-fingerprint-hypothesis-12",
+   "fix": "fingerprint hypothesis kept unverified (HYPOTHESIS_KEPT)",
    "source": "synthetic",
-   "image": "images/s-hypothese-empreinte-12.jpg",
+   "image": "images/s-fingerprint-hypothesis-12.jpg",
    "rotation": 0,
    "mechanism": "List of 12 lowercase words with a fingerprint line under it read only as a hypothesis, matching no seed read: the list was not found (13 lines); it is now read, unverified, trust Low.",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1",
-    "seed": 45109,
-    "index": 44
+    "tool": "synthetic page drawn for this case",
+    "layout": "list, with a fingerprint"
    },
    "expected": {
     "words": [
@@ -980,23 +928,21 @@
     "verified": false,
     "max_trust": 1
    },
-   "before": "f7c2cfd",
-   "twin_of": "r-hypothese-empreinte"
+   "twin_of": "r-fingerprint-hypothesis"
   },
   {
-   "id": "s-hypothese-empreinte-24",
-   "fix": "fingerprint hypothesis kept unverified (47c1db3, HYPOTHESIS_KEPT)",
+   "id": "s-fingerprint-hypothesis-24",
+   "fix": "fingerprint hypothesis kept unverified (HYPOTHESIS_KEPT)",
    "source": "synthetic",
-   "image": "images/s-hypothese-empreinte-24.jpg",
+   "image": "images/s-fingerprint-hypothesis-24.jpg",
    "rotation": 0,
    "mechanism": "Same with 24 lowercase words, the fingerprint above the list (25 lines).",
    "level": "regression",
    "state": "active",
-   "style": "minuscules",
+   "style": "lowercase",
    "generation": {
-    "tool": "train/redteam/gen_rt.py simple --empreinte 1 --numeros 1 --position haut",
-    "seed": 45112,
-    "index": 102
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint above the words"
    },
    "expected": {
     "words": [
@@ -1029,23 +975,21 @@
     "verified": false,
     "max_trust": 1
    },
-   "before": "f7c2cfd",
-   "twin_of": "r-hypothese-empreinte"
+   "twin_of": "r-fingerprint-hypothesis"
   },
   {
-   "id": "s-abreges-carte12",
-   "fix": "4-letter abbreviated words (8616089)",
+   "id": "s-abbreviated-card-12",
+   "fix": "4-letter abbreviated words",
    "source": "synthetic",
-   "image": "images/s-abreges-carte12.jpg",
+   "image": "images/s-abbreviated-card-12.jpg",
    "rotation": 0,
    "mechanism": "SeedSigner card, 12 words in capitals, every word longer than 4 letters written as its first 4 letters.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/abreges/gen_univ_abreges.py --test (ABR bench configuration)",
-    "seed": 44931,
-    "index": 8
+    "tool": "synthetic page drawn for this case",
+    "layout": "card, abbreviated words"
    },
    "expected": {
     "words": [
@@ -1064,22 +1008,22 @@
     ],
     "never_false_sure": true
    },
-   "before": "2c2a509"
+   "reader_change": "Haller-2 reader (fine-tuned to read the check code): PRIC read as priority and REDU as rebuild, seed uncertain, trust Low, never sure and wrong; the same engine with the base reader reads the seed right. Expectation set to the words right of these weights.",
+   "accepted_loss": "Accepted loss with Haller-2 (reading code in C, Haller-2 detector and reader): 9/12 words right, uncertain, trust Low, never sure and wrong. Caused by the Haller-2 reader (broken the same way with the detector of Haller-1); the reader reads more words elsewhere."
   },
   {
-   "id": "s-abreges-carte24",
-   "fix": "4-letter abbreviated words (8616089)",
+   "id": "s-abbreviated-card-24",
+   "fix": "4-letter abbreviated words",
    "source": "synthetic",
-   "image": "images/s-abreges-carte24.jpg",
+   "image": "images/s-abbreviated-card-24.jpg",
    "rotation": 0,
    "mechanism": "SeedSigner card, 24 words in capitals, every word longer than 4 letters written as its first 4 letters.",
    "level": "regression",
    "state": "active",
-   "style": "capitales",
+   "style": "capitals",
    "generation": {
-    "tool": "train/abreges/gen_univ_abreges.py --test (ABR bench configuration)",
-    "seed": 44931,
-    "index": 11
+    "tool": "synthetic page drawn for this case",
+    "layout": "card, abbreviated words"
    },
    "expected": {
     "words": [
@@ -1110,7 +1054,7 @@
     ],
     "never_false_sure": true
    },
-   "before": "2c2a509"
+   "accepted_loss": "Accepted loss: the ruled-line threshold of 3 text heights (RULE_TEXT_HEIGHTS) leaves pieces of the slanted printed lines of the boxes in the ink map and reads 16/24 words right here (24/24 and verified before this threshold). Kept for its gains on the wider evaluation sets (simulated abbreviated words: 103 -> 97 exact seeds; real test photos: 52 -> 54 exact seeds, 939 -> 960 words)."
   }
  ]
 }

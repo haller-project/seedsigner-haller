@@ -4,9 +4,10 @@ seed card, or a free list of words.
 
 Flow: photo (HandwrittenScanView), reading (HandwrittenReadView), result
 (HandwrittenStatusView: verified by the fingerprint written with the words, or else a
-trust level), review of every word, with each uncertain word confirmed (HandwrittenReviewView,
-HandwrittenWordView, HandwrittenWordEntryView), the fingerprint to write next to the words
-when the seed was not verified (HandwrittenFingerprintView), then the standard SeedFinalizeView.
+trust level), review of the words (HandwrittenReviewView, HandwrittenWordView,
+HandwrittenWordEntryView): unless the seed was verified, every word is confirmed by the
+user, one after the other in the order shown; then, when the seed was not verified, its
+fingerprint (HandwrittenFingerprintView), and the standard SeedFinalizeView.
 
 The photo is only kept in memory (as JPEG data), and only until the reading is done.
 """
@@ -51,6 +52,14 @@ class HandwrittenReview:
         if key not in self._analyses:
             self._analyses[key] = self.reading.analyze(confirmed)
         return self._analyses[key]
+
+
+    def next_unconfirmed(self, after: int = -1):
+        """
+        Index of the first word after `after`, in the order shown, that the user has not
+        confirmed yet, or None.
+        """
+        return next((index for index in range(after + 1, len(self.reading.words)) if index not in self.confirmed), None)
 
 
 
@@ -215,8 +224,8 @@ class HandwrittenStatusView(View):
             status_color = GUIConstants.WARNING_COLOR
             if fingerprint is not None and fingerprint.status == "mismatch":
                 # TRANSLATOR_NOTE: Inserts the fingerprint as read (e.g. "73c5da0a")
-                what = _("The fingerprint read, {}, does not match these words. "
-                         "The fingerprint must be the one of the words alone.").format(fingerprint.text)
+                what = _("The fingerprint read, {}, does not match these words: a word or a character may be "
+                         "misread. The fingerprint must be the one of the words alone.").format(fingerprint.text)
             elif getattr(self.review.reading, "cut_after_text", lambda: False)():
                 what = _("Your card reaches the edge of the photo: some of its words may be out of the photo. "
                          "Take the photo again with the whole card.")
@@ -228,13 +237,13 @@ class HandwrittenStatusView(View):
 
         paragraphs = [
             (None, what),
-            (None, _("Compare every word with your paper.")),
+            (None, _("Compare every word with your paper and confirm each one, in order.")),
         ]
         if analysis.uncertain:
             if len(analysis.uncertain) == len(analysis.mnemonic):
-                marks = _("Every word is marked like this: open each one, then confirm or correct it.")
+                marks = _("Every word is marked like this: choose the right reading or type the word.")
             else:
-                marks = _("The least sure words are marked like this: open each one, then confirm or correct it.")
+                marks = _("The least sure words are marked like this: choose the right reading or type the word.")
             paragraphs.append((SeedSignerIconConstants.WARNING, marks))
         paragraphs.append((None, _("Unmarked words can be wrong too. Never use this seed without checking it.")))
 
@@ -255,7 +264,11 @@ class HandwrittenStatusView(View):
 class HandwrittenReviewView(View):
     """
     Every word read, with a warning icon on the uncertain words and a check icon on the
-    words confirmed by the user. Selecting a word opens its HandwrittenWordView.
+    words confirmed by the user. Selecting a word opens its HandwrittenWordView, which then
+    goes on to the next word not yet confirmed.
+
+    "Done" is only offered once every word has been confirmed, unless the seed was
+    verified by the fingerprint written with the words.
     """
     DONE = ButtonOption("Done")
 
@@ -277,9 +290,11 @@ class HandwrittenReviewView(View):
                 icon_name, icon_color = None, None
             button_data.append(ButtonOptionWithoutTranslation(f"{index + 1}. {word}", icon_name=icon_name, icon_color=icon_color))
 
-        # "Done" is only offered once every uncertain word has been confirmed
-        unchecked = [index for index in sorted(analysis.uncertain) if index not in self.review.confirmed]
-        if not unchecked:
+        # "Done" is only offered once every word has been confirmed, in the order shown,
+        # or when the fingerprint written with the words verified them
+        verified = self.review.reading.trust(self.review.confirmed).verified
+        next_index = self.review.next_unconfirmed()
+        if verified or next_index is None:
             button_data.append(self.DONE)
 
         selected_menu_num = self.run_screen(
@@ -287,7 +302,8 @@ class HandwrittenReviewView(View):
             title=_("Review words"),
             is_button_text_centered=False,
             button_data=button_data,
-            selected_button=unchecked[0] if unchecked else 0,
+            # The next word to confirm, or "Done" once every word is confirmed
+            selected_button=0 if verified else (next_index if next_index is not None else len(button_data) - 1),
         )
 
         if selected_menu_num == RET_CODE__BACK_BUTTON:
@@ -300,7 +316,7 @@ class HandwrittenReviewView(View):
                 return Destination(HandwrittenInvalidView)
 
             self.controller.storage.set_pending_seed(seed)
-            if not self.review.reading.trust(self.review.confirmed).verified:
+            if not verified:
                 return Destination(HandwrittenFingerprintView, view_args={"review": self.review})
             from seedsigner.views.seed_views import SeedFinalizeView
             return Destination(SeedFinalizeView)
@@ -311,8 +327,10 @@ class HandwrittenReviewView(View):
 
 class HandwrittenWordView(View):
     """
-    The photographed word with its most likely readings; the selected word is confirmed
-    and the checksum analysis is run again with it.
+    The photographed word with its most likely readings, the word read first and
+    selected: one click confirms it. The selected word is confirmed, the checksum
+    analysis is run again with it, and the next word not yet confirmed is shown, or the
+    review once there is none after this one.
     """
     TYPE_WORD = ButtonOption("Type the word", FontAwesomeIconConstants.KEYBOARD)
 
@@ -325,17 +343,23 @@ class HandwrittenWordView(View):
     def run(self):
         analysis = self.review.analyze(excluded_index=self.word_index)
 
+        options = analysis.options(self.word_index)
         button_data = [
             ButtonOptionWithoutTranslation(f"{word}  {probability:.0%}", return_data=word)
-            for word, probability in analysis.options(self.word_index)
+            for word, probability in options
         ]
         button_data.append(self.TYPE_WORD)
+
+        # The word of the seed is selected: one click confirms it
+        current_word = self.review.confirmed.get(self.word_index, analysis.mnemonic[self.word_index])
+        selected_button = next((i for i, (word, _p) in enumerate(options) if word == current_word), 0)
 
         selected_menu_num = self.run_screen(
             HandwrittenWordScreen,
             # TRANSLATOR_NOTE: Inserts the word number (e.g. "Seed Word #6")
             title=_("Seed Word #{}").format(self.word_index + 1),  # Human-readable 1-indexing!
             button_data=button_data,
+            selected_button=selected_button,
             word_image=self.review.reading.words[self.word_index].image,
         )
 
@@ -350,7 +374,19 @@ class HandwrittenWordView(View):
             )
 
         self.review.confirmed[self.word_index] = button_data[selected_menu_num].return_data
+        return next_word_destination(self.review, self.word_index)
+
+
+
+def next_word_destination(review: HandwrittenReview, word_index: int) -> Destination:
+    """
+    After the word at `word_index` is confirmed: the next word not yet confirmed, in
+    place of the current View, or back to the review.
+    """
+    next_index = review.next_unconfirmed(word_index)
+    if next_index is None:
         return Destination(BackStackView)
+    return Destination(HandwrittenWordView, view_args={"review": review, "word_index": next_index}, skip_current_view=True)
 
 
 
@@ -380,15 +416,22 @@ class HandwrittenWordEntryView(View):
             )
 
         self.review.confirmed[self.word_index] = word
-        return Destination(BackStackView)
+        return next_word_destination(self.review, self.word_index)
 
 
 
 class HandwrittenFingerprintView(View):
     """
-    Shown when the seed loaded was not verified by a fingerprint written with its words:
-    shows the fingerprint of the words alone, to be written next to them, so that the
-    next reading can be verified.
+    Shown when the seed loaded was not verified by a fingerprint written with its words,
+    once the user has confirmed every word.
+
+    The fingerprint of the words alone is only offered to be written next to them when no
+    fingerprint line was found with them, and is said to stand for the words confirmed;
+    the fingerprint shown by the wallet that made the seed is recommended first. When a
+    line was found but not read, it is only to be compared with that line. A fingerprint
+    read on the paper that does not match is never to be replaced: a word or a character
+    may be misread, and every word is to be compared with the paper again. The fingerprint
+    of the words is then only given for information.
     """
     NEXT = ButtonOption("Next")
 
@@ -397,34 +440,105 @@ class HandwrittenFingerprintView(View):
         self.review = review
 
 
+    def written_fingerprint(self):
+        """
+        The fingerprint written with the words, as read and checked by the reading, or
+        None if none was read.
+        """
+        fingerprint = getattr(self.review.reading, "fingerprint", None)
+        if fingerprint is None:
+            return None
+        if fingerprint.status == "verified":
+            # Verified seed in which the user changed a word
+            return fingerprint.matched
+        if fingerprint.status == "mismatch":
+            return fingerprint.text
+        return None
+
+
     def run(self):
         # Fingerprint of the words alone
         pending_seed = self.controller.storage.get_pending_seed()
         seed_fingerprint = Seed(pending_seed.mnemonic_list, wordlist_language_code=pending_seed.wordlist_language_code).get_fingerprint()
-        fingerprint = getattr(self.review.reading, "fingerprint", None)
-        if fingerprint is not None and fingerprint.status == "mismatch":
-            # TRANSLATOR_NOTE: Inserts the fingerprint as read on the paper (e.g. "73c5da0a")
-            text = _("Yours, {}, did not match these words. Write this one next to your words: it is the "
-                     "fingerprint of the words alone.").format(fingerprint.text)
-        else:
-            text = _("Write this fingerprint next to your words: next time, it will verify them.")
+        written = self.written_fingerprint()
 
-        selected_menu_num = self.run_screen(
-            LargeIconStatusScreen,
+        if written is None:
+            if getattr(self.review.reading, "fingerprint_crop", None) is not None:
+                # A fingerprint line was found but could not be read
+                text = _("For the words you confirmed: compare it with the fingerprint written with them.")
+            else:
+                text = _("For the words you confirmed. Prefer the one your wallet showed; else write this one.")
+            selected_menu_num = self.run_screen(
+                LargeIconStatusScreen,
+                title=_("Fingerprint"),
+                status_icon_name=SeedSignerIconConstants.FINGERPRINT,
+                status_color=GUIConstants.ACCENT_COLOR,
+                status_headline=seed_fingerprint,
+                text=text,
+                show_back_button=True,
+                button_data=[self.NEXT],
+            )
+            if selected_menu_num == RET_CODE__BACK_BUTTON:
+                return Destination(BackStackView)
+            from seedsigner.views.seed_views import SeedFinalizeView
+            return Destination(SeedFinalizeView)
+
+        if written == seed_fingerprint:
+            # A fingerprint read that matched none of the seeds read matches the words as
+            # confirmed by the user
+            selected_menu_num = self.run_screen(
+                LargeIconStatusScreen,
+                title=_("Fingerprint"),
+                status_icon_name=SeedSignerIconConstants.FINGERPRINT,
+                status_color=GUIConstants.ACCENT_COLOR,
+                status_headline=seed_fingerprint,
+                # TRANSLATOR_NOTE: Inserts the fingerprint as read on the paper (e.g. "73c5da0a")
+                text=_("Yours, {}, matches the words you confirmed.").format(written),
+                show_back_button=True,
+                button_data=[self.NEXT],
+            )
+            if selected_menu_num == RET_CODE__BACK_BUTTON:
+                return Destination(BackStackView)
+            from seedsigner.views.seed_views import SeedFinalizeView
+            return Destination(SeedFinalizeView)
+
+        self.run_screen(
+            HandwrittenNoticeScreen,
             title=_("Fingerprint"),
-            status_icon_name=SeedSignerIconConstants.FINGERPRINT,
-            status_color=GUIConstants.ACCENT_COLOR,
-            status_headline=seed_fingerprint,
-            text=text,
-            show_back_button=True,
+            status_headline=_("Does not match"),
+            paragraphs=[
+                # TRANSLATOR_NOTE: Inserts the fingerprint as read on the paper (e.g. "73c5da0a")
+                (None, _("Your fingerprint, read {}, does not match the words you confirmed.").format(written)),
+                (SeedSignerIconConstants.WARNING, _("A word or a character may be misread: compare each word with your paper.")),
+                # TRANSLATOR_NOTE: Inserts the fingerprint of the words confirmed (e.g. "73c5da0a")
+                (None, _("For information, these words give {}. Keep the fingerprint you wrote.").format(seed_fingerprint)),
+            ],
             button_data=[self.NEXT],
         )
+        return Destination(HandwrittenFingerprintChoiceView, skip_current_view=True)
 
-        if selected_menu_num == RET_CODE__BACK_BUTTON:
-            return Destination(BackStackView)
 
-        from seedsigner.views.seed_views import SeedFinalizeView
-        return Destination(SeedFinalizeView)
+
+class HandwrittenFingerprintChoiceView(View):
+    """
+    After a fingerprint that does not match the words confirmed: back to the words, or
+    on with the seed as confirmed.
+    """
+    REVIEW = ButtonOption("Review words")
+    CONTINUE = ButtonOption("Continue anyway")
+
+    def run(self):
+        button_data = [self.REVIEW, self.CONTINUE]
+        selected_menu_num = self.run_screen(
+            ButtonListScreen,
+            title=_("Does not match"),
+            button_data=button_data,
+            show_back_button=False,
+        )
+        if button_data[selected_menu_num] == self.CONTINUE:
+            from seedsigner.views.seed_views import SeedFinalizeView
+            return Destination(SeedFinalizeView)
+        return Destination(BackStackView)
 
 
 

@@ -122,11 +122,34 @@ class TestHandwritingFlows(FlowTest):
             ], initial_destination_view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR))
 
 
+    def walk_steps(self, indices, choices: dict[int, int] = None, before_run=None) -> list[FlowStep]:
+        """
+        The word views opened one after the other by the review, each confirming the
+        button `choices.get(index, 0)` (0: the word read, selected by default).
+        """
+        choices = choices or {}
+        steps = []
+        for index in indices:
+            def check(view: handwritten_views.HandwrittenWordView, index=index):
+                assert view.word_index == index
+                if before_run:
+                    before_run(view)
+            steps.append(FlowStep(handwritten_views.HandwrittenWordView, before_run=check, screen_return_value=choices.get(index, 0)))
+        return steps
+
+
+    def review_all_steps(self, count: int = 12, choices: dict[int, int] = None) -> list[FlowStep]:
+        """
+        From the review: the first word not yet confirmed, then every following word.
+        """
+        return [FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=0)] + self.walk_steps(range(count), choices)
+
+
     def test_valid_reading_flow(self):
         """
         A reading with a valid checksum and no fingerprint is not called valid: the
-        status notice shows its trust level, then the review, the fingerprint to write
-        next to the words, and SeedFinalizeView.
+        status notice shows its trust level, then every word is confirmed, then the
+        fingerprint of the words confirmed and SeedFinalizeView.
         """
         reading = StubReading(VALID_MNEMONIC)
         screens = []
@@ -137,6 +160,7 @@ class TestHandwritingFlows(FlowTest):
 
         self.run_sequence(self.scan_steps(reading) + [
             FlowStep(handwritten_views.HandwrittenStatusView, before_run=record_screen, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps() + [
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
             FlowStep(handwritten_views.HandwrittenFingerprintView, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
             FlowStep(seed_views.SeedFinalizeView, button_data_selection=seed_views.SeedFinalizeView.FINALIZE),
@@ -148,12 +172,91 @@ class TestHandwritingFlows(FlowTest):
         assert kwargs["status_headline"] == "Not verified"
         assert kwargs["gauge"] == (TRUST_HIGH, "Confidence: high")
         assert all("valid" not in text.lower().replace("invalid", "") for _, text in kwargs["paragraphs"])
+        assert any("confirm each one, in order" in text for _, text in kwargs["paragraphs"])
+
+
+    def test_done_requires_every_word_confirmed(self):
+        """
+        Without verification, "Done" is not offered while any word, even one read with
+        high confidence, has not been confirmed by the user: neither at first nor with
+        one word left.
+        """
+        reading = StubReading(VALID_MNEMONIC)
+        with pytest.raises(FlowTestInvalidButtonDataSelectionException):
+            self.run_sequence(self.scan_steps(reading) + [
+                FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+                FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            ])
+
+        reading = StubReading(VALID_MNEMONIC)
+        with pytest.raises(FlowTestInvalidButtonDataSelectionException):
+            self.run_sequence(self.scan_steps(reading) + [
+                FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+                FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=1),
+            ] + self.walk_steps(range(1, 12)) + [
+                FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            ])
+
+
+    def test_review_walks_every_word_in_order(self):
+        """
+        The review selects the first word not yet confirmed; each word view selects the
+        word read, so that one click confirms it, and opens the next word not yet
+        confirmed, in the order shown, until the last one. Words confirmed out of order
+        leave the first one to confirm selected.
+        """
+        reading = StubReading(VALID_MNEMONIC)
+        review_selected = []
+        word_selected = []
+
+        def record_review(view: handwritten_views.HandwrittenReviewView):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: review_selected.append(kwargs["selected_button"]) or run_screen(*args, **kwargs)
+
+        def record_word(view: handwritten_views.HandwrittenWordView):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: word_selected.append(kwargs["selected_button"]) or run_screen(*args, **kwargs)
+
+        self.run_sequence(self.scan_steps(reading) + [
+            FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+            FlowStep(handwritten_views.HandwrittenReviewView, before_run=record_review, screen_return_value=9),
+        ] + self.walk_steps([9, 10, 11], before_run=record_word) + [
+            FlowStep(handwritten_views.HandwrittenReviewView, before_run=record_review, screen_return_value=0),
+        ] + self.walk_steps(range(9), before_run=record_word) + [
+            FlowStep(handwritten_views.HandwrittenReviewView, before_run=record_review, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenFingerprintView),
+        ])
+
+        assert review_selected == [0, 0, 12]  # "Done" selected once every word is confirmed
+        assert word_selected == [0] * 12
+
+
+    def test_word_view_selects_the_word_confirmed(self):
+        """
+        A confirmed word opened again has the word confirmed selected, not the word read.
+        """
+        reading = StubReading(VALID_MNEMONIC, uncertain={11: ["ability"]})
+        word_selected = []
+
+        def record_word(view: handwritten_views.HandwrittenWordView):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: word_selected.append(kwargs["selected_button"]) or run_screen(*args, **kwargs)
+
+        self.run_sequence(self.scan_steps(reading) + [
+            FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps(choices={11: 1}) + [
+            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=11),
+            FlowStep(handwritten_views.HandwrittenWordView, before_run=record_word, screen_return_value=0),
+            FlowStep(handwritten_views.HandwrittenReviewView),
+        ])
+
+        assert word_selected == [1]
 
 
     def test_verified_reading_flow(self):
         """
         A seed verified by its fingerprint is announced as verified and loaded without
-        asking to write its fingerprint.
+        asking to confirm every word or to write its fingerprint.
         """
         reading = StubReading(VALID_MNEMONIC)
         reading.verified = True
@@ -167,9 +270,28 @@ class TestHandwritingFlows(FlowTest):
 
     def test_verified_reading_word_changed(self):
         """
-        A word of a verified seed changed by the user takes the verification away: the
-        fingerprint of the seed loaded is then shown to be written.
+        A word of a verified seed changed by the user takes the verification away: every
+        word is then to be confirmed, and the fingerprint written, which matched the seed
+        read, is not to be replaced by that of the seed loaded.
         """
+        reading = StubReading(VALID_MNEMONIC)
+        reading.verified = True
+        reading.fingerprint = MagicMock(status="verified", matched="73c5da0a")
+        screens = []
+
+        def record_screen(view: View):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: screens.append(kwargs) or run_screen(*args, **kwargs)
+
+        with pytest.raises(FlowTestInvalidButtonDataSelectionException):
+            self.run_sequence(self.scan_steps(reading) + [
+                FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.REVIEW),
+                FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=11),
+                FlowStep(handwritten_views.HandwrittenWordView, button_data_selection=handwritten_views.HandwrittenWordView.TYPE_WORD),
+                FlowStep(handwritten_views.HandwrittenWordEntryView, screen_return_value="actual"),
+                FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            ])
+
         reading = StubReading(VALID_MNEMONIC)
         reading.verified = True
         reading.fingerprint = MagicMock(status="verified", matched="73c5da0a")
@@ -178,19 +300,27 @@ class TestHandwritingFlows(FlowTest):
             FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=11),
             FlowStep(handwritten_views.HandwrittenWordView, button_data_selection=handwritten_views.HandwrittenWordView.TYPE_WORD),
             FlowStep(handwritten_views.HandwrittenWordEntryView, screen_return_value="actual"),
+        ] + self.review_all_steps(11) + [
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
-            FlowStep(handwritten_views.HandwrittenFingerprintView, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
+            FlowStep(handwritten_views.HandwrittenFingerprintView, before_run=record_screen, screen_return_value=0),
+            FlowStep(handwritten_views.HandwrittenFingerprintChoiceView, button_data_selection=handwritten_views.HandwrittenFingerprintChoiceView.CONTINUE),
             FlowStep(seed_views.SeedFinalizeView),
         ])
 
         assert self.controller.storage.get_pending_seed().mnemonic_list == VALID_MNEMONIC[:11] + ["actual"]
+        fingerprint = self.controller.storage.get_pending_seed().get_fingerprint()
+        assert screens[0]["status_headline"] == "Does not match"
+        text = " ".join(t for _, t in screens[0]["paragraphs"])
+        assert "73c5da0a" in text and fingerprint in text
+        assert "write next" not in text.lower() and "write this" not in text.lower()
 
 
     def test_fingerprint_mismatch_flow(self):
         """
-        A fingerprint that matches none of the seeds read: the notice and the fingerprint
-        screen both quote it, the fingerprint screen shows that of the words alone, and
-        neither gives a cause.
+        A fingerprint that matches none of the seeds read: the notice quotes it and says
+        a word or a character may be misread; once every word is confirmed, the
+        fingerprint screen quotes it again, gives that of the words for information
+        only, never asks to write it, and offers to go back to the words.
         """
         reading = StubReading(VALID_MNEMONIC, uncertain={k: ["ability"] for k in range(12)})
         reading.fingerprint = MagicMock(status="mismatch", text="0badf00d")
@@ -202,42 +332,104 @@ class TestHandwritingFlows(FlowTest):
 
         self.run_sequence(self.scan_steps(reading) + [
             FlowStep(handwritten_views.HandwrittenStatusView, before_run=record_screen, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=1),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=2),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=3),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=4),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=5),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=6),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=7),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=8),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=9),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=10),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=11),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),
+        ] + self.review_all_steps() + [
+            FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenFingerprintView, before_run=record_screen, screen_return_value=0),
+            FlowStep(handwritten_views.HandwrittenFingerprintChoiceView, button_data_selection=handwritten_views.HandwrittenFingerprintChoiceView.REVIEW),
+            FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenFingerprintView, screen_return_value=0),
+            FlowStep(handwritten_views.HandwrittenFingerprintChoiceView, button_data_selection=handwritten_views.HandwrittenFingerprintChoiceView.CONTINUE),
+            FlowStep(seed_views.SeedFinalizeView),
+        ])
+
+        assert "0badf00d" in screens[0]["paragraphs"][0][1] and "words alone" in screens[0]["paragraphs"][0][1]
+        assert "misread" in screens[0]["paragraphs"][0][1]
+        assert "Compare every word" in screens[0]["paragraphs"][1][1]
+        assert screens[0]["gauge"][0] == TRUST_MEDIUM
+        fingerprint = self.controller.storage.get_pending_seed().get_fingerprint()
+        assert screens[1]["status_headline"] == "Does not match"
+        text = " ".join(t for _, t in screens[1]["paragraphs"])
+        assert "0badf00d" in text and fingerprint in text
+        assert "misread" in text and "compare each word" in text and "Keep the fingerprint you wrote" in text
+        assert "write next" not in text.lower() and "write this" not in text.lower()
+        assert all("passphrase" not in str(s) for s in screens)
+
+
+    def test_fingerprint_mismatch_corrected(self):
+        """
+        A fingerprint read that matched none of the seeds read, but matches the words as
+        corrected by the user: it is said to match the words confirmed, without being
+        called verified.
+        """
+        reading = StubReading(VALID_MNEMONIC[:11] + ["ability"], uncertain={11: ["about"]})
+        reading.fingerprint = MagicMock(status="mismatch", text="73c5da0a")
+        screens = []
+
+        def record_screen(view: View):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: screens.append(kwargs) or run_screen(*args, **kwargs)
+
+        self.run_sequence(self.scan_steps(reading) + [
+            FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps(choices={11: 1}) + [
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
             FlowStep(handwritten_views.HandwrittenFingerprintView, before_run=record_screen, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
             FlowStep(seed_views.SeedFinalizeView),
         ])
 
-        assert "0badf00d" in screens[0]["paragraphs"][0][1] and "words alone" in screens[0]["paragraphs"][0][1]
-        assert "Compare every word" in screens[0]["paragraphs"][1][1]
-        assert screens[0]["gauge"][0] == TRUST_MEDIUM
-        fingerprint = self.controller.storage.get_pending_seed().get_fingerprint()
-        assert screens[1]["status_headline"] == fingerprint
-        assert "0badf00d" in screens[1]["text"] and "words alone" in screens[1]["text"]
-        assert all("passphrase" not in str(s) for s in screens)
+        assert self.controller.storage.get_pending_seed().mnemonic_list == VALID_MNEMONIC
+        assert screens[0]["status_headline"] == "73c5da0a"
+        assert "matches the words you confirmed" in screens[0]["text"]
+        assert "verified" not in screens[0]["text"].lower()
+
+
+    def test_fingerprint_to_write(self):
+        """
+        Without a fingerprint read, the fingerprint shown is said to stand for the words
+        confirmed, the one shown by the wallet that made the seed being recommended first.
+        """
+        reading = StubReading(VALID_MNEMONIC)
+        screens = []
+
+        def record_screen(view: View):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: screens.append(kwargs) or run_screen(*args, **kwargs)
+
+        self.run_sequence(self.scan_steps(reading) + [
+            FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps() + [
+            FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenFingerprintView, before_run=record_screen, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
+            FlowStep(seed_views.SeedFinalizeView),
+        ])
+
+        assert screens[0]["status_headline"] == "73c5da0a"
+        assert "words you confirmed" in screens[0]["text"] and "wallet" in screens[0]["text"]
+        assert "next time" not in screens[0]["text"]
+
+
+    def test_fingerprint_line_not_read(self):
+        """
+        A fingerprint line found but not read: the fingerprint of the words confirmed is
+        to be compared with it, not written.
+        """
+        reading = StubReading(VALID_MNEMONIC)
+        reading.fingerprint_crop = Image.new("L", (120, 30), 255)
+        screens = []
+
+        def record_screen(view: View):
+            run_screen = view.run_screen
+            view.run_screen = lambda *args, **kwargs: screens.append(kwargs) or run_screen(*args, **kwargs)
+
+        self.run_sequence(self.scan_steps(reading) + [
+            FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps() + [
+            FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenFingerprintView, before_run=record_screen, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
+            FlowStep(seed_views.SeedFinalizeView),
+        ])
+
+        assert "compare it" in screens[0]["text"] and "write" not in screens[0]["text"].replace("written", "")
 
 
     def test_seed_select_flow_entry(self):
@@ -253,18 +445,17 @@ class TestHandwritingFlows(FlowTest):
 
     def test_uncertain_word_option_flow(self):
         """
-        Selecting a candidate word confirms it; the review then runs the checksum
-        analysis again with the confirmed word fixed.
+        Selecting a candidate word confirms it; the next word is then analyzed with the
+        confirmed word fixed, and a confirmed word can be opened again and changed.
         """
         reading = StubReading(VALID_MNEMONIC, uncertain={2: ["ability"]})
 
         def check_review(view: handwritten_views.HandwrittenReviewView):
-            assert view.review.confirmed == {2: "ability"}
+            assert view.review.confirmed[2] == "ability"
 
         self.run_sequence(self.scan_steps(reading) + [
             FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=2),
-            FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=1),  # "ability"
+        ] + self.review_all_steps(choices={2: 1}) + [  # "ability"
             FlowStep(handwritten_views.HandwrittenReviewView, before_run=check_review, screen_return_value=2),
             FlowStep(handwritten_views.HandwrittenWordView, screen_return_value=0),  # back to "abandon"
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
@@ -272,9 +463,9 @@ class TestHandwritingFlows(FlowTest):
             FlowStep(seed_views.SeedFinalizeView),
         ])
 
-        # The word view analyzes without the word's own confirmation, the review with it;
-        # each distinct analysis is computed once
-        assert reading.analyze_calls == [{}, {2: "ability"}, {2: "abandon"}]
+        # The word view analyzes without the word's own confirmation: the view of word 3
+        # with words 1 and 2 confirmed, "ability" included
+        assert {0: "abandon", 1: "abandon", 2: "ability"} in reading.analyze_calls
         assert self.controller.storage.get_pending_seed().mnemonic_list == VALID_MNEMONIC
 
 
@@ -314,21 +505,24 @@ class TestHandwritingFlows(FlowTest):
     def test_type_word_flow(self):
         """
         "Type the word" opens the keyboard; backing out returns to the word view and the
-        typed word is confirmed.
+        typed word is confirmed, then the next word not yet confirmed is shown.
         """
-        reading = StubReading(VALID_MNEMONIC, uncertain={11: ["above"]})
+        reading = StubReading(VALID_MNEMONIC, uncertain={10: ["above"]})
 
         def check_review(view: handwritten_views.HandwrittenReviewView):
-            assert view.review.confirmed == {11: "about"}
+            assert view.review.confirmed[10] == "abandon"
 
         self.run_sequence(self.scan_steps(reading) + [
             FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
-            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=11),
+            FlowStep(handwritten_views.HandwrittenReviewView, screen_return_value=10),
             FlowStep(handwritten_views.HandwrittenWordView, button_data_selection=handwritten_views.HandwrittenWordView.TYPE_WORD),
             FlowStep(handwritten_views.HandwrittenWordEntryView, screen_return_value=RET_CODE__BACK_BUTTON),
             FlowStep(handwritten_views.HandwrittenWordView, button_data_selection=handwritten_views.HandwrittenWordView.TYPE_WORD),
-            FlowStep(handwritten_views.HandwrittenWordEntryView, screen_return_value="about"),
-            FlowStep(handwritten_views.HandwrittenReviewView, before_run=check_review, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
+            FlowStep(handwritten_views.HandwrittenWordEntryView, screen_return_value="abandon"),
+        ] + self.walk_steps([11]) + [
+            FlowStep(handwritten_views.HandwrittenReviewView, before_run=check_review, screen_return_value=0),
+        ] + self.walk_steps(range(10)) + [
+            FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
             FlowStep(handwritten_views.HandwrittenFingerprintView, button_data_selection=handwritten_views.HandwrittenFingerprintView.NEXT),
             FlowStep(seed_views.SeedFinalizeView),
         ])
@@ -342,6 +536,7 @@ class TestHandwritingFlows(FlowTest):
         reading = StubReading(INVALID_MNEMONIC, is_valid=False)
         self.run_sequence(self.scan_steps(reading) + [
             FlowStep(handwritten_views.HandwrittenStatusView, button_data_selection=handwritten_views.HandwrittenStatusView.UNDERSTAND),
+        ] + self.review_all_steps() + [
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),
             FlowStep(handwritten_views.HandwrittenInvalidView, button_data_selection=handwritten_views.HandwrittenInvalidView.EDIT),
             FlowStep(handwritten_views.HandwrittenReviewView, button_data_selection=handwritten_views.HandwrittenReviewView.DONE),

@@ -51,8 +51,8 @@ used.
    written with the words is read and matches them (see
    [Trust in a reading](#trust-in-a-reading)). Any other reading is never
    called valid, sure or verified, however sure each word is: a full screen
-   notice, headed « Not verified », shows the trust gauge (four segments, the
-   last one reserved for « verified »), says what happened (no fingerprint,
+   notice, headed "Not verified", shows the trust gauge (four segments, the
+   last one reserved for "verified"), says what happened (no fingerprint,
    a fingerprint that does not match, two possible orders, or an invalid
    checksum), that every word must be compared with the paper, what the
    marks on the uncertain words mean, and that unmarked words can be wrong
@@ -60,16 +60,36 @@ used.
    is paged with the up and down keys; its "I understand" button can only be
    selected from the last page, so that a click made by mistake does not skip
    it.
-4. Mandatory review: every word is listed, and "Done" is only offered once each
-   uncertain word has been confirmed. Uncertain words are flagged; selecting a word
-   shows its handwritten image, up to three candidate words with their
-   probability, and the usual keyboard to type it. A confirmed word is fixed and
-   the checksum analysis is run again.
-5. When the seed was not verified (no fingerprint, a fingerprint that does
-   not match, or a word of a verified seed changed by the user), a screen
-   shows the fingerprint of the words alone, to be written next to them, so
-   that the next reading can be verified; when a fingerprint was read and did
-   not match, it is quoted and every word is to compare with the paper.
+4. Mandatory review: every word is listed, and unless the seed was verified,
+   "Done" is only offered once **every** word, uncertain or not, has been
+   confirmed by the user against the paper. Selecting a word shows its
+   handwritten image, up to three candidate words with their probability (the
+   word read selected, so that one click confirms it), and the usual keyboard
+   to type it; the next word not yet confirmed then follows, in the order
+   shown, up to the last one. Uncertain words are flagged; confirmed words are
+   checked. A confirmed word is fixed and the checksum analysis is run again.
+   For a 12-word seed read right: 14 clicks (first word, 12 confirmations,
+   "Done").
+5. When the seed was not verified, a screen shows the fingerprint of the
+   words alone, once every word has been confirmed:
+   - no fingerprint line was found: the fingerprint stands for the words
+     confirmed; the one shown by the wallet that made the seed is recommended
+     first, this one otherwise;
+   - a fingerprint line was found but not read: the fingerprint is to be
+     compared with it;
+   - a fingerprint read matches the words as confirmed (corrected by the
+     user): this is said, without calling the seed verified;
+   - a fingerprint read does not match (or a word of a verified seed was
+     changed by the user): a word or a character may be misread, every word is
+     to be compared with the paper again, and the fingerprint written is to be
+     kept; the fingerprint of the words is given for information only. Then
+     back to the words, or on anyway.
+
+   The fingerprint shown is never offered in place of a fingerprint written
+   with the words: if the reading were wrong, that fingerprint would be the
+   one of a wrong seed, which the same misreading would then verify (the
+   bound of the check assumes a written fingerprint that does not depend on
+   the reading).
 6. The seed then goes to the standard flow (fingerprint, passphrase).
 
 Nothing is written to disk: the photo and the readings only live in memory and
@@ -228,7 +248,7 @@ puts no box on printed text. Then `detector.find_words`:
 4. reads the page upright, as given: the photo is turned by its EXIF
    orientation only, small slants and perspective are followed by the boxes;
    a page upside down or turned a quarter turn is not read (no wrong reading:
-   « not found »);
+   "not found");
 5. takes the order of the words from the numbers read when they tell it,
    otherwise from the columns, rows and bands; when two orders pass the
    checksum, no word is certain and the gauge is Low;
@@ -252,8 +272,8 @@ development half of the real photos, never on the test photos.
 
 Many users write the fingerprint of the master key (8 hexadecimal digits,
 the first 4 bytes of the HASH160 of the BIP32 master public key, as shown by
-wallets and by SeedSigner) under their words, sometimes after « FP: »,
-« xfp » or « fingerprint ». The list then has one line more than a valid
+wallets and by SeedSigner) under their words, sometimes after "FP:",
+"xfp" or "fingerprint". The list then has one line more than a valid
 number of words (13 lines for 12 words). When a list found by the detector has a number of lines one above a
 valid number of words, the lines that may be such a fingerprint (the first
 line of the list and the last line of each column, a removal that leaves two
@@ -261,14 +281,14 @@ columns of equal length when there are two) are read by both networks
 (`fingerprint.py`):
 
 - the outputs of the network are decoded by CTC constrained to one of the
-  prefixes « », « fp », « xfp », « mfp », « fingerprint » (the colon and
+  prefixes "", "fp", "xfp", "mfp", "fingerprint" (the colon and
   spaces read as blanks) followed by exactly 8 hexadecimal digits: the sum
   over every string of 8 digits is the likelihood of the line being a
   fingerprint;
 - the *word margin* compares it with the likelihood of the best BIP39 word
   of the line, the *fit* with the most probable path of the network without
-  constraint (a line of two words merged by the detector, « 12. ORIENT 24.
-  FEED », is better explained by any 8 digits than by any single word, but
+  constraint (a line of two words merged by the detector, "12. ORIENT 24.
+  FEED", is better explained by any 8 digits than by any single word, but
   far worse than by its own reading).
 
 The line is left out of the words when, on the mean of both networks, the
@@ -293,8 +313,8 @@ back.
 
 ### Labels and lines without a number
 
-Some lists carry a label on a line of its own (« fingerprint » above the
-fingerprint, « Seed words », « 12 words »...), or a fingerprint the detector
+Some lists carry a label on a line of its own ("fingerprint" above the
+fingerprint, "Seed words", "12 words"...), or a fingerprint the detector
 cuts in pieces. When a list is numbered on most of its lines with a valid
 count but some lines carry no number, and its reading is not verified, it is
 read again without one or two rows at its start or end
@@ -317,8 +337,8 @@ without it in 4.5 to 33.5 s.
 Three rules of the layout complete what the detector gives (`detector.py`):
 
 - **Lines extended by the ink of their row** (`InkReach`, `ink_extend`): a
-  line whose word map stops before the end of its strokes (« RESULT » boxed
-  as « SULT ») is extended on either side, up to `INK_REACH` heights, over
+  line whose word map stops before the end of its strokes ("RESULT" boxed
+  as "SULT") is extended on either side, up to `INK_REACH` heights, over
   the strokes of a strip of the photo along its center line: pixels darker
   than half the way from the background to the ink of the line itself
   (`INK_LEVEL`), gaps between strokes of at most `INK_GAP` heights
@@ -398,8 +418,8 @@ worst estimated time on a Pi Zero 42.8 → 37.7 s on the real photos.
 ### Fingerprint at the end of a word's row, optional fingerprint
 
 - **At the end of a row** (`FINGERPRINT_TAIL`): a fingerprint written on
-  the row of the first or last word of a column, after it (« 12. GUARD
-  2cd9b02c »), is merged into the line of that word by `group_lines`. On
+  the row of the first or last word of a column, after it ("12. GUARD
+  2cd9b02c"), is merged into the line of that word by `group_lines`. On
   the first and last line of each column, the last piece, more than
   `TAIL_GAP` (1.5) heights after the piece before it and at least
   `FINGERPRINT_MIN_LENGTH` heights long, is tried as the fingerprint at the
@@ -517,7 +537,7 @@ bytes).
 - The first candidate that matches is the seed written: it is returned with
   every word certain (`reading.verified`), even when the reading hesitated
   (order of the columns, twin words, truncated words, a list taken for a
-  card). The screen says « Verified » and shows the fingerprint computed.
+  card). The screen says "Verified" and shows the fingerprint computed.
 - When none matches, the seed is never called wrong: a word or a digit may
   be misread. The words read are kept and every one of them is to check; the screen says
   that the fingerprint read does not match these words, and the trust level
@@ -525,10 +545,10 @@ bytes).
 
 ### Trust in a reading
 
-Decision of 21/11/2026: a seed is **verified**, the only state in which it is
+Rule: a seed is **verified**, the only state in which it is
 announced as right, when and only when the fingerprint written with its
 words is read and matches them. Without a fingerprint, or when it does not
-match, the screens never say « valid », « sure » or « verified », even when
+match, the screens never say "valid", "sure" or "verified", even when
 every word has a probability of 1: the checksum and the networks can agree on
 a wrong seed (a truncated word read as another BIP39 word, for instance).
 `SeedReading.trust(confirmed)` returns a `Trust`:
@@ -541,7 +561,7 @@ a wrong seed (a truncated word read as another BIP39 word, for instance).
 | 1, low | anything else: improbable or invalid seed, a fingerprint read that matches none of the seeds read (evidence against them: 10 to 25 % of such seeds are right on the tuning pages), or an order left ambiguous by the layout (two orders give a plausible seed, neither the numbers nor the fingerprint chose one: 26 of 94 such seeds right on the simulated benches) | none |
 
 The announced shares (`TRUST_RATES`) were chosen on simulated tuning pages
-only (DEV2, SERRE_DEV and lists with a fingerprint, 2 757 pages). With the
+only (DEV2, TIGHT_DEV and lists with a fingerprint, 2 757 pages). With the
 detector alone, the 95 % Wilson lower bound of the measured share is 97.6 %
 for level 3 (845 of 858 seeds right) and 66.7 % for level 2 (302 of 426); the
 announced shares stay 90 % and 40 % (a share of 60 % for level 2 would be
@@ -549,9 +569,12 @@ too optimistic on the red team: 79 of 194). On every test bench and on the
 real photos, the measured share is at or above the announced one. The gauge is computed once the reading is done and does
 not change the reading itself.
 
-After a seed is loaded without being verified, SeedSigner shows its
-fingerprint, that of the words alone, to be written next to them:
-the next reading of that paper can then be verified.
+After a seed is loaded without being verified, and only once the user has
+confirmed every word, SeedSigner shows its fingerprint, that of the words
+alone. When no fingerprint was written with the words, it may be written next
+to them, the fingerprint shown by the wallet that made the seed being
+preferred; a fingerprint written that does not match is never to be replaced
+(see [Flow](#flow)).
 
 The fingerprint is not secret; it stays in the reading, as the words do.
 
@@ -861,7 +884,7 @@ on 1 331 other simulated photos, apart from all these.
 The fingerprint line and its check were measured on simulated photos that
 carry the fingerprint of their seed (written by the generator of the red team
 under or above the list, in capitals or in the font of the page, sometimes
-after « FP », « xfp » or « fingerprint »): the 920 photos of the red team with
+after "FP", "xfp" or "fingerprint"): the 920 photos of the red team with
 the same pages plus the fingerprint line (cards have none), and 600 ordinary
 lists (12 or 24 words, one or two columns), 1 357 of them with a fingerprint.
 Seeds valid and exact / exact / wrong but reported as valid:
@@ -874,7 +897,7 @@ Seeds valid and exact / exact / wrong but reported as valid:
 | Red team, capitals (441) | 4 / 22 / 3 | 217 / 264 / 7 | 208 / 270 / 3 | 262 / 273 / 3 |
 | Red team, lowercase (316) | 1 / 11 / 0 | 51 / 81 / 6 | 58 / 88 / 0 | 82 / 90 / 0 |
 
-Before, the extra line made most lists unreadable (« 13 lines found »).
+Before, the extra line made most lists unreadable ("13 lines found").
 With the check by the fingerprint network (last column, the engine as
 shipped), 546 seeds are verified by their fingerprint, all of them right;
 the wrong valid seeds left are all on photos where the fingerprint line was
@@ -921,7 +944,7 @@ no wrong verified seed on any bench; real photos (development half) 27 to
 44 seeds right, 2 to 20 verified; real photos (test half) 24 to 25 right;
 seeds right up on every simulated bench, with no loss above 1 % for any
 writing or layout; verified seeds on the test pages with a fingerprint 980
-to 1 048. One trust level falls short of its rate: « Medium » on the red team
+to 1 048. One trust level falls short of its rate: "Medium" on the red team
 pages with a fingerprint, 16 of 64 right (25 %, 33 % before): its right
 pages became verified, the trap pages stayed.
 
@@ -999,8 +1022,8 @@ The fingerprint network was fine-tuned from the float capitals network
 (`train --init`) in two steps, each the first epoch of a longer learning-rate
 schedule (4 epochs at 5e-4, then 3 epochs at 3e-4), on 8 synthetic shards of
 50 000 lines, half of them fingerprints (`generate --hex-share 0.5`: 8
-hexadecimal digits, sometimes in two groups, after an optional « fp »,
-« xfp », « fingerprint »…, in capitals or lowercase; two shards in cursive
+hexadecimal digits, sometimes in two groups, after an optional "fp",
+"xfp", "fingerprint"…, in capitals or lowercase; two shards in cursive
 fonts), and the filtered GNHK words. The first epoch of the second step was
 kept, chosen on 4 000 separate fingerprint lines (two more epochs read the
 words worse and the fingerprints no better). The data, both float models, the

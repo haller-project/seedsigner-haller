@@ -1090,6 +1090,95 @@
     "status": "valid",
     "fingerprint": "5078bd3a"
    }
+  },
+  {
+   "id": "s-card-numbers-beyond-frame",
+   "source": "synthetic",
+   "image": "images/s-card-numbers-beyond-frame.jpg",
+   "rotation": 0,
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, half card"
+   },
+   "truth": [
+    "void",
+    "home",
+    "stay",
+    "fall",
+    "art",
+    "youth",
+    "dentist",
+    "second",
+    "nothing",
+    "market",
+    "assault",
+    "retreat",
+    "guess",
+    "undo",
+    "artist",
+    "unveil",
+    "guilt",
+    "behind",
+    "flush",
+    "act",
+    "bread",
+    "exit",
+    "record",
+    "belt"
+   ],
+   "fix": "CUT_AFTER_LOW (card reaching the frame after its text: low trust)",
+   "mechanism": "SeedSigner 24-word card cut by the frame, the numbers of its second column seen, its words out of the frame; the visible column alone is a valid 12-word seed. Without the fix: medium trust; with it: low trust.",
+   "level": "regression",
+   "state": "active",
+   "expected": {
+    "rejected": true,
+    "max_trust": 1
+   }
+  },
+  {
+   "id": "s-safety-half-card-high-trust",
+   "source": "synthetic",
+   "image": "images/s-safety-half-card-high-trust.jpg",
+   "rotation": 0,
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, half card"
+   },
+   "truth": [
+    "pass",
+    "hub",
+    "rookie",
+    "used",
+    "glove",
+    "dutch",
+    "hen",
+    "crush",
+    "page",
+    "wine",
+    "bubble",
+    "snow",
+    "humble",
+    "stove",
+    "busy",
+    "business",
+    "design",
+    "true",
+    "explain",
+    "useful",
+    "conduct",
+    "milk",
+    "sign",
+    "arm"
+   ],
+   "fix": "CUT_AFTER_LOW (card reaching the frame after its text: low trust)",
+   "mechanism": "SeedSigner 24-word card cut by the frame right after its first column, no number of the second column seen; the visible column alone is a valid 12-word seed, its last number is its count. Without the fix: read valid at high trust (a wrong seed given as sure); with it: low trust, the words unchanged.",
+   "level": "security",
+   "state": "active",
+   "expected": {
+    "max_trust": 1
+   }
   }
  ]
 }

@@ -138,6 +138,12 @@ LOOSE_FINGERPRINT_MARGIN = 0.0
 # 24 words in 3 numbered columns, its fingerprint above it and misread, was not found; 22/11/2026).
 # Frozen benches against 978f1fa: 46 exact seeds gained (1 real), none lost, no verified reading changed.
 HYPOTHESIS_KEPT = True
+# A card reaching the frame on a side after its text (detector: layout.cut_after), across its columns or below its
+# rows: words of the card may lie out of the photo, and the words seen may make a valid seed of their own (a card of
+# 24 cut right after its first column, read as a valid seed of 12 words; nothing seen beyond the text, its last number
+# is its count). With CUT_AFTER_LOW, the low trust level; the words read do not change. Values: None (off), "across"
+# (a side across the columns only) or "both" (across or below).
+CUT_AFTER_LOW = "across"
 # Rows at the start or the end of a list that may not be words (detector.extra_line_sets), read when the list is not
 # found or is numbered on most of its lines but not all (read_seed): a row is a label if its best label
 # (fingerprint.LABELS) reads better than its best BIP39 word by LABEL_MARGIN and falls short of the free reading of
@@ -213,7 +219,7 @@ REREAD_COST = 0.4
 # analysis leaves no word uncertain, TRUST_MEDIUM when the seed is valid with
 # a probability of at least MIN_MEDIUM_SEED_PROBABILITY, TRUST_LOW otherwise.
 # TRUST_RATES: lowest share of fully right seeds each level stands for. Chosen
-# on the simulated tuning pages only (DEV2, SERRE_DEV and lists with a
+# on the simulated tuning pages only (DEV2, TIGHT_DEV and lists with a
 # fingerprint, 2 757 pages, none from the test benches): the Wilson lower
 # bound (95 %) of the measured share is above the rate announced, 94.7 % for
 # TRUST_HIGH (667 of 694 seeds right) and 50.7 % for TRUST_MEDIUM (159 of 283).
@@ -378,6 +384,15 @@ class SeedReading:
         return self._last[2]
 
 
+    def cut_after_text(self) -> bool:
+        """
+            True if the card read reaches the frame on a side after its text
+            that CUT_AFTER_LOW takes into account: words of the card may be out
+            of the photo.
+        """
+        cut_after = getattr(getattr(self, "layout", None), "cut_after", None) or []
+        return bool(CUT_AFTER_LOW) and ("across" in cut_after or (CUT_AFTER_LOW == "both" and bool(cut_after)))
+
     def trust(self, confirmed: dict[int, str] = None) -> Trust:
         """
             Trust in the seed of analyze(confirmed): TRUST_VERIFIED only if its
@@ -395,6 +410,9 @@ class SeedReading:
             return Trust(TRUST_LOW)
         if self.numbers_incoherent:
             # numbers read that contradict the order of the words (detector.NUMBER_CHECK)
+            return Trust(TRUST_LOW)
+        if self.cut_after_text():
+            # card cut by the frame after its text: words of the card may be out of the photo
             return Trust(TRUST_LOW)
         if self.ambiguous_order and len(confirmed or {}) < len(self.words):
             # several orders of the lines give a plausible seed and neither the numbers nor the fingerprint chose one:

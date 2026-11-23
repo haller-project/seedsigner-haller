@@ -77,6 +77,9 @@ CARD_MIN_COMPACTNESS = 0.55   # share of its oriented bounding rectangle covered
 NUMBER_CHECK = True           # numbers read that contradict the order of the words make the list incoherent
                               # (find_words: layout.numbers_incoherent)
 NUMBER_SURE = 0.9             # probability of the value of a number read taken into account by that check
+CUT_AFTER_GAP = 2.5           # frame closer than this many word heights after the text of a card reaching it: a further
+                              # column may be out of the photo, its numbers included (COLUMN_GAP, the empty width
+                              # between two columns, plus about the width of a number); farther, its numbers would show
 BEYOND_TEXT = 0.3             # writing of a card farther than this many word heights beyond its text: card cut there
 ZOOM_SHARE = 0.5              # documents covering less of the photo are detected again on their region (0.4 before
                               # the detector of 21/11/2026)
@@ -2018,6 +2021,10 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     quads = [[det.to_photo(b.quad(m)) for b in lines] for m in CROP_VARIANTS]
 
     first_number_needed = last_number_needed = False
+    # card reaching the frame on a side after its text (across the columns or below the rows), the frame closer to the
+    # text than CUT_AFTER_GAP word heights, whether or not writing is seen beyond the text: the words of a further
+    # column or row of the card, numbers included, may lie out of the photo (handwriting.CUT_AFTER_LOW)
+    cut_after, cut_gaps = [], []
     if g >= 0 and det.cut_sides(g):
         # card reaching the frame after its text or below it: cut if writing of the card is seen beyond its text on
         # that side, otherwise whole only if the number of its last word is its count; before or above it: the
@@ -2027,6 +2034,11 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
         for nx, ny in det.cut_sides(g):
             if nx * ux + ny * uy > 0.5 or -nx * uy + ny * ux > 0.5:
                 end = max(x * nx + y * ny for b in lines for x, y in b.quad())
+                gap = (det.frame[(nx, ny)] - end) / h
+                cut_gaps.append(round(float(gap), 2))
+                if gap < CUT_AFTER_GAP and count < max(page.SEED_LENGTHS):
+                    # (a reading of the longest seed length cannot be the start of a longer seed)
+                    cut_after.append("across" if nx * ux + ny * uy > 0.5 else "below")
                 beyond = [b for b in det.words + det.numbers if (b in det.numbers or b.score > 0)
                           and b.center[0] * nx + b.center[1] * ny > end + BEYOND_TEXT * h
                           and on_card(det, b.center, g)]
@@ -2117,6 +2129,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     layout.numbers_read = len(read_numbers)
     layout.anchored = anchored is not None
     layout.numbers_incoherent = incoherent
+    layout.cut_after, layout.cut_gaps = cut_after, cut_gaps
     layout.numbers_checked = checked
     layout.merged = merged
     # words held by a card kernel (in this document or another one): reading them as one list may change something

@@ -217,6 +217,9 @@ class HandwrittenStatusView(View):
                 # TRANSLATOR_NOTE: Inserts the fingerprint as read (e.g. "73c5da0a")
                 what = _("The fingerprint read, {}, does not match these words. "
                          "The fingerprint must be the one of the words alone.").format(fingerprint.text)
+            elif getattr(self.review.reading, "cut_after_text", lambda: False)():
+                what = _("Your card reaches the edge of the photo: some of its words may be out of the photo. "
+                         "Take the photo again with the whole card.")
             elif self.review.reading.ambiguous_order:
                 what = _("Your words are in two columns that can be read in two orders. "
                          "Check the order of every word.")

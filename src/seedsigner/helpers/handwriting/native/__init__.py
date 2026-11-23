@@ -111,6 +111,9 @@ def load() -> ctypes.CDLL:
         lib.hw_components.restype = ctypes.c_int
         lib.hw_components.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                       ctypes.c_void_p]
+        lib.hw_fp_lattice.restype = None
+        lib.hw_fp_lattice.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 15
         lib.hw_border_connected.restype = None
         lib.hw_border_connected.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                             ctypes.c_void_p]

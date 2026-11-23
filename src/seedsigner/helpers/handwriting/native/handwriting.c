@@ -767,3 +767,126 @@ int hw_components(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *w
     }
     return n;
 }
+
+
+/* ---------- CTC lattice of a fingerprint line (fingerprint.Lattice) ---------- */
+
+/* numpy's pairwise sum of 16 contiguous doubles (8 partial sums, then a tree) */
+static double sum16(const double *a)
+{
+    double r[8];
+    for (int i = 0; i < 8; i++)
+        r[i] = a[i];
+    for (int i = 0; i < 8; i++)
+        r[i] += a[8 + i];
+    return ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+}
+
+
+void hw_fp_lattice(const double *p, int classes, int frames, const double *mask, int batch, int length,
+                   int count, int longest, const int32_t *labels, const double *valid, const double *differs,
+                   const int32_t *last, const uint8_t *same_as_last, const int32_t *hex_classes,
+                   double *start, double *q_on, double *q_off, double *h_on, double *h_off, double *log_scale,
+                   double *entering, double *scales, double *work)
+{
+    const int cell = batch * length * 16;           /* digit states of one prefix */
+    double *enter = work;                           /* count x batch x length x 16 */
+    double *first = enter + (size_t)count * cell;   /* count x 16 */
+    double *sums = first + count * 16;              /* count x batch x length */
+    double *qn = sums + (size_t)count * batch * length;   /* count x longest */
+    double digits[16];
+    (void)classes;
+    for (int t = 0; t < frames; t++) {
+        const double blank = p[t];
+        for (int c = 0; c < 16; c++)
+            digits[c] = p[(size_t)hex_classes[c] * frames + t];
+        for (int k = 0; k < count; k++) {
+            const int l = last[k] < 0 ? 0 : last[k];
+            for (int c = 0; c < 16; c++)
+                first[k * 16 + c] = last[k] < 0 ? start[k]
+                    : q_off[k * longest + l] + (same_as_last[k * 16 + c] ? 0.0 : q_on[k * longest + l]);
+        }
+        for (int k = 0; k < count; k++)
+            for (int b = 0; b < batch; b++)
+                for (int j = 0; j < length - 1; j++) {
+                    const size_t s = ((size_t)k * batch + b) * length + j;
+                    sums[s] = sum16(h_on + s * 16) + sum16(h_off + s * 16);
+                }
+        for (int k = 0; k < count; k++)
+            for (int b = 0; b < batch; b++)
+                for (int j = 0; j < length; j++) {
+                    const size_t s = ((size_t)k * batch + b) * length + j;
+                    const double *m = mask + ((size_t)b * length + j) * 16;
+                    for (int c = 0; c < 16; c++) {
+                        const double e = j == 0 ? digits[c] * m[c] * first[k * 16 + c]
+                                                : digits[c] * m[c] * (sums[s - 1] - h_on[(s - 1) * 16 + c]);
+                        enter[s * 16 + c] = e;
+                    }
+                }
+        for (int k = 0; k < count; k++)
+            for (int b = 0; b < batch; b++)
+                for (int j = 0; j < length; j++) {
+                    const size_t s = ((size_t)k * batch + b) * length + j;
+                    const double *m = mask + ((size_t)b * length + j) * 16;
+                    for (int c = 0; c < 16; c++) {
+                        const double on = h_on[s * 16 + c], off = h_off[s * 16 + c];
+                        h_on[s * 16 + c] = enter[s * 16 + c] + digits[c] * m[c] * on;
+                        h_off[s * 16 + c] = blank * (on + off);
+                    }
+                }
+        for (int k = 0; k < count; k++)
+            for (int i = 0; i < longest; i++) {
+                const double before = i == 0 ? start[k] : q_off[k * longest + i - 1];
+                const double previous = (i == 0 ? 0.0 : q_on[k * longest + i - 1]) * differs[k * longest + i];
+                qn[k * longest + i] = p[(size_t)labels[k * longest + i] * frames + t]
+                    * (q_on[k * longest + i] + before + previous) * valid[k * longest + i];
+            }
+        for (int k = 0; k < count; k++)
+            for (int i = 0; i < longest; i++) {
+                q_off[k * longest + i] = blank * (q_on[k * longest + i] + q_off[k * longest + i]);
+                q_on[k * longest + i] = qn[k * longest + i];
+            }
+        for (int k = 0; k < count; k++)
+            start[k] = start[k] * blank;
+        if (entering) {
+            double *out = entering + (size_t)t * cell;
+            for (int x = 0; x < cell; x++) {
+                double v = enter[x];
+                for (int k = 1; k < count; k++)
+                    v += enter[(size_t)k * cell + x];
+                out[x] = v;
+            }
+        }
+        double scale = start[0];
+        for (int k = 1; k < count; k++)
+            scale = start[k] > scale ? start[k] : scale;
+        for (int x = 0; x < count * longest; x++) {
+            scale = q_on[x] > scale ? q_on[x] : scale;
+            scale = q_off[x] > scale ? q_off[x] : scale;
+        }
+        for (size_t x = 0; x < (size_t)count * cell; x++) {
+            scale = h_on[x] > scale ? h_on[x] : scale;
+            scale = h_off[x] > scale ? h_off[x] : scale;
+        }
+        const double previous_scale = *log_scale;
+        if (scale <= 0) {
+            *log_scale = -INFINITY;
+            if (scales)
+                scales[t] = -INFINITY;
+            continue;
+        }
+        for (int k = 0; k < count; k++)
+            start[k] /= scale;
+        for (int x = 0; x < count * longest; x++) {
+            q_on[x] /= scale;
+            q_off[x] /= scale;
+        }
+        for (size_t x = 0; x < (size_t)count * cell; x++) {
+            h_on[x] /= scale;
+            h_off[x] /= scale;
+        }
+        *log_scale += log(scale);
+        if (scales)
+            scales[t] = previous_scale;
+    }
+}

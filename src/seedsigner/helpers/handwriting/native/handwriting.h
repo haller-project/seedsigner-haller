@@ -125,4 +125,21 @@ void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, fl
  */
 int hw_components(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work);
 
+/*
+ * Frames of the CTC lattice of a fingerprint line (fingerprint.Lattice.step,
+ * same operations in the same order, doubles): p (classes x frames,
+ * class-major, probabilities), digit masks (batch x length x 16); prefix
+ * tables labels, valid, differs (count x longest), last (count),
+ * same_as_last (count x 16), hex_classes (16). The state start (count),
+ * q_on, q_off (count x longest), h_on, h_off (count x batch x length x 16)
+ * and log_scale is updated in place. entering (frames x batch x length x 16)
+ * and scales (frames), if not NULL, receive what each step returns.
+ * work: at least count * (batch * length * 17 + 16 + longest) doubles.
+ */
+void hw_fp_lattice(const double *p, int classes, int frames, const double *mask, int batch, int length,
+                   int count, int longest, const int32_t *labels, const double *valid, const double *differs,
+                   const int32_t *last, const uint8_t *same_as_last, const int32_t *hex_classes,
+                   double *start, double *q_on, double *q_off, double *h_on, double *h_off, double *log_scale,
+                   double *entering, double *scales, double *work);
+
 #endif

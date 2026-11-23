@@ -27,6 +27,7 @@ import math
 
 import numpy as np
 
+from . import native
 from .native import ALPHABET
 
 HEX = "0123456789abcdef"
@@ -61,6 +62,10 @@ MIN_MATCH_PROBABILITY = 7e-4
 # shift with prior SHIFT_PRIOR (see FingerprintReading.probabilities)
 SHIFTS = True
 SHIFT_PRIOR = 0.05
+
+# Frames of the lattice run by the handwriting library (native.hw_fp_lattice, the same operations in the same order),
+# about 100 times faster on a Pi Zero than the numpy steps on arrays this small; False: numpy steps (Lattice.step)
+NATIVE_LATTICE = True
 
 
 
@@ -130,6 +135,55 @@ class Lattice:
         return enter.sum(0), previous_scale
 
 
+    def run(self, p: np.ndarray, mask: np.ndarray, entering: np.ndarray = None, scales: np.ndarray = None):
+        """
+            Moves on by every frame of `p` (NUM_CLASSES, frames) with the digit
+            masks `mask` (batch, length, 16), as step does frame by frame;
+            entering[t] and scales[t] (if given) receive what step returns.
+        """
+        lib = None
+        # A line without a frame has nothing to run: numpy steps (native.address cannot take an empty array,
+        # memoryview refuses to cast it)
+        if NATIVE_LATTICE and p.shape[1]:
+            try:
+                lib = native.load()
+                lib.hw_fp_lattice
+            except (native.LibraryNotBuilt, AttributeError):
+                lib = None
+        if lib is None:
+            for t in range(p.shape[1]):
+                enter, scale = self.step(p[:, t], mask)
+                if entering is not None:
+                    entering[t], scales[t] = enter, scale
+            return
+        if not hasattr(self, "_tables"):
+            self._tables = (np.ascontiguousarray(self.labels, np.int32), np.ascontiguousarray(self.valid, np.float64),
+                            np.ascontiguousarray(self.differs, np.float64), np.ascontiguousarray(self.last, np.int32),
+                            np.ascontiguousarray(self.same_as_last, np.uint8), np.ascontiguousarray(HEX_CLASSES, np.int32))
+        labels, valid, differs, last, same, hexes = self._tables
+        p = np.ascontiguousarray(p, np.float64)
+        mask = np.ascontiguousarray(mask, np.float64)
+        count, longest = labels.shape
+        batch, length = mask.shape[0], mask.shape[1]
+        state = [np.ascontiguousarray(a, np.float64) for a in (self.start, self.q_on, self.q_off, self.h_on, self.h_off)]
+        log_scale = np.array([self.log_scale], np.float64)
+        work = np.empty(count * (batch * length * 17 + 16 + longest), np.float64)
+        if entering is not None:
+            out = np.empty((p.shape[1], batch, length, 16), np.float64)
+            out_scales = np.empty(p.shape[1], np.float64)
+        address = native.address
+        lib.hw_fp_lattice(address(p), p.shape[0], p.shape[1], address(mask), batch, length, count, longest,
+                          address(labels), address(valid), address(differs), address(last), address(same),
+                          address(hexes), *[address(a) for a in state], address(log_scale),
+                          address(out) if entering is not None else None,
+                          address(out_scales) if entering is not None else None, address(work))
+        self.start, self.q_on, self.q_off, self.h_on, self.h_off = state
+        self.log_scale = float(log_scale[0])
+        if entering is not None:
+            entering[:] = out[:, 0] if entering.ndim == 3 else out
+            scales[:] = out_scales
+
+
     def log_total(self) -> np.ndarray:
         """
             (batch,) log-likelihood of the line ending after the last digit.
@@ -150,8 +204,7 @@ def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES) -> np
     p = np.exp(log_probs.astype(np.float64))
     mask = allowed.astype(np.float64)
     lattice = Lattice(prefixes, allowed.shape[0], allowed.shape[1])
-    for t in range(p.shape[1]):
-        lattice.step(p[:, t], mask)
+    lattice.run(p, mask)
     return lattice.log_total()
 
 
@@ -172,9 +225,7 @@ def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LEN
     lattice = Lattice(prefixes, 1, length)
     entering = np.zeros((frames, length, 16))
     scales = np.zeros(frames)
-    for t in range(frames):
-        enter, scales[t] = lattice.step(p[:, t], every)
-        entering[t] = enter[0]
+    lattice.run(p, every, entering, scales)
     log_likelihood = float(lattice.log_total()[0])
     if not np.isfinite(log_likelihood):
         return -np.inf, np.full((length, 16), 1 / 16)

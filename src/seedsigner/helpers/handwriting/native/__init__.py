@@ -24,6 +24,10 @@ WEIGHTS_MANIFEST = "haller-weights.json"
 ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 NUM_CLASSES = 1 + len(ALPHABET)
 FIRST_DIGIT_CLASS = 1 + ALPHABET.index("0")
+# Multitask readers have one class more, the space between two written tokens (a line number and its word, the
+# groups of a fingerprint), after the digits
+SPACE_CLASS = NUM_CLASSES
+MAX_CLASSES = NUM_CLASSES + 1
 
 # Layers of the word network with int16 weights, int32 biases and requantization multipliers
 LAYERS = ("b1", "b2", "b3", "b4", "t1", "t2")
@@ -51,6 +55,7 @@ class Network(ctypes.Structure):
         ("c1", ctypes.c_int), ("c2", ctypes.c_int), ("c3", ctypes.c_int), ("hidden", ctypes.c_int),
         ("w", ctypes.c_void_p * 6), ("b", ctypes.c_void_p * 6), ("m", ctypes.c_void_p * 6),
         ("wo", ctypes.c_void_p), ("so", ctypes.c_void_p), ("bo", ctypes.c_void_p),
+        ("classes", ctypes.c_int),
     ]
 
 
@@ -98,6 +103,14 @@ def load() -> ctypes.CDLL:
                                           ctypes.c_void_p, ctypes.c_void_p]
         lib.hw_log_softmax.restype = None
         lib.hw_log_softmax.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        if hasattr(lib, "hw_word_scores_classes"):   # (absent from older libraries: 37 classes only)
+            lib.hw_network_classes.restype = ctypes.c_int
+            lib.hw_network_classes.argtypes = [ctypes.POINTER(Network)]
+            lib.hw_log_softmax_classes.restype = None
+            lib.hw_log_softmax_classes.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+            lib.hw_word_scores_classes.restype = None
+            lib.hw_word_scores_classes.argtypes = [ctypes.POINTER(Trie), ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                                   ctypes.c_float, ctypes.c_void_p, ctypes.c_void_p]
         lib.hw_decoder_work_size.restype = ctypes.c_size_t
         lib.hw_decoder_work_size.argtypes = [ctypes.POINTER(Trie)]
         lib.hw_word_scores.restype = None
@@ -209,12 +222,16 @@ def network(arrays: dict) -> Network:
     # columns of 2 * c3 values
     shapes = {"b1": (c1, 9, 1), "b2": (c2, 9, c1), "b3": (c3, 9, c2), "b4": (c3, 9, c3),
               "t1": (hidden, 3, 2 * c3), "t2": (hidden, 3, hidden)}
-    sizes = {"out.weight": (NUM_CLASSES * hidden, 2), "out.scale": (NUM_CLASSES, 4), "out.bias": (NUM_CLASSES, 4)}
+    # output classes: NUM_CLASSES, or MAX_CLASSES for a multitask reader (rows of hidden int16 weights in out.weight)
+    rows = memoryview(arrays["out.weight"]).nbytes / (2 * hidden) if "out.weight" in arrays else NUM_CLASSES
+    classes = MAX_CLASSES if rows == MAX_CLASSES else NUM_CLASSES
+    sizes = {"out.weight": (classes * hidden, 2), "out.scale": (classes, 4), "out.bias": (classes, 4)}
     for layer, (outputs, taps, inputs) in shapes.items():
         sizes.update({layer + ".weight": (outputs * taps * inputs, 2), layer + ".bias": (outputs, 4),
                       layer + ".mul": (outputs, 4)})
     check_sizes(arrays, sizes, "Word network")
     net = Network(c1, c2, c3, hidden)
+    net.classes = classes
     for i, layer in enumerate(LAYERS):
         net.w[i], net.b[i], net.m[i] = (address(arrays[layer + k]) for k in (".weight", ".bias", ".mul"))
     net.wo, net.so, net.bo = (address(arrays[k]) for k in ("out.weight", "out.scale", "out.bias"))

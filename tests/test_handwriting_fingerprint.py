@@ -64,7 +64,7 @@ def random_log_probs(frames: int, active: str, seed: int) -> np.ndarray:
 
 def test_constrained_ctc_matches_the_reference():
     """ Without prefix, the probability of one string is the CTC probability of its digits; with prefixes, the sum
-    of the CTC probabilities of each prefix followed by the digits (prefix « ga » before a first digit a: the two a
+    of the CTC probabilities of each prefix followed by the digits (prefix "ga" before a first digit a: the two a
     need a blank between them). The probabilities of the digits match the forward pass restricted to each digit. """
     for seed, string in ((1, "1a2a3a4a"), (2, "aa1111aa"), (3, "a1a1a1a1")):
         lp = random_log_probs(14, "ag1234", seed)
@@ -115,11 +115,11 @@ def written_line(text: str) -> Image.Image:
 def test_fingerprint_line_told_from_words():
     """ A printed fingerprint, with or without prefix, reads as a fingerprint; words, numbered or not, do not,
     including a word made of hexadecimal letters after its number. """
-    from seedsigner.helpers.handwriting import fingerprint_margins, is_fingerprint
+    from seedsigner.helpers.handwriting import is_fingerprint, line_llr
     for text in ("22a2b678", "73C5DA0A", "fp 0f8e1d2c"):
-        assert is_fingerprint(written_line(text)), (text, fingerprint_margins(written_line(text)))
+        assert is_fingerprint(written_line(text)), (text, line_llr(written_line(text)))
     for text in ("abandon", "12. decade", "zoo", "3 face", "ACCESS"):
-        assert not is_fingerprint(written_line(text)), (text, fingerprint_margins(written_line(text)))
+        assert not is_fingerprint(written_line(text)), (text, line_llr(written_line(text)))
 
 
 
@@ -195,7 +195,7 @@ def test_word_line_never_left_out():
 
 
 def test_fingerprint_of_a_test_vector():
-    """ BIP32 fingerprint of the BIP39 test mnemonic « abandon … about » alone. """
+    """ BIP32 fingerprint of the BIP39 test mnemonic "abandon … about" alone. """
     assert fingerprint.seed_fingerprint(["abandon"] * 11 + ["about"]) == "73c5da0a"
 
 

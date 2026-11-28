@@ -69,7 +69,7 @@ ALL = -2                      # document made of every word found, cards and fre
 MIN_OTHER_WORDS = 6           # words of another document making every word uncertain
 CARD_SHAPE = False            # (variant, off) a card kernel holds a document only if it has the shape of a card
                               # (Detection.shaped); on the benches it frees the words of SeedSigner cards cut by the
-                              # frame (16 seeds lost on the benches of badly framed photos)
+                              # frame (16 seeds lost on two tuning sets)
 CARD_MIN_PIXELS = 3000        # output pixels of a card kernel with the shape of a card (cards read on the photos of the
                               # site: 4 700 to 23 000; parts of a sheet taken for a card: 150 to 2 500)
 CARD_MIN_COMPACTNESS = 0.55   # share of its oriented bounding rectangle covered by such a kernel (cards: 0.61 to 0.96;
@@ -85,7 +85,7 @@ ZOOM_SHARE = 0.5              # documents covering less of the photo are detecte
                               # the detector of 21/11/2026)
 ZOOM_MARGIN = 0.15            # margin of that region, share of its size on each side
 ZOOM_STRAY_CARDS = True       # (variant, off when False) a card kernel without the shape of a card (card_shaped) holding
-                              # fewer than MIN_GROUP_WORDS words widens the region of the document. False (tried on 22/11/2026):
+                              # fewer than MIN_GROUP_WORDS words widens the region of the document. False:
                               # such kernels left out, so that a small list on a landscape photo is detected again
                               # closer; on the frozen benches 21 exact seeds gained and 23 lost, 13 verified lost: kept
                               # as it was
@@ -135,6 +135,9 @@ FINGERPRINT_CROPS = (CROP_VARIANTS[0], (0.6, 0.6, 0.5))
 # longer), the longest ones first, at most this many
 FINGERPRINT_MIN_LENGTH = 2.0
 FINGERPRINT_MAX_LINES = 3
+# Two lines outside the words read as fingerprints (written without and with a passphrase): both are checked
+# together (find_words); without TWO_FINGERPRINTS, neither is (Haller-1, whose networks seldom read both)
+TWO_FINGERPRINTS = True
 FINGERPRINT_TAIL = True       # the last piece of the first or last line of a column, far from the word, is tried as the
                               # fingerprint ("12. GUARD 2cd9b02c", find_words)
 TAIL_GAP = 1.5                # heights between the word and that piece, at least
@@ -1692,7 +1695,9 @@ def number_probabilities(photo: Image.Image, quad: list, fill: int) -> np.ndarra
         _number_labels.extend((labels, values))
     labels, values = _number_labels
     scores = np.full(MAX_NUMBER, -np.inf)
-    np.logaddexp.at(scores, values, ctc_log_probs(load_engine()[0].log_probs(ink).T.astype(np.float64), labels))
+    from .decoder import merge_space
+    log_probs = merge_space(load_engine()[0].log_probs(ink))
+    np.logaddexp.at(scores, values, ctc_log_probs(log_probs.T.astype(np.float64), labels))
     return np.exp(scores - np.logaddexp.reduce(scores))
 
 
@@ -2027,6 +2032,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                + [b for c in columns for b in c], anchored["synthetic"] if anchored else frozenset(),
                on_line=lambda done, total: stage(step, "lines", done, total))
     spare = spare_first = None
+    other_lines = []
     hypothesis = False
     others, removed_lines, strong = [], [], False
     if extra:
@@ -2199,8 +2205,13 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                         loose_line = line
             if len(passing) == 1:
                 accepted, optional = passing, True
-        if len(accepted) == 1:
+        if len(accepted) == 1 or (TWO_FINGERPRINTS and len(accepted) == 2):
+            # one line read as a fingerprint, or two (with and without a passphrase, as on the rows of a list read
+            # without its extra lines): the first one tried (the longest) is the fingerprint, the other one is checked
+            # with it (FingerprintCheck: the mean of their probabilities still sums to 1, the bound is unchanged)
             spare_line, spare = accepted[0]
+            others = [crop for _, crop in accepted[1:]]
+            other_lines = [line for line, _ in accepted[1:]]
             for line, tail, end in tails:
                 if tail is spare_line:
                     # the word alone on its line, a quarter of a height after its last piece
@@ -2213,6 +2224,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     # a line checked as an optional fingerprint outside the rows across the columns stays a word left out until its
     # fingerprint matches (the guard against a word left out of the list then applies)
     kept_out = [spare_line] if spare_line is not None and spare_line is not loose_line else []
+    kept_out += other_lines
     words_left = [(b.score, (b.a1 - b.a0) / b.h, det.card_of(b.center) != g) for b in det.words
              if not any(covers(line, b.center) for line in lines + kept_out + removed_lines)]
     numbers = number_groups.get(g, [])
@@ -2311,8 +2323,8 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     layout.fingerprint_single = optional and loose_line is not None
     # The second reading without label or fingerprint rows (read_seed, `extra`) is offered only when every word box is
     # on a line of the list: a word left out (a title, words of another document) closes it. This was the behaviour
-    # before, through a variable `extra` reused for the words left out; written out here. Offering it also when
-    # words are left out gained no seed on the frozen benches and cost up to 88 s more on a Pi Zero
+    # since 986e493, through a variable `extra` reused for the words left out; written out here. Offering it also when
+    # words are left out (C6) gained no seed on the frozen benches and cost up to 88 s more on a Pi Zero
     # (a photo already read, read again for nothing).
     layout.extra_lines = not words_left and g < 0 and anchored is None and spare is None and fingerprint is not None \
         and len(linked) >= MIN_ANCHOR_NUMBERS and len(linked) < count and bool(extra_line_sets(groups[g]))

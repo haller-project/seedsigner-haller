@@ -399,8 +399,15 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
 }
 
 
+int hw_network_classes(const hw_network *net)
+{
+    return net->classes == HW_MAX_CLASSES ? HW_MAX_CLASSES : HW_NUM_CLASSES;
+}
+
+
 int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void *work, float *out)
 {
+    const int classes = hw_network_classes(net);
     const int W = padded_width(width), W2 = W / 2, W4 = W / 4, T = hw_frames(width);
     const int c1 = net->c1, c2 = net->c2, c3 = net->c3, d = net->hidden;
     size_t n_acc, n_act;
@@ -432,7 +439,7 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
 
     for (int t = 0; t < T; t++) {
         const int16_t *p = a + (size_t)t * d;
-        for (int k = 0; k < HW_NUM_CLASSES; k++) {
+        for (int k = 0; k < classes; k++) {
             const int16_t *wk = net->wo + (size_t)k * d;
 #if defined(HW_SIMD)
             const int32_t s = dot_pairs(p, wk, d, 0);
@@ -448,18 +455,24 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
 }
 
 
-void hw_log_softmax(float *z, int frames)
+void hw_log_softmax_classes(float *z, int classes, int frames)
 {
     for (int t = 0; t < frames; t++) {
         float m = z[t], s = 0.0f;
-        for (int k = 1; k < HW_NUM_CLASSES; k++)
+        for (int k = 1; k < classes; k++)
             m = z[(size_t)k * frames + t] > m ? z[(size_t)k * frames + t] : m;
-        for (int k = 0; k < HW_NUM_CLASSES; k++)
+        for (int k = 0; k < classes; k++)
             s += expf(z[(size_t)k * frames + t] - m);
         const float l = m + logf(s);
-        for (int k = 0; k < HW_NUM_CLASSES; k++)
+        for (int k = 0; k < classes; k++)
             z[(size_t)k * frames + t] -= l;
     }
+}
+
+
+void hw_log_softmax(float *z, int frames)
+{
+    hw_log_softmax_classes(z, HW_NUM_CLASSES, frames);
 }
 
 
@@ -657,11 +670,11 @@ static inline float logadd(float a, float b)
 }
 
 
-/* blank or digit at frame t */
-static float prefix_logprob(const float *lp, int frames, int t)
+/* blank or digit at frame t, or space as well with HW_MAX_CLASSES classes (HW_SPACE_CLASS follows the digits) */
+static float prefix_logprob(const float *lp, int classes, int frames, int t)
 {
     float p = lp[t];
-    for (int c = HW_FIRST_DIGIT; c < HW_NUM_CLASSES; c++)
+    for (int c = HW_FIRST_DIGIT; c < classes; c++)
         p = logadd(p, lp[(size_t)c * frames + t]);
     return p;
 }
@@ -682,12 +695,19 @@ size_t hw_decoder_work_size(const hw_trie *trie)
  */
 void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam, void *work, float *out)
 {
+    hw_word_scores_classes(trie, lp, HW_NUM_CLASSES, frames, beam, work, out);
+}
+
+
+void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, int frames, float beam, void *work,
+                            float *out)
+{
     const int N = trie->nodes;
     const int32_t *parent = trie->parent;
     const int16_t *letter = trie->letter;
     float *L = work, *B = L + N, *L2 = B + N, *B2 = L2 + N;
 
-    float P = prefix_logprob(lp, frames, 0);
+    float P = prefix_logprob(lp, classes, frames, 0);
     L[0] = B[0] = NEG;
     float best = P;
     for (int n = 1; n < N; n++) {
@@ -696,7 +716,7 @@ void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam
         best = L[n] > best ? L[n] : best;
     }
     for (int t = 1; t < frames; t++) {
-        const float blank = lp[t], pref = prefix_logprob(lp, frames, t);
+        const float blank = lp[t], pref = prefix_logprob(lp, classes, frames, t);
         const float floor = beam > 0.0f ? best - beam : NEG;
         float next_best = P + pref;
         L2[0] = B2[0] = NEG;

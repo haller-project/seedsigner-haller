@@ -28,6 +28,7 @@ import math
 import numpy as np
 
 from . import native
+from .decoder import merge_space
 from .native import ALPHABET
 
 HEX = "0123456789abcdef"
@@ -52,7 +53,8 @@ LABELS = ("fingerprint", "masterfingerprint", "masterfp", "fp", "xfp", "mfp", "s
 # lines the searches read. Chosen on 21/11/2026 as the lowest threshold whose bound per
 # photo is at most 1e-6, for the number of candidates that verified the most
 # right seeds on the tuning pages (simulated lists with a fingerprint kept
-# apart from the tests, and the development half of the real photos).
+# apart from the tests, and the development half of the real photos);
+#
 MIN_MATCH_PROBABILITY = 7e-4
 
 # A digit missed or one too many in the reading of the line (a digit taken
@@ -201,7 +203,7 @@ def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES) -> np
         hexadecimal digits, digit j being one allowed by mask[j].
         log_probs: (NUM_CLASSES, frames) network outputs. Returns (B,).
     """
-    p = np.exp(log_probs.astype(np.float64))
+    p = np.exp(merge_space(log_probs).astype(np.float64))
     mask = allowed.astype(np.float64)
     lattice = Lattice(prefixes, allowed.shape[0], allowed.shape[1])
     lattice.run(p, mask)
@@ -217,9 +219,10 @@ def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LEN
         each digit state at each frame; backward pass giving the probability
         of completing the string from that state; their product summed over
         the frames is the probability of the digit (each string enters each
-        of its digits once).
+        of its digits once). The space of a multitask reader is read as a
+        blank (decoder.merge_space): before, between and after the digits.
     """
-    p = np.exp(log_probs.astype(np.float64))
+    p = np.exp(merge_space(log_probs).astype(np.float64))
     frames = p.shape[1]
     every = np.ones((1, length, 16))
     lattice = Lattice(prefixes, 1, length)
@@ -381,7 +384,7 @@ def margins(log_probs: np.ndarray, word_scores: np.ndarray) -> tuple[float, floa
     """
     every = np.ones((1, LENGTH, 16), bool)
     hexadecimal = float(forward(log_probs, every)[0])
-    free = float(log_probs.max(0).sum())
+    free = float(merge_space(log_probs).max(0).sum())
     return hexadecimal - float(np.max(word_scores)), hexadecimal - free
 
 
@@ -392,7 +395,7 @@ def text_log_likelihood(log_probs: np.ndarray, text: str) -> float:
         `text` made of characters of ALPHABET; log_probs: (NUM_CLASSES,
         frames) network outputs.
     """
-    log_probs = log_probs.T
+    log_probs = merge_space(log_probs).T
     labels = [1 + ALPHABET.index(c) for c in text]
     ext = np.zeros(2 * len(labels) + 1, int)
     ext[1::2] = labels
@@ -421,7 +424,7 @@ def label_margins(log_probs: np.ndarray, word_scores: np.ndarray) -> tuple[float
         * word fit: that of its best BIP39 word minus that of the free reading.
     """
     label = max(text_log_likelihood(log_probs, text) for text in LABELS)
-    free = float(log_probs.max(0).sum())
+    free = float(merge_space(log_probs).max(0).sum())
     word = float(np.max(word_scores))
     return label - word, label - free, word - free
 

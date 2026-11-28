@@ -57,9 +57,7 @@ def load_npz(path: str) -> dict:
 
 
 def test_vectors_present():
-    assert [os.path.basename(p) for p in VECTORS] == ["haller-1-capitals-vectors.json",
-                                                      "haller-1-fingerprint-vectors.json",
-                                                      "haller-1-lowercase-vectors.json"]
+    assert [os.path.basename(p) for p in VECTORS] == ["haller-mt-reader-vectors.json"]
 
 
 
@@ -79,11 +77,12 @@ def test_vectors(lib, path):
         assert len(ink) == INPUT_HEIGHT * width
         frames = max(1, width // 4)
         work = (ctypes.c_int32 * -(-lib.hw_network_work_size(ctypes.byref(network), width) // 4))()
-        z = (ctypes.c_float * (native.NUM_CLASSES * frames))()
+        classes = network.classes
+        z = (ctypes.c_float * (classes * frames))()
         lib.hw_network_logits(ctypes.byref(network), ink, width, work, z)
         assert hashlib.sha256(bytes(z)).hexdigest() == strip["logits_sha256"], strip["label"]
-        lib.hw_log_softmax(z, frames)
-        lib.hw_word_scores(ctypes.byref(trie), z, frames, vectors["beam"], decoder_work, scores)
+        lib.hw_log_softmax_classes(z, classes, frames)
+        lib.hw_word_scores_classes(ctypes.byref(trie), z, classes, frames, vectors["beam"], decoder_work, scores)
         best = sorted(range(len(WORDLIST)), key=lambda k: -scores[k])[:vectors["top"]]
         assert [WORDLIST[k] for k in best] == strip["words"], strip["label"]
         assert [scores[k] for k in best] == strip["scores"], strip["label"]

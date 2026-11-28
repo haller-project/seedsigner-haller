@@ -11,10 +11,11 @@
     Haller-1 (detector.py), normalized (preprocess.py),
     read by a small neural network (word_model.py) and scored against the 2 048
     BIP39 words (decoder.py); the checksum then chooses the seed among the
-    plausible readings and flags uncertain words (checksum.py). The network is
-    Haller-1, made of two sets of weights: a seed that is not valid with the
-    first one is read again by the second one, trained with more lowercase and
-    cursive writing. The detector finds words, line numbers and cards with no
+    plausible readings and flags uncertain words (checksum.py). A single
+    multitask reader reads the words, the line numbers (on their own crops)
+    and the master key fingerprint; a line outside the words is told apart as
+    a word or a fingerprint by the ratio of the likelihoods of both grammars
+    (line_llr). The detector finds words, line numbers and cards with no
     rule about the kind of document; the reading order comes from the numbers
     when they tell it, otherwise from the geometry of the lines and columns.
     The result must always be reviewed by the user against the paper.
@@ -44,44 +45,17 @@ CANDIDATES = 30
 
 # While the seed is not valid, at most MAX_REREADS words, least probable
 # first, are read again on their other crop variants; both readings are then
-# combined, a word missing from one of them getting FUSION_FLOOR there
-MAX_REREADS = 4
+# combined, a word missing from one of them getting FUSION_FLOOR there. 8 with the multitask reader, chosen on the
+# tuning pages only (4 with the two networks of Haller-1)
+MAX_REREADS = 8
 FUSION_FLOOR = math.log(1e-4)
 
 STATUS_RANK = {"invalid": 0, "uncertain": 1, "valid": 2}
 
-# Second network, used when the first one gives no valid seed. Its seeds need
-# a higher probability to be declared valid: it reads the photos the first one
-# failed on, where wrong readings that pass the checksum are more frequent.
-LOWERCASE_MODEL_PATH = MODEL_PATH.replace("haller-1-capitals.npz", "haller-1-lowercase.npz")
-
-# Third network, of the same architecture, trained from the first one on
-# synthetic lines of which half are master key fingerprints (8 hexadecimal
-# digits, see fingerprint.py): it reads the fingerprint line that is checked
-# (check_fingerprint), and is loaded the first time one is (1 to 2 seconds on
-# a Pi Zero). The lines that may be a fingerprint are still told apart by the
-# first two networks (FINGERPRINT_MARGIN).
-FINGERPRINT_MODEL_PATH = MODEL_PATH.replace("haller-1-capitals.npz", "haller-1-fingerprint.npz")
-LOWERCASE_MIN_SEED_PROBABILITY = 0.85
-
-# The same photos are also read with a blend of both networks: weighted sum of
-# their word log-probabilities, BLEND_WEIGHT for the first one. It reuses the
-# scores already computed. Scores of words dropped by the decoder beam are
-# raised to MIN_WORD_SCORE first, so that the weighted sum stays finite.
-BLEND_WEIGHT = 0.65
-BLEND_MIN_SEED_PROBABILITY = 0.5
-MIN_WORD_SCORE = -1e4
-
-FIRST, LOWERCASE, BLEND = (1.0, 0.0), (0.0, 1.0), (BLEND_WEIGHT, 1 - BLEND_WEIGHT)
-
-# Word scores of each network, and of the blend, are divided by a temperature
-# so that they can be used as calibrated log-likelihoods by checksum.Analysis.
-# Chosen on 640 simulated pages kept apart from the test photos (EMNIST test
-# capitals, two lowercase fonts never used elsewhere): the lowest temperature
-# with no wrong seed declared valid; the probability of the first word then
-# matches its accuracy within 1 % on capitals (2.6 would fit capitals best,
-# 1.7 cards and cursive).
-TEMPERATURES = {FIRST: 2.2, LOWERCASE: 2.2, BLEND: 2.2}
+# Word scores of the reader are divided by a temperature so that they can be
+# used as calibrated log-likelihoods by checksum.Analysis. Chosen on the tuning
+# pages only.
+TEMPERATURE = 2.2
 
 # Words abbreviated to their first 4 letters (decoder.ABBREVIATION_LETTERS). Every word may be read abbreviated,
 # with the a priori penalty decoder.ABBREVIATION_PENALTY, high so that words written in full read as before. A
@@ -108,29 +82,20 @@ MIN_NUMBER_VOTES = 3
 
 # A list with one line more than a valid number of words may carry the master
 # key fingerprint written under (or above) the words: its first line, or the
-# last line of a column, is left out of the words if it reads as 8
-# hexadecimal digits (see fingerprint.margins), the mean over both networks
-# of its log-likelihood exceeding that of its best BIP39 word by at least
-# FINGERPRINT_MARGIN, and falling short of the free reading of the network
-# by at most -FINGERPRINT_FIT. Chosen on simulated pages kept apart from the
-# test photos (DEV2, lists with a fingerprint): 72 % of 660 fingerprints left
-# out; checked through the whole reading on every bench, none of 1 208 word
-# lines within 3 of both thresholds.
-FINGERPRINT_MARGIN = 17.0
-FINGERPRINT_FIT = -21.0
-# A line whose mean margin by both networks is at least FINGERPRINT_RESCUE_MARGIN without passing both thresholds is
-# judged by the fingerprint network alone, with the same thresholds (real photos of the Pi, 21/11/2026: a lowercase
-# fingerprint at a margin of 19 and a fit of -22.6 by the word networks, 27.7 and +0.6 by the fingerprint network;
-# the word lines of the same photos at -20 or below for all three). The fingerprint network is loaded only then.
-# Lowered from 12 to 10 with the detector of 21/11/2026 (tuning benches: 4 more exact seeds, no wrong seed verified).
-FINGERPRINT_RESCUE_MARGIN = 10.0
-# A list with one line too many none of which passes these thresholds: the one line read by the fingerprint network
-# with a margin of at least LOOSE_FINGERPRINT_MARGIN (and a fit of at least FINGERPRINT_FIT) is left out as a
-# fingerprint hypothesis, kept only if the fingerprint matches one of the seeds read (verified); otherwise the list
-# is not found, as without it. Real photos of the Pi, 21/11/2026 (grid of 3 columns numbered by rows, fingerprint
-# above, its 9 written with a tail and read as a g by the word networks): fingerprint line at +5, word lines of the
-# same photos at -26 or below.
-LOOSE_FINGERPRINT_MARGIN = 0.0
+# last line of a column, is left out of the words if it reads as a
+# fingerprint rather than as a word or other text, by the log-ratio of the
+# likelihoods of both grammars (line_llr): the line read as an optional
+# prefix and 8 hexadecimal digits (fingerprint.py), against the best of its
+# best BIP39 word (with or without its number, decoder.py) and of any other
+# text, the free reading of the network less OTHER_TEXT_PENALTY. A line is a
+# fingerprint if that ratio is at least FINGERPRINT_LLR. Chosen on the tuning
+# pages only.
+FINGERPRINT_LLR = 17.0
+OTHER_TEXT_PENALTY = 38.0
+# A list with one line too many none of which reaches FINGERPRINT_LLR: the one line whose ratio is at least
+# LOOSE_FINGERPRINT_LLR is left out as a fingerprint hypothesis, kept only if the fingerprint matches one of the seeds
+# read (verified); otherwise the list is not found, as without it.
+LOOSE_FINGERPRINT_LLR = 0.0
 # A fingerprint hypothesis whose fingerprint matches no seed read: with HYPOTHESIS_KEPT, the list read without that
 # line is kept as a reading whose fingerprint does not match (every word uncertain, TRUST_LOW), as for a line that
 # passes the thresholds; without it, the list is not found. The line taken out is the only one
@@ -150,9 +115,8 @@ CUT_AFTER_LOW = "across"
 # the networks by at most -LABEL_FIT (means of both networks); it is read as no word if its best BIP39 word falls
 # short of the free reading by more than -NO_WORD_FIT (taken only with a fingerprint, the set of rows being then a
 # hypothesis kept only if verified). Chosen on the tuning pages only (real photos DEV, simulated lists with a
-# fingerprint fpdev, 200 simulated pages with a label kept apart from the tests; 21/11/2026): the right words read
-# (8 428, 776 of them real) reach a label margin of -4.9 at most (-13.5 on the real photos), the rows taken for labels
-# +9 or more for 95 % of them; the cursive "fingerprint" of a real photo is at +2.2.
+# fingerprint fpdev, 200 simulated pages with a label kept apart from the tests; 21/11/2026, means of the two networks
+# of Haller-1, kept for the multitask reader).
 LABEL_MARGIN = 0.0
 LABEL_FIT = -15.0
 NO_WORD_FIT = -25.0
@@ -197,14 +161,11 @@ LEFT_OUT_SCORE = 0.8
 LEFT_OUT_LENGTH = 1.0
 
 # Expected duration of the steps of a reading, in seconds on a Pi Zero (see
-# Progress): loading of the models, reading of a word by the first network
-# (crop, normalization, network, decoder), by the second network or the blend
-# (the normalized word is reused), re-reading of a card word on its other crops.
-# The second reading is counted for half its cost before it is known to be needed.
+# Progress): loading of the model, reading of a word (crop, normalization,
+# network, decoder), re-reading of a card word on its other crops.
 LOAD_COST = 0.8
-WORD_COST = 0.2
-OTHER_WORD_COST = 0.06
-REREAD_COST = 0.4
+WORD_COST = 0.3
+REREAD_COST = 0.6
 
 # Trust levels of a reading (see Trust). TRUST_VERIFIED is reserved for a seed
 # verified by its fingerprint. A fingerprint read that matches none of the
@@ -225,34 +186,20 @@ TRUST_RATES = {TRUST_LOW: 0.0, TRUST_MEDIUM: 0.4, TRUST_HIGH: 0.9, TRUST_VERIFIE
 
 _engine = []
 _engine_lock = threading.Lock()
-_fingerprint_network = []
 
 
 
 def load_engine():
     """
-        Loads the two word models and the dictionary decoder once (3 to 4
-        seconds on a Pi Zero). Their work buffers are shared: one reading at a
-        time.
+        Loads the reader and the dictionary decoder once, as (reader,
+        decoder). Their work buffers are shared: one reading at a time.
     """
     with _engine_lock:
         if not _engine:
             from .decoder import Decoder
             from .word_model import WordModel
-            _engine.extend((WordModel(), Decoder(), WordModel(LOWERCASE_MODEL_PATH)))
+            _engine.extend((WordModel(), Decoder()))
     return _engine
-
-
-
-def fingerprint_network():
-    """
-        The fingerprint network (FINGERPRINT_MODEL_PATH), loaded once.
-    """
-    with _engine_lock:
-        if not _fingerprint_network:
-            from .word_model import WordModel
-            _fingerprint_network.append(WordModel(FINGERPRINT_MODEL_PATH))
-    return _fingerprint_network[0]
 
 
 
@@ -505,36 +452,30 @@ def top_probability(candidates: list[tuple[str, float]]) -> float:
 
 
 
-def log_softmax(scores: np.ndarray) -> np.ndarray:
-    """
-        Word log-probabilities from word scores.
-    """
-    scores = np.maximum(scores.astype(np.float64), MIN_WORD_SCORE)
-    top = scores.max()
-    return scores - (top + math.log(np.exp(scores - top).sum()))
-
-
-
 # Word crops read during one reading of a photo (read_seed), by content: a crop read again by another search of the
 # same photo (crossed out, extra lines, merged) reuses its ink map and the outputs of the networks, which depend on
 # the crop alone. Emptied at the start and the end of read_seed.
 WORD_CACHE = True
 _crop_cache = {}   # key of a crop: ink map or None
-_score_cache = {}  # (key, model): (outputs of the network, of the decoder (decoder.Decoder.raw), combined scores)
-_fingerprint_cache = {}  # key of a crop: outputs of the fingerprint network
+_score_cache = {}  # key: (outputs of the network, of the decoder (decoder.Decoder.raw), combined scores)
+_line_cache = {}  # key of a crop: [outputs of the network, scores of the decoder or None] on a line outside the words
 
 
-def fingerprint_log_probs(crop: Image.Image, ink: np.ndarray) -> np.ndarray:
+def line_outputs(crop: Image.Image, ink: np.ndarray, scores: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
     """
-        Outputs of the fingerprint network on `ink`, the ink map of `crop`,
-        computed once per crop during a reading (WORD_CACHE).
+        Outputs of the reader on `ink`, the ink map of `crop`, and with
+        `scores` the scores of the BIP39 words on them (decoder.Decoder.scores,
+        else None), computed once per crop during a reading (WORD_CACHE).
     """
-    if not WORD_CACHE:
-        return fingerprint_network().log_probs(ink)
-    key = crop_key(crop)
-    if key not in _fingerprint_cache:
-        _fingerprint_cache[key] = fingerprint_network().log_probs(ink)
-    return _fingerprint_cache[key]
+    key = crop_key(crop) if WORD_CACHE else None
+    found = _line_cache.get(key) if key is not None else None
+    if found is None:
+        found = [load_engine()[0].log_probs(ink), None]
+        if key is not None:
+            _line_cache[key] = found
+    if scores and found[1] is None:
+        found[1] = load_engine()[1].scores(found[0])
+    return found[0], found[1]
 
 
 def crop_key(crop: Image.Image) -> bytes:
@@ -544,19 +485,19 @@ def crop_key(crop: Image.Image) -> bytes:
 
 class LayoutReader:
     """
-        Reads the words of `layout` with either network or their blend; the
-        scores of each crop are computed once per network.
+        Reads the words of `layout`; the scores of each crop are computed
+        once.
     """
     def __init__(self, layout):
         self.layout = layout
         self.inks = {}     # (k, variant): (crop, ink map or None)
-        self.scores = {}   # (k, variant, model): word scores
-        self.leads = {}    # (k, variant, model): lead of the abbreviated forms (decoder.Decoder.forms)
-        self.raw = {}      # (k, variant, model): outputs of the decoder (decoder.Decoder.raw)
-        self.combined = {}  # (k, variant, model): {penalty: (scores, leads)}, shared through _score_cache
+        self.scores = {}   # (k, variant): word scores
+        self.leads = {}    # (k, variant): lead of the abbreviated forms (decoder.Decoder.forms)
+        self.raw = {}      # (k, variant): outputs of the decoder (decoder.Decoder.raw)
+        self.combined = {}  # (k, variant): {penalty: (scores, leads)}, shared through _score_cache
         self.penalty = None  # penalty of the abbreviated forms: decoder.ABBREVIATION_PENALTY, or that of a list
         #                      read as abbreviated (ABBREVIATED_PAGE_PENALTY, see abbreviated_list)
-        self.log_probs = {}  # (k, variant, model): outputs of the network
+        self.log_probs = {}  # (k, variant): outputs of the network
         self.numbers = {}  # k: (number, probability) or None
         self.keys = {}     # (k, variant): key of the crop (WORD_CACHE)
         self._alternative = []
@@ -575,25 +516,24 @@ class LayoutReader:
         return self._alternative[0]
 
 
-    def model_scores(self, k: int, variant: int, model: int) -> np.ndarray | None:
+    def model_scores(self, k: int, variant: int) -> np.ndarray | None:
         """
-            Scores of every word for crop (k, variant) by network `model` (0:
-            first, 1: lowercase), or None if no ink is found on it.
+            Scores of every word for crop (k, variant), or None if no ink is
+            found on it.
         """
         _, ink = self.inks[(k, variant)]
         if ink is None:
             return None
-        if (k, variant, model) not in self.scores:
+        if (k, variant) not in self.scores:
             from .decoder import combine_forms
-            cached = (self.keys[(k, variant)], model) if WORD_CACHE and (k, variant) in self.keys else None
-            key = (k, variant, model)
+            cached = self.keys[(k, variant)] if WORD_CACHE and (k, variant) in self.keys else None
+            key = (k, variant)
             if key in self.raw:
                 pass
             elif cached is not None and cached in _score_cache:
                 self.log_probs[key], self.raw[key], self.combined[key] = _score_cache[cached]
             else:
-                first, decoder, lowercase = load_engine()
-                network = lowercase if model else first
+                network, decoder = load_engine()
                 self.log_probs[key] = network.log_probs(ink)
                 self.raw[key] = decoder.raw(self.log_probs[key])
                 self.combined[key] = {}
@@ -602,27 +542,24 @@ class LayoutReader:
             if self.penalty not in self.combined[key]:
                 self.combined[key][self.penalty] = combine_forms(*self.raw[key], self.penalty)
             self.scores[key], self.leads[key] = self.combined[key][self.penalty]
-        return self.scores[(k, variant, model)]
+        return self.scores[(k, variant)]
 
 
-    def abbreviated_list(self, weights: tuple[float, float]) -> bool:
+    def abbreviated_list(self) -> bool:
         """
-            True if the words of the layout, first crops, read with `weights`,
-            make an abbreviated list (see ABBREVIATED_PAGE_PENALTY): the penalty
-            of the abbreviated forms is then lowered for every later reading
-            (the scores computed are dropped). Decided once per layout.
+            True if the words of the layout, first crops, make an abbreviated
+            list (see ABBREVIATED_PAGE_PENALTY): the penalty of the abbreviated
+            forms is then lowered for every later reading (the scores computed
+            are dropped). Decided once per layout.
         """
         from .decoder import ABBREVIATIONS, abbreviation_evidence
         if self.penalty is not None or not ABBREVIATIONS:
             return False
-        models = [m for m in (0, 1) if weights[m]]
         found = 0
         for k in range(self.layout.count):
-            if self.model_scores(k, 0, models[0]) is None:
+            if self.model_scores(k, 0) is None:
                 continue
-            evidence = np.mean([abbreviation_evidence(*self.raw[(k, 0, m)]) for m in models
-                                if self.model_scores(k, 0, m) is not None])
-            found += evidence >= ABBREVIATION_EVIDENCE
+            found += abbreviation_evidence(*self.raw[(k, 0)]) >= ABBREVIATION_EVIDENCE
         if found < max(ABBREVIATED_MIN_WORDS, ABBREVIATED_SHARE * self.layout.count):
             return False
         self.penalty = ABBREVIATED_PAGE_PENALTY
@@ -631,11 +568,11 @@ class LayoutReader:
         return True
 
 
-    def read(self, k: int, variant: int, weights: tuple[float, float]) -> WordReading | None:
+    def read(self, k: int, variant: int) -> WordReading | None:
         """
-            The CANDIDATES most likely words of crop (k, variant), the scores of
-            the networks being weighted by `weights`; if no ink is found,
-            CANDIDATES words with equal scores. None if there is no such crop.
+            The CANDIDATES most likely words of crop (k, variant); if no ink is
+            found, CANDIDATES words with equal scores. None if there is no such
+            crop.
         """
         words = load_engine()[1].words
         if (k, variant) not in self.inks:
@@ -652,17 +589,8 @@ class LayoutReader:
             return None
         if ink is None:
             return WordReading(crop, [(w, 0.0) for w in words[:CANDIDATES]])
-        if weights[1] == 0:
-            scores = self.model_scores(k, variant, 0)
-            lead = self.leads[(k, variant, 0)]
-        elif weights[0] == 0:
-            scores = self.model_scores(k, variant, 1)
-            lead = self.leads[(k, variant, 1)]
-        else:
-            scores = weights[0] * log_softmax(self.model_scores(k, variant, 0)) \
-                + weights[1] * log_softmax(self.model_scores(k, variant, 1))
-            lead = weights[0] * self.leads[(k, variant, 0)] + weights[1] * self.leads[(k, variant, 1)]
-        scores = scores / TEMPERATURES[weights]
+        scores = self.model_scores(k, variant) / TEMPERATURE
+        lead = self.leads[(k, variant)]
         best = np.argsort(-scores, kind="stable")[:CANDIDATES]
         return WordReading(crop, [(words[i], float(scores[i])) for i in best],
                            frozenset(words[i] for i in best if lead[i] > 0))
@@ -672,7 +600,7 @@ class LayoutReader:
     def number(self, k: int) -> tuple[int, float] | None:
         """
             Most probable number 1 to layout.count written before word k, read
-            by the first network, and its probability: on the number cut off
+            by the reader, and its probability: on the number cut off
             the line if any, else on the crop of the word (a number written
             against the word is part of it). None if no ink is found.
         """
@@ -683,8 +611,8 @@ class LayoutReader:
                 ink = normalize_word(crop)
                 log_probs = None if ink is None else load_engine()[0].log_probs(ink)
             else:
-                self.read(k, 0, FIRST)
-                log_probs = None if self.model_scores(k, 0, 0) is None else self.log_probs[(k, 0, 0)]
+                self.read(k, 0)
+                log_probs = None if self.model_scores(k, 0) is None else self.log_probs[(k, 0)]
             if log_probs is not None:
                 probabilities = number_probabilities(log_probs, self.layout.count)
                 best = int(np.argmax(probabilities))
@@ -729,10 +657,10 @@ def combine(a: list[tuple[str, float]], b: list[tuple[str, float]]) -> list[tupl
 
 
 
-def read_layout(reader: LayoutReader, progress: Progress, weights: tuple[float, float], min_seed_probability: float,
-                on_word=None, plausible: list = None, pool: list = None) -> SeedReading:
+def read_layout(reader: LayoutReader, progress: Progress, min_seed_probability: float, on_word=None,
+                plausible: list = None, pool: list = None) -> SeedReading:
     """
-        Reads the words of `reader.layout` with `weights`, reporting each one to
+        Reads the words of `reader.layout`, reporting each one to
         `progress` and to `on_word` (see read_seed). The plausible seeds of the
         reading orders are appended to `plausible`; their most probable valid
         seeds to `pool`, as (rank, words, word readings, log-probability of the words).
@@ -747,16 +675,15 @@ def read_layout(reader: LayoutReader, progress: Progress, weights: tuple[float, 
         reading.layout, reading.order = layout, list(order)
         return reading
 
-    words_stage = "words" if weights == FIRST else "words2" if weights == LOWERCASE else "words3"
     for k in range(layout.count):
-        progress.stage(words_stage, k + 1, layout.count, layout, k)
-        words.append(reader.read(k, 0, weights))
-        progress.step(WORD_COST if weights == FIRST else OTHER_WORD_COST)
+        progress.stage("words", k + 1, layout.count, layout, k)
+        words.append(reader.read(k, 0))
+        progress.step(WORD_COST)
         if on_word:
             on_word(layout, k, words[-1])
-    if getattr(reader, "abbreviated_list", None) and reader.abbreviated_list(weights):   # (readers of the tests)
+    if getattr(reader, "abbreviated_list", None) and reader.abbreviated_list():   # (readers of the tests)
         for k in range(layout.count):
-            words[k] = reader.read(k, 0, weights)
+            words[k] = reader.read(k, 0)
             if on_word:
                 on_word(layout, k, words[k])
     reading = seed_reading(layout.orders[0])
@@ -769,7 +696,7 @@ def read_layout(reader: LayoutReader, progress: Progress, weights: tuple[float, 
             if reading.analyze().status == "valid":
                 break
             progress.stage("reread", i + 1, len(rereads), layout, k)
-            others = [r for r in (reader.read(k, v, weights) for v in range(1, layout.variants)) if r is not None]
+            others = [r for r in (reader.read(k, v) for v in range(1, layout.variants)) if r is not None]
             progress.step(REREAD_COST)
             if others:
                 best = max(others, key=lambda r: top_probability(r.candidates))
@@ -809,18 +736,17 @@ def read_layout(reader: LayoutReader, progress: Progress, weights: tuple[float, 
 
 
 
-def read_page(reader: LayoutReader, progress: Progress, weights: tuple[float, float], min_seed_probability: float,
-              on_word=None, plausible: list = None, pool: list = None) -> SeedReading:
+def read_page(reader: LayoutReader, progress: Progress, min_seed_probability: float, on_word=None,
+              plausible: list = None, pool: list = None) -> SeedReading:
     """
-        Reads `reader.layout` with `weights`, and its list reading if it is a
-        card found on part of its lines that gives no valid seed (the better
-        one is kept).
+        Reads `reader.layout`, and its list reading if it is a card found on
+        part of its lines that gives no valid seed (the better one is kept).
     """
-    reading = read_layout(reader, progress, weights, min_seed_probability, on_word, plausible, pool)
+    reading = read_layout(reader, progress, min_seed_probability, on_word, plausible, pool)
     if reading.analyze().status != "valid" and reader.alternative():
         previous = progress.attempt
         progress.start_attempt("list")
-        other = read_layout(reader.alternative(), progress, weights, min_seed_probability, on_word, plausible, pool)
+        other = read_layout(reader.alternative(), progress, min_seed_probability, on_word, plausible, pool)
         progress.start_attempt(previous)
         if STATUS_RANK[other.analyze().status] > STATUS_RANK[reading.analyze().status]:
             reading = other
@@ -832,93 +758,64 @@ def reading_cost(layout) -> float:
     """
         Expected cost of the reading of the words of `layout` (see Progress).
     """
-    return layout.count * (WORD_COST + OTHER_WORD_COST)
+    return layout.count * WORD_COST
 
 
 
 def read_words(layout, progress: Progress, on_word=None, plausible: list = None, pool: list = None) -> SeedReading:
     """
-        Reads the words of `layout` with the first network; if the seed is not
-        valid, again with the second network, then with the blend of both. A
-        reading is kept if its status is better, or as good with a more
-        probable seed. The plausible seeds of every reading are appended to
-        `plausible`, their most probable valid seeds to `pool` (see read_layout).
+        Reads the words of `layout` (read_page). The plausible seeds of the
+        reading are appended to `plausible`, its most probable valid seeds to
+        `pool` (see read_layout).
     """
     reader = LayoutReader(layout)
-    reading = read_page(reader, progress, FIRST, MIN_SEED_PROBABILITY, on_word, plausible, pool)
-    best = reading.analyze()
-    if best.status != "valid":
-        progress.expect(2 * layout.count * OTHER_WORD_COST)
-        second = ((LOWERCASE, LOWERCASE_MIN_SEED_PROBABILITY), (BLEND, BLEND_MIN_SEED_PROBABILITY))
-        for weights, min_seed_probability in second:
-            other = read_page(reader, progress, weights, min_seed_probability, plausible=plausible, pool=pool)
-            analysis = other.analyze()
-            if (STATUS_RANK[analysis.status], analysis.confidence) > (STATUS_RANK[best.status], best.confidence):
-                reading, best = other, analysis
+    reading = read_page(reader, progress, MIN_SEED_PROBABILITY, on_word, plausible, pool)
     reading.reader = reader
     return reading
 
 
 
-def fingerprint_margins(crop: Image.Image, on_network=None) -> list[tuple[float, float]] | None:
+def line_llr(crop: Image.Image, on_network=None) -> float | None:
     """
-        fingerprint.margins of the line on `crop` for the first and the
-        second network, or None if no ink is found. `on_network()` is called
-        before each network (display only).
+        Log-ratio of the likelihoods of the line on `crop` read as a
+        fingerprint and read as a word or other text (see FINGERPRINT_LLR):
+        log P(fingerprint) - max(log P(best BIP39 word), log P(free reading) -
+        OTHER_TEXT_PENALTY), or None if no ink is found. `on_network()` is
+        called before the network (display only).
     """
     ink = normalize_word(crop)
     if ink is None:
         return None
-    first, decoder, lowercase = load_engine()
-    found = []
-    for network in (first, lowercase):
-        if on_network is not None:
-            on_network()
-        log_probs = network.log_probs(ink)
-        found.append(fingerprint.margins(log_probs, decoder.scores(log_probs)))
-    return found
+    if on_network is not None:
+        on_network()
+    log_probs, word_scores = line_outputs(crop, ink)
+    margin, fit = fingerprint.margins(log_probs, word_scores)
+    # margins: fingerprint less best word, fingerprint less free reading
+    return min(margin, fit + OTHER_TEXT_PENALTY)
 
 
 
 def is_fingerprint(crop: Image.Image, on_network=None) -> bool:
     """
         True if the line on `crop` reads as a fingerprint rather than a word
-        (see FINGERPRINT_MARGIN). `on_network()` is called before each network
-        (display only).
+        or other text (see FINGERPRINT_LLR). `on_network()` is called before
+        the network (display only).
     """
-    found = fingerprint_margins(crop, on_network)
-    if fingerprint_accepted(found):
-        return True
-    if found is None or sum(m for m, _ in found) / len(found) < FINGERPRINT_RESCUE_MARGIN:
-        return False
-    # near the threshold: the fingerprint network has the last word, with the same thresholds
-    if on_network is not None:
-        on_network()
-    _, decoder, _ = load_engine()
-    log_probs = fingerprint_network().log_probs(normalize_word(crop))
-    return fingerprint_accepted([fingerprint.margins(log_probs, decoder.scores(log_probs))])
+    llr = line_llr(crop, on_network)
+    return llr is not None and llr >= FINGERPRINT_LLR
 
 
 
 def fingerprint_hypothesis_margin(crop: Image.Image, on_network=None) -> float | None:
     """
-        Margin of the line on `crop` read as a fingerprint by the fingerprint
-        network (fingerprint.margins), if it is at least
-        LOOSE_FINGERPRINT_MARGIN with a fit of at least FINGERPRINT_FIT, else
-        None. Used only when no line of a list with one line too many passes
-        is_fingerprint: the line is then left out as a hypothesis, kept only
-        if its fingerprint matches a seed read. `on_network()` is called before
-        the network (display only).
+        line_llr of the line on `crop` if it is at least
+        LOOSE_FINGERPRINT_LLR, else None. Used only when no line of a list
+        with one line too many passes is_fingerprint: the line is then left
+        out as a hypothesis, kept only if its fingerprint matches a seed read.
+        `on_network()` is called before the network (display only).
     """
-    ink = normalize_word(crop)
-    if ink is None:
-        return None
-    _, decoder, _ = load_engine()
-    if on_network is not None:
-        on_network()
-    log_probs = fingerprint_log_probs(crop, ink)
-    margin, fit = fingerprint.margins(log_probs, decoder.scores(log_probs))
-    return margin if margin >= LOOSE_FINGERPRINT_MARGIN and fit >= FINGERPRINT_FIT else None
+    llr = line_llr(crop, on_network)
+    return llr if llr is not None and llr >= LOOSE_FINGERPRINT_LLR else None
 
 
 
@@ -930,24 +827,19 @@ def line_role(crops: list[Image.Image], on_network=None) -> tuple[str | None, Im
         LABEL_MARGIN), ("loose", crop) if a crop passes
         fingerprint_hypothesis_margin, ("other", None) if the first reads as
         no BIP39 word (NO_WORD_FIT), else (None, None). `on_network()` is
-        called before each network (display only).
+        called before each network reading (display only).
     """
     for crop in crops:
         if is_fingerprint(crop, on_network):
             return "fingerprint", crop
-    first, decoder, lowercase = load_engine()
     other = False
     for i, crop in enumerate(crops[:2]):
         ink = normalize_word(crop)
         if ink is None:
             continue
-        found = []
-        for network in (first, lowercase):
-            if on_network is not None:
-                on_network()
-            log_probs = network.log_probs(ink)
-            found.append(fingerprint.label_margins(log_probs, decoder.scores(log_probs)))
-        margin, fit, word_fit = (sum(f[j] for f in found) / len(found) for j in range(3))
+        if on_network is not None:
+            on_network()
+        margin, fit, word_fit = fingerprint.label_margins(*line_outputs(crop, ink))
         if margin >= LABEL_MARGIN and fit >= LABEL_FIT:
             return "label", None
         other = other or (i == 0 and word_fit <= NO_WORD_FIT)
@@ -955,19 +847,6 @@ def line_role(crops: list[Image.Image], on_network=None) -> tuple[str | None, Im
         if fingerprint_hypothesis_margin(crop, on_network) is not None:
             return "loose", crop
     return ("other", None) if other else (None, None)
-
-
-
-def fingerprint_accepted(found: list[tuple[float, float]] | None) -> bool:
-    """
-        True if the margins of a line by both networks (fingerprint_margins)
-        make it a fingerprint (see FINGERPRINT_MARGIN).
-    """
-    if found is None:
-        return False
-    margin = sum(m for m, _ in found) / len(found)
-    fit = sum(f for _, f in found) / len(found)
-    return margin >= FINGERPRINT_MARGIN and fit >= FINGERPRINT_FIT
 
 
 
@@ -1027,8 +906,7 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         detector.CROSSED_OUT); the second one is kept if it is verified, or
         else has a better status, or else a more probable seed.
     """
-    progress = Progress(progress or (lambda fraction: None), detector.DETECTOR_COST + 12 * (WORD_COST + OTHER_WORD_COST),
-                        on_stage)
+    progress = Progress(progress or (lambda fraction: None), detector.DETECTOR_COST + 12 * WORD_COST, on_stage)
     if not _engine:
         progress.stage("load")
         progress.expect(progress.remaining + LOAD_COST)
@@ -1038,7 +916,7 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
     detector._detections.clear()
     _crop_cache.clear()
     _score_cache.clear()
-    _fingerprint_cache.clear()
+    _line_cache.clear()
 
     tried = [0, 0]  # readings of lines tried as a fingerprint, rows tried as a label or a fingerprint (shown only)
 
@@ -1048,7 +926,7 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         progress.stage("spare", tried[0])
 
     def spare_line(crop):
-        progress.step(WORD_COST + OTHER_WORD_COST)
+        progress.step(WORD_COST)
         return is_fingerprint(crop, network_read)
 
     def hypothesis_margin(crop):
@@ -1182,7 +1060,7 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         detector._detections.clear()
         _crop_cache.clear()
         _score_cache.clear()
-        _fingerprint_cache.clear()
+        _line_cache.clear()
     if reading is None:
         raise not_found
     progress.report(1.0)
@@ -1286,8 +1164,8 @@ def match_fingerprints(check, group: list, progress: Progress, offset: int = 0, 
 def check_fingerprint(reading: SeedReading, pool: list, progress: Progress, trim: bool = True,
                       budget: FingerprintBudget = None, now: int = None) -> SeedReading:
     """
-        Checks the fingerprint line of `reading`, read by the fingerprint
-        network (see FINGERPRINT_CANDIDATES)
+        Checks the fingerprint line of `reading`, read by the reader (see
+        FINGERPRINT_CANDIDATES)
         against the candidate seeds of `pool` (see read_layout), most probable
         first. Returns the reading of the matching seed, every word certain
         (`verified`), or `reading` with every word uncertain; the check is in
@@ -1318,7 +1196,7 @@ def check_fingerprint(reading: SeedReading, pool: list, progress: Progress, trim
     readings = []
     for i, (c, ink) in enumerate(inks):
         progress.stage("fp_read", i + 1, len(inks))
-        readings.append(fingerprint.FingerprintReading(fingerprint_log_probs(c, ink)))
+        readings.append(fingerprint.FingerprintReading(line_outputs(c, ink, scores=False)[0]))
     check = fingerprint.FingerprintCheck(readings)
     budget = budget or FingerprintBudget()
     line = tuple((c.size, hash(c.tobytes())) for c in crops)

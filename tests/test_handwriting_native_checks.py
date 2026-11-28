@@ -25,7 +25,7 @@ HEADER = os.path.join(ROOT, "src", "seedsigner", "helpers", "handwriting", "nati
 def test_weights_checked_when_loaded(tmp_path):
     """ The weight files are read only if they match their SHA-256: a changed byte, a file not listed or a
     missing manifest is an error. """
-    name = "haller-1-fingerprint.npz"
+    name = "haller-mt-reader.npz"
     for f in (name, native.WEIGHTS_MANIFEST):
         shutil.copy(os.path.join(RESOURCES, f), tmp_path / f)
     content = native.read_weights(str(tmp_path / name))
@@ -73,7 +73,7 @@ def arrays_of(name):
 def test_word_network_sizes():
     """ Each array of the word network has the size its layer reads (channels x taps x inputs): one cut short
     or of another size is an error, not a read beyond its end. """
-    arrays = arrays_of("haller-1-capitals.npz")
+    arrays = arrays_of("haller-mt-reader.npz")
     native.network(arrays)
     for name in ("b3.weight", "t1.weight", "out.weight", "b2.mul", "out.scale"):
         short = dict(arrays)
@@ -124,6 +124,8 @@ def test_constants_of_the_header():
     assert c["HW_DETECTOR_OUTPUTS"] == native.DETECTOR_OUTPUTS
     assert c["HW_NUM_CLASSES"] == native.NUM_CLASSES
     assert c["HW_FIRST_DIGIT"] == native.FIRST_DIGIT_CLASS
+    assert c["HW_SPACE_CLASS"] == native.SPACE_CLASS
+    assert c["HW_MAX_CLASSES"] == native.MAX_CLASSES
     assert len(native.LAYERS) == len(native.Network().w)
     from seedsigner.helpers.handwriting.preprocess import INPUT_HEIGHT
     assert c["HW_INPUT_HEIGHT"] == INPUT_HEIGHT

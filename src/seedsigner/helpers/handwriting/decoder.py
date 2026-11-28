@@ -4,7 +4,10 @@
     (native/handwriting.c).
 
     A prefix of blanks and digits is allowed before the word, so that a line
-    number written before the word does not need to be removed. The words share
+    number written before the word does not need to be removed; with the
+    outputs of a multitask reader (native.MAX_CLASSES classes), spaces as well
+    (the space between the number and the word), the word itself taking
+    blanks only between its letters. The words share
     a prefix tree (12 491 nodes instead of 24 184 CTC states). States that fall
     more than `beam` below the best state of the previous frame are dropped,
     which only affects words far behind the best one.
@@ -28,6 +31,10 @@ from embit.bip39 import WORDLIST
 from . import native
 
 DEFAULT_BEAM = 30.0
+
+# Outputs of a multitask reader: with SPACE_GRAMMAR, the space is allowed in the prefix of the word only (see above);
+# without it, the space is merged into the blank (merge_space) before the decoder, as for the other readings.
+SPACE_GRAMMAR = True
 
 # Abbreviated forms (see above); ABBREVIATIONS False reads full words only.
 ABBREVIATIONS = True
@@ -59,11 +66,17 @@ class Decoder:
             of the full form of every word, and that of its abbreviated form
             (-inf for words that have none), both (len(words),) float32.
         """
+        if not SPACE_GRAMMAR:
+            log_probs = merge_space(log_probs)
         lp = np.ascontiguousarray(log_probs, np.float32)
         n = len(self.words)
         out = np.empty(n + len(self.abbreviable), np.float32)
-        self.lib.hw_word_scores(ctypes.byref(self.trie), lp.ctypes.data, lp.shape[1], self.beam,
-                                self.work.ctypes.data, out.ctypes.data)
+        if lp.shape[0] == native.NUM_CLASSES:
+            self.lib.hw_word_scores(ctypes.byref(self.trie), lp.ctypes.data, lp.shape[1], self.beam,
+                                    self.work.ctypes.data, out.ctypes.data)
+        else:
+            self.lib.hw_word_scores_classes(ctypes.byref(self.trie), lp.ctypes.data, lp.shape[0], lp.shape[1],
+                                            self.beam, self.work.ctypes.data, out.ctypes.data)
         short = np.full(n, -np.inf, np.float32)
         short[self.abbreviable] = out[n:]
         return out[:n].copy(), short
@@ -87,6 +100,21 @@ class Decoder:
             words dropped by the beam get about -1e30.
         """
         return self.forms(log_probs)[0]
+
+
+
+def merge_space(log_probs: np.ndarray) -> np.ndarray:
+    """
+        (NUM_CLASSES, frames) log-probabilities from the outputs of any reader:
+        those of a multitask reader (MAX_CLASSES classes) with the space merged
+        into the blank (log-sum of both: a space is a frame with no
+        character), the others unchanged.
+    """
+    if log_probs.shape[0] == native.NUM_CLASSES:
+        return log_probs
+    out = np.array(log_probs[:native.NUM_CLASSES])
+    out[0] = np.logaddexp(log_probs[0], log_probs[native.SPACE_CLASS])
+    return out
 
 
 
@@ -127,7 +155,7 @@ def number_probabilities(log_probs: np.ndarray, count: int) -> np.ndarray:
         number is only probable if no other digits are. Numbers of one or two
         digits.
     """
-    p = np.exp(log_probs.astype(np.float64))
+    p = np.exp(merge_space(log_probs).astype(np.float64))
     digits = p[native.FIRST_DIGIT_CLASS:]                   # (10, frames)
     other = p.sum(0) - digits.sum(0)                        # blank and letters
     numbers = np.arange(1, count + 1)

@@ -94,7 +94,7 @@ def test_a_crop_read_again_reuses_the_networks(monkeypatch):
         def raw(self, log_probs):
             return self.scores(log_probs), np.full(4, -np.inf)
 
-    monkeypatch.setattr(hw, "load_engine", lambda: (Net(), Dec(), Net()))
+    monkeypatch.setattr(hw, "load_engine", lambda: (Net(), Dec()))
     monkeypatch.setattr(hw, "normalize_word", lambda crop: np.asarray(crop, np.float32))
 
     class Layout:
@@ -105,5 +105,5 @@ def test_a_crop_read_again_reuses_the_networks(monkeypatch):
     for _ in range(2):
         reader = hw.LayoutReader(Layout())
         for k in range(3):
-            reader.read(k, 0, hw.FIRST)
+            reader.read(k, 0)
     assert len(calls) == 3

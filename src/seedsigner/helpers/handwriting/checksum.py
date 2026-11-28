@@ -26,8 +26,11 @@ from . import native
 # less probable than the best one by a factor of MAX_LOG_RATIO. The share of the
 # combinations left out counts as passing the checksum by chance. On the test
 # photos, 512 combinations give the same results as 4096, ten times faster.
-MIN_ALTERNATIVE = 0.01
-MAX_READINGS = 4
+# Multitask reader: 8 readings of probability at least 0.001 per word, chosen
+# on the tuning pages only (4 and 0.01 with the two networks of Haller-1, whose second reading caught the words left
+# out of the beam).
+MIN_ALTERNATIVE = 0.001
+MAX_READINGS = 8
 BEAM_WIDTH = 512
 MAX_LOG_RATIO = math.log(1e6)
 

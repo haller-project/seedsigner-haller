@@ -14,6 +14,8 @@
 #define HW_INPUT_HEIGHT 32
 #define HW_NUM_CLASSES 37   /* 0: CTC blank, 1-26: a-z, 27-36: 0-9 */
 #define HW_FIRST_DIGIT 27
+#define HW_SPACE_CLASS 37   /* multitask readers: space between two written tokens */
+#define HW_MAX_CLASSES 38
 
 /*
  * Quantized word network (layout written by haller.quantize).
@@ -26,6 +28,9 @@
  * (fixed point, 16 fractional bits). The output layer has int16 weights wo
  * and float scales so and biases bo: logit = accumulator * so + bo.
  * c1, c2, c3 and hidden must be even (pairs of int16 per 32-bit load).
+ * classes: number of output classes, HW_NUM_CLASSES or HW_MAX_CLASSES (a
+ * multitask reader, whose class HW_SPACE_CLASS is the space); 0 is read as
+ * HW_NUM_CLASSES.
  */
 typedef struct {
     int c1, c2, c3, hidden;
@@ -34,6 +39,7 @@ typedef struct {
     const int32_t *m[6];
     const int16_t *wo;
     const float *so, *bo;
+    int classes;
 } hw_network;
 
 /* Prefix tree of the dictionary, nodes stored parent before child (node 0:
@@ -50,16 +56,21 @@ int hw_frames(int width);
 
 size_t hw_network_work_size(const hw_network *net, int width);
 
+/* Number of output classes of the network (see hw_network). */
+int hw_network_classes(const hw_network *net);
+
 /*
- * Logits (HW_NUM_CLASSES x hw_frames(width), class-major) of the ink map
+ * Logits (hw_network_classes(net) x hw_frames(width), class-major) of the ink map
  * img (HW_INPUT_HEIGHT x width, row-major, 0 paper, 255 ink).
  * work: at least hw_network_work_size() bytes, 4-byte aligned.
  * Returns the number of frames.
  */
 int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void *work, float *out);
 
-/* In place log-softmax over the classes of each frame. */
+/* In place log-softmax over the classes of each frame: HW_NUM_CLASSES
+ * classes, or `classes` of them. */
 void hw_log_softmax(float *z, int frames);
+void hw_log_softmax_classes(float *z, int classes, int frames);
 
 size_t hw_decoder_work_size(const hw_trie *trie);
 
@@ -72,6 +83,14 @@ size_t hw_decoder_work_size(const hw_trie *trie);
  * work: at least hw_decoder_work_size() bytes, 4-byte aligned.
  */
 void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam, void *work, float *out);
+/*
+ * The same for log-probabilities of `classes` classes (HW_NUM_CLASSES or
+ * HW_MAX_CLASSES): with HW_MAX_CLASSES, the prefix before the word also takes
+ * the space class (a line number, a separator read as a blank, then a space
+ * before the word); the word itself takes blanks only between its letters.
+ */
+void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, int frames, float beam, void *work,
+                            float *out);
 
 /*
  * Sets reached (h x w, row-major) to 1 on the pixels of mask (h x w, nonzero:

@@ -61,16 +61,16 @@ def test_perfect_word():
 
 
 
-def test_haller_1_weights():
-    """ The shipped weights are those of Haller-1 listed in docs/handwritten_seeds.md. """
+def test_shipped_weights():
+    """ The shipped weights are those listed in the manifest: the detector of Haller-1 and the multitask reader. """
     expected = {
-        "haller-1-capitals.npz": "2e9275f1acd0d347437e856160430e96a283ec484a48ab96a2ea1ca91531fe14",
-        "haller-1-lowercase.npz": "5d340b354ced032992cb474f03bcc0b063f24ee8e1446d2953203b778652e509",
         "haller-1-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
     }
     for name, sha256 in expected.items():
         with open(os.path.join(os.path.dirname(MODEL_PATH), name), "rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == sha256
+    assert os.path.basename(MODEL_PATH) == "haller-mt-reader.npz"
+    assert WordModel().classes == 38
 
 
 
@@ -115,49 +115,46 @@ def fake_find(words: list[str]):
 
 
 def counting_networks(monkeypatch) -> dict[str, int]:
-    """ Counts the calls to the two networks of the engine. """
+    """ Counts the calls to the reader of the engine. """
     import seedsigner.helpers.handwriting as hw
-    first, decoder, lowercase = hw.load_engine()
-    calls = {"first": 0, "lowercase": 0}
-    for name, network in (("first", first), ("lowercase", lowercase)):
-        original = network.log_probs
-        def counted(ink, name=name, original=original):
-            calls[name] += 1
-            return original(ink)
-        monkeypatch.setattr(network, "log_probs", counted)
+    reader, decoder = hw.load_engine()
+    calls = {"reader": 0}
+    original = reader.log_probs
+
+    def counted(ink):
+        calls["reader"] += 1
+        return original(ink)
+    monkeypatch.setattr(reader, "log_probs", counted)
     return calls
 
 
 
-def test_blend_reuses_the_scores_of_both_networks(monkeypatch):
-    """ A crop is read once per network; the blend is the weighted sum of their log-probabilities. """
+def test_a_crop_is_read_once(monkeypatch):
+    """ A crop is read once by the reader; its scores are those of the decoder divided by the temperature. """
     import seedsigner.helpers.handwriting as hw
     calls = counting_networks(monkeypatch)
     reader = hw.LayoutReader(fake_layout(["letter"]))
-    assert reader.read(0, 0, hw.FIRST).candidates[0][0] == "letter"
-    assert reader.read(0, 0, hw.LOWERCASE).candidates[0][0] == "letter"
-    blend = reader.read(0, 0, hw.BLEND).candidates
-    assert calls == {"first": 1, "lowercase": 1}
-    assert reader.read(0, 1, hw.BLEND) is None
-    expected = hw.BLEND_WEIGHT * hw.log_softmax(reader.model_scores(0, 0, 0)) \
-        + (1 - hw.BLEND_WEIGHT) * hw.log_softmax(reader.model_scores(0, 0, 1))
-    assert blend[0][0] == "letter"
-    assert blend[0][1] == pytest.approx(expected.max() / hw.TEMPERATURES[hw.BLEND])
+    first = reader.read(0, 0).candidates
+    assert first[0][0] == "letter"
+    assert reader.read(0, 0).candidates == first
+    assert calls == {"reader": 1}
+    assert reader.read(0, 1) is None
+    assert first[0][1] == pytest.approx(reader.model_scores(0, 0).max() / hw.TEMPERATURE)
 
 
 
-def test_second_readings_only_when_the_seed_is_not_valid(monkeypatch):
-    """ A valid seed is read by the first network only; an invalid one also by the second network and the blend. """
+def test_one_reading_whatever_the_seed(monkeypatch):
+    """ Each word is read once, whether the seed is valid or not (no second network). """
     import seedsigner.helpers.handwriting as hw
     valid = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split()
-    # the fake crops are all alike: without the cache, each one goes through the networks
+    # the fake crops are all alike: without the cache, each one goes through the network
     monkeypatch.setattr(hw, "WORD_CACHE", False)
-    for words, second in ((valid, 0), (valid[:-1] + ["zoo"], len(valid))):
+    for words in (valid, valid[:-1] + ["zoo"]):
         calls = counting_networks(monkeypatch)
         monkeypatch.setattr(hw.detector, "find_words", fake_find(words))
         reading = hw.read_seed(Image.new("L", (10, 10)))
         assert [w.candidates[0][0] for w in reading.words] == words
-        assert calls == {"first": len(words), "lowercase": second}
+        assert calls == {"reader": len(words)}
 
 
 
@@ -205,7 +202,7 @@ def test_homography_maps_the_corners():
 def test_two_column_orders_both_valid():
     """ when the seed and its row by row permutation both pass the checksum, no word is certain """
     import random
-    from seedsigner.helpers.handwriting import FIRST, Progress, WordReading, read_layout
+    from seedsigner.helpers.handwriting import Progress, WordReading, read_layout
     from seedsigner.helpers.handwriting.checksum import checksum_ok
     from embit import bip39
     rows = [[i for r in range(6) for i in (r, 6 + r)]]
@@ -215,22 +212,22 @@ def test_two_column_orders_both_valid():
         if checksum_ok([seed[i] for i in rows[0]]):
             break
     layout = types.SimpleNamespace(kind="list", count=12, orders=[list(range(12))] + rows, variants=1, complete=True)
-    reader = types.SimpleNamespace(layout=layout, read=lambda k, variant, weights: WordReading(
+    reader = types.SimpleNamespace(layout=layout, read=lambda k, variant: WordReading(
         None, [(seed[k], 0.0)] + [(w, -30.0) for w in ("abandon", "ability", "able")]), numbered_order=lambda: None)
-    reading = read_layout(reader, Progress(lambda p: None, 1.0), FIRST, 0.5)
+    reading = read_layout(reader, Progress(lambda p: None, 1.0), 0.5)
     analysis = reading.analyze()
     assert reading.ambiguous_order and analysis.status == "uncertain" and len(analysis.uncertain) == 12
 
     # the line numbers tell the order written: no ambiguity
     for order in (0, 1):
         reader.numbered_order = lambda order=order: order
-        reading = read_layout(reader, Progress(lambda p: None, 1.0), FIRST, 0.5)
+        reading = read_layout(reader, Progress(lambda p: None, 1.0), 0.5)
         assert reading.numbered and not reading.ambiguous_order and reading.analyze().status == "valid"
         assert reading.analyze().mnemonic == [seed[i] for i in layout.orders[order]]
     reader.numbered_order = lambda: None
 
     layout.orders = [list(range(12))]
-    reading = read_layout(reader, Progress(lambda p: None, 1.0), FIRST, 0.5)
+    reading = read_layout(reader, Progress(lambda p: None, 1.0), 0.5)
     assert not reading.ambiguous_order and reading.analyze().status == "valid"
 
 

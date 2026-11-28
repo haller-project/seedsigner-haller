@@ -106,6 +106,8 @@ def failures(case, status, words, verified, compared=0, trust=None):
         out.append(f"SAFETY: {compared} seeds compared with the fingerprint, at most {expected['max_seeds_compared']}")
     if "max_trust" in expected and not verified and trust is not None and trust > expected["max_trust"]:
         out.append(f"SAFETY: trust level {trust}, at most {expected['max_trust']}")
+    if "min_trust" in expected and not verified and (trust is None or trust < expected["min_trust"]):
+        out.append(f"trust level {trust}, at least {expected['min_trust']} expected")
     if "min_words_right" in expected:
         right = sum(a == b for a, b in zip(words, truth)) if len(words) == len(truth) else 0
         if right < expected["min_words_right"]:
@@ -120,6 +122,7 @@ def test_cases_are_well_formed():
         assert os.path.exists(os.path.join(HERE, c["image"])), c["image"]
         assert c["level"] in ("regression", "security") and c["state"] in ("active", "pending")
         assert c["expected"], c["id"]
+        assert c.get("scope", "page") in ("page", "line"), c["id"]
         truth = c["expected"].get("words") or c.get("truth")
         if truth:
             from embit import bip39
@@ -131,6 +134,11 @@ def test_cases_are_well_formed():
                  if c["state"] == "pending" else [])
     for c in CASES])
 def test_regression_case(case):
+    if case.get("scope") == "line":
+        from seedsigner.helpers.handwriting import preprocess
+        line = Image.open(os.path.join(HERE, case["image"])).convert("L")
+        assert preprocess.unread_ink(line) == case["expected"]["unread_ink"]
+        return
     compared = []
     path, rotation = os.path.join(HERE, case["image"]), case.get("rotation", 0)
     status, words, verified, trust = read(path, rotation, compared)

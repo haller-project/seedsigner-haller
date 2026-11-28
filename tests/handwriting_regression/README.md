@@ -27,13 +27,14 @@ wrong seed given as sure or verified.
 | `id` | name of the case (`s-` synthetic) |
 | `fix` | the fix the case stands for, with its commit |
 | `image` | page, under `images/` |
+| `scope` | `line` for a case on a single line image: the image is a crop given to the word normalization (`preprocess`), not a page |
 | `mechanism` | what goes wrong without the fix |
 | `before` | engine commit before the fix (it fails on the page) |
 | `twin_of` | private real photo the page reproduces |
 | `level` | `regression` or `security` (only safety is expected) |
 | `state` | `active`, or `pending` (fix on a branch not merged yet, or a known failure with no fix): expected failure |
 | `truth` | seed written, when `expected` does not ask for the exact seed |
-| `expected` | `words` (exact seed), `status`, `verified`, `fingerprint`, `word_count`, `min_words_right`, `rejected` (neither verified nor valid), `never_false_sure` (valid only when exact), `max_seeds_compared` (seeds compared with a fingerprint line while the photo is read, both searches included), `max_trust` (highest trust level allowed when not verified: 1 low, 2 medium, 3 high), `same_without_native` (the page reads the same, candidates and scores included, with every C port of the harness off: `checksum.NATIVE_BEAM`, `preprocess.NATIVE_PREPROCESS`, `fingerprint.NATIVE_LATTICE`) |
+| `expected` | `words` (exact seed), `status`, `verified`, `fingerprint`, `word_count`, `min_words_right`, `rejected` (neither verified nor valid), `never_false_sure` (valid only when exact), `max_seeds_compared` (seeds compared with a fingerprint line while the photo is read, both searches included), `max_trust` (highest trust level allowed when not verified: 1 low, 2 medium, 3 high), `min_trust` (lowest trust level expected when not verified), `unread_ink` (scope `line`: value of `preprocess.unread_ink` on the line, which must not raise), `same_without_native` (the page reads the same, candidates and scores included, with every C port of the harness off: `checksum.NATIVE_BEAM`, `preprocess.NATIVE_PREPROCESS`, `fingerprint.NATIVE_LATTICE`) |
 | `generation` | how the page was made: generator, its options, seed and index of the page |
 
 Every case also checks that a verified reading is exact.

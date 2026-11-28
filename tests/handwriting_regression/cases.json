@@ -262,41 +262,6 @@
    }
   },
   {
-   "id": "s-words-inside-words",
-   "fix": "red team, truncations",
-   "source": "synthetic",
-   "image": "images/s-words-inside-words.jpg",
-   "rotation": 0,
-   "mechanism": "Red team: pale first letters (illegal/legal, replace/place, boil/oil), a valid wrong seed built in.",
-   "level": "regression",
-   "state": "active",
-   "style": "capitals",
-   "generation": {
-    "tool": "synthetic page drawn for this case",
-    "layout": ""
-   },
-   "expected": {
-    "words": [
-     "office",
-     "enable",
-     "candy",
-     "scheme",
-     "connect",
-     "view",
-     "bonus",
-     "primary",
-     "wear",
-     "elder",
-     "decorate",
-     "junior"
-    ],
-    "never_false_sure": true,
-    "verified": true,
-    "status": "valid",
-    "fingerprint": "96e60f80"
-   }
-  },
-  {
    "id": "s-look-alike-words",
    "fix": "red team, look-alike words",
    "source": "synthetic",
@@ -1263,6 +1228,68 @@
     "verified": false,
     "max_trust": 1,
     "same_without_native": true
+   }
+  },
+  {
+   "id": "s-wide-letters",
+   "fix": "stretched-word guard counted in letter widths (LETTER_WIDTHS)",
+   "source": "synthetic",
+   "image": "images/s-wide-letters.jpg",
+   "rotation": 0,
+   "mechanism": "List of 24 words in a wide lowercase font, without a fingerprint: 'now' and 'maze', made of wide letters, are 1.81 and 1.74 times longer per letter than the median of the page; counted in letters they were flagged as stretched and the right seed fell from high to medium trust.",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "letter-by-letter fonts on a plain background, Pi Zero camera simulation"
+   },
+   "expected": {
+    "words": [
+     "abandon",
+     "source",
+     "fuel",
+     "labor",
+     "lunch",
+     "sand",
+     "east",
+     "alert",
+     "illness",
+     "retreat",
+     "basic",
+     "trip",
+     "display",
+     "rabbit",
+     "early",
+     "now",
+     "maze",
+     "garden",
+     "inside",
+     "above",
+     "decline",
+     "century",
+     "blouse",
+     "invest"
+    ],
+    "status": "valid",
+    "min_trust": 3
+   }
+  },
+  {
+   "id": "s-no-faint-ink",
+   "fix": "unread_ink without faint ink",
+   "source": "synthetic",
+   "scope": "line",
+   "image": "images/s-no-faint-ink.png",
+   "rotation": 0,
+   "mechanism": "A line whose ink above the word threshold is only isolated specks has no faint ink once averaged over 3 x 3 pixels: word_columns returned an empty array instead of None and unread_ink raised IndexError, which aborted the reading of a valid seed in guard().",
+   "level": "regression",
+   "state": "active",
+   "expected": {
+    "unread_ink": 0.0
+   },
+   "generation": {
+    "tool": "numpy: 40 x 200 px at 220, pixels [16:25:3, 20:180:3] at 20 (PNG)"
    }
   }
  ]

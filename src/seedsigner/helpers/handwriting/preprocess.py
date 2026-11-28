@@ -182,10 +182,12 @@ def word_columns(mask: np.ndarray, height: int) -> np.ndarray | None:
         Inked columns of the word: groups of columns separated by gaps wider than
         the line height; groups holding less than 3% of the ink (stray marks,
         remains of a printed line) are dropped. None if no group is left (only
-        scattered specks).
+        scattered specks) or if the mask holds no ink at all.
     """
     ink_per_column = mask.sum(0)
     columns = np.nonzero(ink_per_column)[0]
+    if columns.size == 0:
+        return None
     groups = np.split(columns, np.nonzero(np.diff(columns) > height)[0] + 1)
     total = ink_per_column.sum()
     kept = [g for g in groups if ink_per_column[g].sum() >= 0.03 * total]

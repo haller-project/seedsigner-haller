@@ -141,6 +141,18 @@ TAIL_GAP = 1.5                # heights between the word and that piece, at leas
 FINGERPRINT_OPTIONAL_ANY = True  # with a valid count and no line passing the fingerprint thresholds, the one line outside
                               # the words (or tail) passing the loose margin is checked, the list kept if it matches no
                               # seed (layout.fingerprint_optional; before: rows across the columns only)
+# Frame of a line tried as the fingerprint fitted to its ink (InkReach.fit): the center line follows the slope of the
+# strokes (a fingerprint written rising or falling across the page), the line grows along it by strokes that follow one
+# another, and the frame by strokes running out of it above or below (tall or low digits)
+FP_FIT = True
+FP_FIT_MIN_SLOPE = 0.02       # slopes below this (about 1.1 degree) leave the direction of the line unchanged
+FP_FIT_MAX_SLOPE = 0.2        # slopes above this are not followed (another line in the strip)
+FP_FIT_BAND = 0.6             # strokes of the line: within this many heights of its center line (then of the fitted one)
+FP_FIT_REACH = 1.5            # farthest the line grows on either side, in heights
+FP_FIT_GAP = 0.6              # largest gap between two strokes when it grows, in heights
+FP_FIT_MIN_GROWTH = 0.3       # a side grows only by this many heights or more
+FP_FIT_GROW = False           # the frame grows above and below to the strokes running out of it
+FP_FIT_MAX_EXTENT = 1.2       # up to this many heights from the center line
 # A word box whose background (OFF_SHEET_PERCENTILE of the gray levels of its crop) is darker than OFF_SHEET times
 # the median background of the words of its document is off the sheet, left out when the count is wrong (real photos
 # of the Pi, 21/11/2026: phantom words on the dark table below the sheet at 0.02 to 0.11, words on paper at 0.79 or more)
@@ -563,6 +575,36 @@ def copy_box(b: Box) -> Box:
 
 
 
+class SlantedBox(Box):
+    """
+        Box whose center line has a slope `k` (across per along, output pixels)
+        about its middle, and whose frame reaches at least `top` and `bottom`
+        heights from that line (InkReach.fit): quad() follows the slope.
+    """
+    def quad(self, margins=(0.0, 0.5, 0.5)) -> list[tuple[float, float]]:
+        mx, mt, mb = (m * self.h for m in margins)
+        mt, mb = max(mt, self.top * self.h), max(mb, self.bottom * self.h)
+        a0, a1 = self.a0 - mx, self.a1 + mx
+        c0, c1 = self.c + self.k * (a0 - self.middle), self.c + self.k * (a1 - self.middle)
+        return [self.point(a0, c0 - mt), self.point(a1, c1 - mt), self.point(a1, c1 + mb), self.point(a0, c0 + mb)]
+
+
+
+def row_bounds(b: Box, others: list[Box], following: float = math.inf) -> tuple[float, float]:
+    """
+        (before, after) along the text: ends of the nearest boxes of `others`
+        on the row of line `b`, before and after it, and `following` (start of
+        the next column) less half a height.
+    """
+    # any box reaching the height of the line stops it (the words of a slanted line next to it)
+    row = [o for o in others if o is not b and abs(o.c - b.c) < 0.5 * (o.h + b.h)
+           and (o.a1 <= b.a0 + 0.5 * b.h or o.a0 >= b.a1 - 0.5 * b.h)]
+    before = max([o.a1 for o in row if o.middle < b.a0] + [-math.inf])
+    after = min([o.a0 for o in row if o.middle > b.a1] + [following - 0.5 * b.h])
+    return before, after
+
+
+
 def covers(line: Box, point: tuple[float, float], margin: float = 0.2, across: float = 0.6) -> bool:
     """
         True if the output pixel `point` lies on the box `line`, widened by
@@ -738,6 +780,136 @@ class InkReach:
         return (a0 if a0 <= box.a0 - INK_MIN_LEAD * h else box.a0), (a1 if a1 >= box.a1 + INK_MIN_GROWTH * h else box.a1)
 
 
+    def fit(self, box: Box, before: float = -math.inf, after: float = math.inf) -> Box:
+        """
+            Line `box` tried as the fingerprint, fitted to its ink: a SlantedBox
+            whose center line follows the strokes of the line (least squares on
+            the ink within FP_FIT_BAND heights of the center line, then of the
+            fitted line; slopes under FP_FIT_MIN_SLOPE or over FP_FIT_MAX_SLOPE
+            not followed), extended along it while strokes follow one another
+            (gaps of at most FP_FIT_GAP heights, FP_FIT_REACH heights at most,
+            not beyond `before` and `after`), and reaching the strokes that run
+            out of the line above or below (FP_FIT_GROW). `box` itself if
+            nothing changes or the strip has too little contrast.
+        """
+        h = box.h
+        lo, hi = max(before, box.a0 - FP_FIT_REACH * h), min(after, box.a1 + FP_FIT_REACH * h)
+        lo, hi = min(lo, box.a0), max(hi, box.a1)
+        strip = copy_box(box)
+        strip.a0, strip.a1 = lo, hi
+        span = FP_FIT_MAX_EXTENT + 0.5
+        quad = self.det.to_photo(strip.quad((0.0, span, span)))
+        q = np.array(quad)
+        height = (np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[2] - q[1])) / 2
+        r = max(1, int(height / (2 * span * INK_STRIP)))
+        if r not in self.reduced:
+            self.reduced[r] = self.image.reduce(r) if r > 1 else self.image
+        a = np.asarray(rectified_crop(self.reduced[r], [(x / r, y / r) for x, y in quad], self.fill), np.float32)
+        rows, width = a.shape
+        if rows < 8 or width < 8:
+            return box
+        per_a, per_c = width / max(hi - lo, 1e-6), rows / (2 * span * h)
+        i0, i1 = int((box.a0 - lo) * per_a), min(width, int(math.ceil((box.a1 - lo) * per_a)))
+        mid = rows / 2
+        band = int(math.ceil(FP_FIT_BAND * h * per_c))
+        inside = a[max(0, int(mid - INK_BAND * h * per_c)):int(math.ceil(mid + INK_BAND * h * per_c)), i0:i1]
+        background = float(percentile(a, 90))
+        ink = float(percentile(inside, 3)) if inside.size else background
+        if background - ink < INK_CONTRAST:
+            return box
+        mask = a < background - INK_LEVEL * (background - ink)
+        # columns dark on most of the strip, and those next to them, are the edge of the sheet: no strokes
+        near = max(1, int(INK_EDGE * h * per_a))
+        dark = np.convolve(mask.mean(0) >= INK_DARK, np.ones(2 * near + 1))[near:near + width] > 0
+        mask = remove_long_runs(mask, max(3, int(INK_RULE * h * per_a)))
+        mask &= box_mean(mask.astype(np.float32), 1) >= 2.5 / 9
+        mask[:, dark] = False
+        ys, xs = np.nonzero(mask[:, i0:i1])
+        xs = xs + i0
+        # slope: least squares on the strokes near the center line, then near the fitted line
+        k, c = 0.0, mid
+        for _ in range(2):
+            near = np.abs(ys - (c + k * (xs - (i0 + i1) / 2))) <= band
+            if near.sum() < 8:
+                return box
+            x, y = xs[near].astype(np.float64), ys[near].astype(np.float64)
+            xm = x.mean()
+            vx = ((x - xm) ** 2).mean()
+            if vx <= 0:
+                return box
+            k = float(((x - xm) * (y - y.mean())).mean() / vx)
+            c = float(y.mean() + k * ((i0 + i1) / 2 - xm))
+        slope = k * per_a / per_c        # across per along, output pixels
+        if abs(slope) < FP_FIT_MIN_SLOPE or abs(slope) > FP_FIT_MAX_SLOPE:
+            slope, k = 0.0, 0.0
+            c = mid
+        # strokes on the fitted line: a column is inked if the band of the line holds INK_THICK heights of ink
+        centre = c + k * (np.arange(width) - (i0 + i1) / 2)
+        rr = np.arange(rows)[:, None]
+        on_band = np.abs(rr - centre[None, :]) <= INK_BAND * h * per_c
+        inked = (mask & on_band).sum(0) >= max(2, INK_THICK * h * per_c)
+        own = np.nonzero(inked[i0:i1])[0]
+        a0, a1 = box.a0, box.a1
+        if len(own):
+            gap = FP_FIT_GAP * h * per_a
+            first, last = i0 + own[0], i0 + own[-1]
+            j = last + 1
+            while j < width and j - last <= gap and not dark[j]:
+                if inked[j]:
+                    last = j
+                j += 1
+            j = first - 1
+            while j >= 0 and first - j <= gap and not dark[j]:
+                if inked[j]:
+                    first = j
+                j -= 1
+            n0, n1 = lo + first / per_a - 0.25 * h, lo + (last + 1) / per_a + 0.25 * h
+            if n0 <= box.a0 - FP_FIT_MIN_GROWTH * h:
+                a0 = max(lo, n0)
+            if n1 >= box.a1 + FP_FIT_MIN_GROWTH * h:
+                a1 = min(hi, n1)
+        top = bottom = 0.0
+        if FP_FIT_GROW:
+            # strokes running out of the line: vertical runs of ink that touch its band, in its columns
+            j0, j1 = max(0, int((a0 - lo) * per_a)), min(width, int(math.ceil((a1 - lo) * per_a)))
+            cols = np.arange(j0, j1)
+            if len(cols):
+                m = mask[:, j0:j1]
+                lim = FP_FIT_MAX_EXTENT * h * per_c
+                for t, jj in enumerate(cols):
+                    if not inked[jj]:
+                        continue
+                    col = m[:, t]
+                    y0 = int(round(centre[jj]))
+                    if not 0 <= y0 < rows:
+                        continue
+                    # topmost and lowest ink connected to the band through inked rows
+                    b0 = max(0, int(centre[jj] - INK_BAND * h * per_c))
+                    b1 = min(rows - 1, int(centre[jj] + INK_BAND * h * per_c))
+                    hits = np.nonzero(col[b0:b1 + 1])[0]
+                    if not len(hits):
+                        continue
+                    u = b0 + hits[0]
+                    while u > 0 and col[u - 1]:
+                        u -= 1
+                    d = b0 + hits[-1]
+                    while d < rows - 1 and col[d + 1]:
+                        d += 1
+                    top = max(top, min(lim, centre[jj] - u + 1))
+                    bottom = max(bottom, min(lim, d + 1 - centre[jj]))
+                top, bottom = top / (h * per_c), bottom / (h * per_c)
+        if slope == 0.0 and a0 == box.a0 and a1 == box.a1 and not top and not bottom:
+            return box
+        fitted = copy_box(box)
+        fitted.__class__ = SlantedBox
+        fitted.a0, fitted.a1 = a0, a1
+        fitted.k = slope
+        # center line at the middle of the fitted box
+        fitted.c = box.c + (c + k * ((a0 + a1) / 2 - lo) * per_a - k * ((i0 + i1) / 2) - mid) / per_c
+        fitted.top, fitted.bottom = top, bottom
+        return fitted
+
+
     def slot(self, box: Box) -> tuple[float, float] | None:
         """
             (a0, a1) of the longest group of strokes (gaps of at most INK_GAP
@@ -799,11 +971,7 @@ def ink_line(reach: "InkReach", b: Box, others: list[Box], following: float = ma
         to the nearest box of `others` on its row and to `following` (start of
         the next column, along the text).
     """
-    # any box reaching the height of the line stops it (the words of a slanted line next to it)
-    row = [o for o in others if o is not b and abs(o.c - b.c) < 0.5 * (o.h + b.h)
-           and (o.a1 <= b.a0 + 0.5 * b.h or o.a0 >= b.a1 - 0.5 * b.h)]
-    before = max([o.a1 for o in row if o.middle < b.a0] + [-math.inf])
-    after = min([o.a0 for o in row if o.middle > b.a1] + [following - 0.5 * b.h])
+    before, after = row_bounds(b, others, following)
     return reach.reach(b, before, after, gap)
 
 def with_number(line: Box, numbers: list[Box], after: bool = False) -> Box | None:
@@ -1692,6 +1860,37 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     fill = int(np.median(np.asarray(image.reduce(16))))
     # the second search leaves out words scribbled over: their slots are never filled again by their ink
     det.ink_reach = InkReach(image, det, fill, slots=not crossed)
+    fitted_boxes = {}
+
+    def fp_box(box: Box) -> Box:
+        """ Line tried as the fingerprint, fitted to its ink (InkReach.fit, once per box). """
+        if not FP_FIT:
+            return box
+        if id(box) not in fitted_boxes:
+            before, after = row_bounds(box, [b for b in det.words if b.score > 0] + list(det.numbers))
+            fitted_boxes[id(box)] = (box, det.ink_reach.fit(box, before, after))
+        return fitted_boxes[id(box)][1]
+
+    crop_origin = {}
+
+    def fp_crop(box: Box, margins) -> Image.Image:
+        """ Crop of a line tried as the fingerprint, as the judge sees it; its frame is kept for read_crop. """
+        crop = rectified_crop(image, det.to_photo(box.quad(margins)), fill)
+        crop_origin[id(crop)] = (crop, box, margins)
+        return crop
+
+    def read_crop(crop):
+        """
+            Crop of the line kept as the fingerprint given to the reading of
+            its digits: cut again from its frame fitted to its ink (fp_box);
+            the judge and the layout keep the crops of the plain frames.
+        """
+        origin = crop_origin.get(id(crop)) if crop is not None else None
+        if origin is None:
+            return crop
+        fitted = fp_box(origin[1])
+        return crop if fitted is origin[1] else rectified_crop(image, det.to_photo(fitted.quad(origin[2])), fill)
+
     groups, number_groups = {}, {}
     for b in det.words:
         if b.score > 0:
@@ -1849,7 +2048,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                     # (a fingerprint after a label on the same row): three crops at most, read on a Pi Zero
                     wide = with_number(line, numbers_g, after=True) or line
                     boxes = [(wide, m) for m in FINGERPRINT_CROPS] + [(pieces[-1], FINGERPRINT_CROPS[0])] * (len(pieces) > 1)
-                    crops = [rectified_crop(image, det.to_photo(box.quad(margins)), fill) for box, margins in boxes]
+                    crops = [fp_crop(box, margins) for box, margins in boxes]
                     cache[key] = roles_of(crops)
                 roles.append(cache[key])
             kinds = [r[0] for r in roles]
@@ -1892,7 +2091,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
             wide = with_number(line, number_groups.get(g, []), after=True)
             for box, margins in itertools.product([wide] * (wide is not None) + [line] + pieces[-1:] * (len(pieces) > 1),
                                                   FINGERPRINT_CROPS):
-                crop = rectified_crop(image, det.to_photo(box.quad(margins)), fill)
+                crop = fp_crop(box, margins)
                 crops.setdefault(t, []).append(crop)
                 if fingerprint(crop):
                     accepted.append((t, crop))
@@ -1945,7 +2144,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
             wide = with_number(line, det.numbers, after=True)
             for box, margins in itertools.product([wide] * (wide is not None) + [line] + pieces[-1:] * (len(pieces) > 1),
                                                   FINGERPRINT_CROPS):
-                crop = rectified_crop(image, det.to_photo(box.quad(margins)), fill)
+                crop = fp_crop(box, margins)
                 if fingerprint(crop):
                     accepted.append((line, crop))
                     break
@@ -1967,7 +2166,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                 tails.append((line, tail, before.a1))
             for line, tail, _ in tails:
                 for margins in FINGERPRINT_CROPS:
-                    crop = rectified_crop(image, det.to_photo(tail.quad(margins)), fill)
+                    crop = fp_crop(tail, margins)
                     if fingerprint(crop):
                         accepted.append((tail, crop))
                         break
@@ -1985,7 +2184,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                     if any(covers(line, b.center) for row in bridged_rows for b in row):
                         wide = with_number(line, det.numbers, after=True)
                         for box, margins in itertools.product([wide] * (wide is not None) + [line], FINGERPRINT_CROPS):
-                            crop = rectified_crop(image, det.to_photo(box.quad(margins)), fill)
+                            crop = fp_crop(box, margins)
                             if margin_of(crop) is not None:
                                 passing.append((line, crop))
                                 break
@@ -1994,7 +2193,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
                 # else the longest line outside the words
                 line = tails[0][1] if tails else (tried[0] if tried else None)
                 if line is not None:
-                    crop = rectified_crop(image, det.to_photo(line.quad(FINGERPRINT_CROPS[0])), fill)
+                    crop = fp_crop(line, FINGERPRINT_CROPS[0])
                     if margin_of(crop) is not None:
                         passing.append((line, crop))
                         loose_line = line
@@ -2105,8 +2304,8 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
     layout = WordLayout(kind, count, orders, len(CROP_VARIANTS), crop, lambda k: quads[0][k],
                         complete=not (at_edge or ambiguous))
     layout.doubtful = anchored["synthetic"] if anchored else set()
-    layout.fingerprint = spare
-    layout.fingerprint_others = others
+    layout.fingerprint = read_crop(spare)
+    layout.fingerprint_others = [read_crop(c) for c in others]
     layout.fingerprint_hypothesis = hypothesis
     layout.fingerprint_optional = optional
     layout.fingerprint_single = optional and loose_line is not None

@@ -17,6 +17,14 @@ MAX_INPUT_WIDTH = 256
 # Lines are reduced to at most this height before processing
 WORKING_HEIGHT = 64
 
+# Ruled and printed lines removed by locate_word: horizontal runs from RULE_TEXT_HEIGHTS text heights on, the text
+# height taken as the height of the crop divided by RULE_CROP_HEIGHTS (height of the first-reading crop in box
+# heights, detector.CROP_VARIANTS). Before (RULE_TEXT_HEIGHTS None): a quarter of the width of the crop, which made the
+# threshold depend on the crop rather than on the writing (letter strokes of short crops removed, lines left in long
+# ones); 3 chosen on the tuning pages among 2, 2.5, 3, 3.5 and 4
+RULE_TEXT_HEIGHTS = 3.0
+RULE_CROP_HEIGHTS = 1.6
+
 # box_mean and remove_long_runs computed by the handwriting library (native.hw_box_mean, hw_remove_long_runs: the
 # same operations in the same order, bit-identical results); False, or an older library: numpy
 NATIVE_PREPROCESS = True
@@ -232,7 +240,8 @@ def locate_word(line: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int
     # Ruled and printed lines, found on a more permissive mask where even a
     # faint line stays continuous, then removed with one pixel of margin
     faint = ink > 0.5 * threshold
-    long_runs = faint & ~remove_long_runs(faint, max(24, line.width // 4))
+    rule = line.width // 4 if RULE_TEXT_HEIGHTS is None else int(RULE_TEXT_HEIGHTS * line.height / RULE_CROP_HEIGHTS)
+    long_runs = faint & ~remove_long_runs(faint, max(24, rule))
     long_runs[1:] |= long_runs[:-1]
     long_runs[:-1] |= long_runs[1:]
     mask &= ~long_runs

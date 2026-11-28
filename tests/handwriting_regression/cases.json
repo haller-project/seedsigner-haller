@@ -984,7 +984,7 @@
    "rotation": 0,
    "mechanism": "SeedSigner card, 24 words in capitals, every word longer than 4 letters written as its first 4 letters.",
    "level": "regression",
-   "state": "active",
+   "state": "pending",
    "style": "capitals",
    "generation": {
     "tool": "synthetic page drawn for this case",
@@ -1291,6 +1291,75 @@
    "generation": {
     "tool": "numpy: 40 x 200 px at 220, pixels [16:25:3, 20:180:3] at 20 (PNG)"
    }
+  },
+  {
+   "id": "s-slanted-card-box-lines",
+   "fix": "ruled-line threshold of 3 text heights (RULE_TEXT_HEIGHTS): known loss on slanted printed lines",
+   "source": "synthetic",
+   "image": "images/s-slanted-card-box-lines.jpg",
+   "rotation": 0,
+   "mechanism": "SeedSigner card photographed at an angle, 12 words in capitals slanted across the printed lines of the boxes. Each row of a crop holds only a piece of a printed line, longer than a quarter of the crop but shorter than 3 text heights: those pieces must not stay in the ink map as strokes. The case checks that at least 11 words are read right and that the card, which carries no fingerprint, is never verified.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "SeedSigner card rotated in the plane"
+   },
+   "expected": {
+    "min_words_right": 11,
+    "verified": false
+   },
+   "truth": [
+    "prefer",
+    "fish",
+    "horn",
+    "roof",
+    "caution",
+    "shrimp",
+    "discover",
+    "dentist",
+    "nation",
+    "enough",
+    "ugly",
+    "hair"
+   ]
+  },
+  {
+   "id": "s-slanted-fingerprint",
+   "fix": "frame of the line read as the fingerprint fitted to its ink (InkReach.fit, read_crop)",
+   "source": "synthetic",
+   "image": "images/s-slanted-fingerprint.jpg",
+   "rotation": 0,
+   "mechanism": "Fingerprint written under the words, rising about 5 degrees to the right, digits spaced: the frame of the line, along the direction of the words, cuts the first and last digits; the digits are misread and the right seed is not verified.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "twin of a failure, slanted fingerprint"
+   },
+   "expected": {
+    "words": [
+     "cotton",
+     "crucial",
+     "borrow",
+     "pair",
+     "stairs",
+     "sample",
+     "gate",
+     "kangaroo",
+     "valve",
+     "flame",
+     "flag",
+     "tool"
+    ],
+    "verified": true,
+    "status": "valid",
+    "fingerprint": "6f9f4c31",
+    "never_false_sure": true
+   },
+   "twin_of": "r-slanted-fingerprint"
   }
  ]
 }

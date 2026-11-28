@@ -21,6 +21,44 @@ HERE = os.path.join(os.path.dirname(__file__), "handwriting_regression")
 CASES = json.load(open(os.path.join(HERE, "cases.json")))["cases"]
 
 
+NATIVE_PORTS = (("checksum", "NATIVE_BEAM"), ("preprocess", "NATIVE_PREPROCESS"), ("fingerprint", "NATIVE_LATTICE"))
+
+
+def signature(path, rotation=0):
+    """ Everything the reading of the page gives (status, seed, confidence, uncertain words, candidates and their
+    scores, trust level, fingerprint), compared exactly. """
+    import seedsigner.helpers.handwriting as hw
+    from seedsigner.helpers.handwriting.page import WordsNotFound
+    photo = Image.open(path).convert("L")
+    if rotation:
+        photo = photo.rotate(rotation, expand=True)
+    try:
+        reading = hw.read_seed(photo)
+    except WordsNotFound as e:
+        return ("not_found", str(e))
+    a = reading.analyze()
+    fp = reading.fingerprint
+    return (a.status, list(a.mnemonic), repr(a.confidence), sorted(a.uncertain.items()), reading.trust().level,
+            [[(w, repr(s)) for w, s in x.candidates] for x in reading.words], bool(reading.verified),
+            None if fp is None else (fp.status, fp.text, repr(getattr(fp, "match_probability", None))))
+
+
+def without_native(path, rotation=0):
+    """ signature() with every C port of the harness off (their Python or numpy code). """
+    import importlib
+    saved = []
+    for module, flag in NATIVE_PORTS:
+        m = importlib.import_module("seedsigner.helpers.handwriting." + module)
+        if hasattr(m, flag):
+            saved.append((m, flag, getattr(m, flag)))
+            setattr(m, flag, False)
+    try:
+        return signature(path, rotation)
+    finally:
+        for m, flag, value in saved:
+            setattr(m, flag, value)
+
+
 def read(path, rotation=0, compared=None):
     """ (status, words, verified, trust level) of the page; status "not_found" when no list or card is found.
     `compared`, a list, receives one item per seed compared with a fingerprint line during the reading. """
@@ -94,5 +132,8 @@ def test_cases_are_well_formed():
     for c in CASES])
 def test_regression_case(case):
     compared = []
-    status, words, verified, trust = read(os.path.join(HERE, case["image"]), case.get("rotation", 0), compared)
+    path, rotation = os.path.join(HERE, case["image"]), case.get("rotation", 0)
+    status, words, verified, trust = read(path, rotation, compared)
     assert not failures(case, status, words, verified, len(compared), trust)
+    if case["expected"].get("same_without_native"):
+        assert signature(path, rotation) == without_native(path, rotation)

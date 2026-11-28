@@ -142,4 +142,48 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
                    double *start, double *q_on, double *q_off, double *h_on, double *h_off, double *log_scale,
                    double *entering, double *scales, double *work);
 
+/*
+ * Beam of the seed analysis (checksum.Analysis), the same operations in the
+ * same order as its Python code. positions: number of words (12, 15, 18, 21
+ * or 24); options: at most `stride` readings per position, counts[k] of them
+ * for position k, index of the word in the BIP39 list words[k * stride + j]
+ * and log-probability logq[k * stride + j], most probable first. At each
+ * position, every combination of the beam is extended by every reading whose
+ * log-probability sum is at least that of the best combination plus the best
+ * reading less max_log_ratio; the combinations are sorted by decreasing
+ * log-probability (equal ones keep their order) and the first `width` kept.
+ * Writes the n combinations of the last position (returned): log-probability
+ * out_logp[i], its exponential out_p[i], reading chosen at each position
+ * out_options[i * positions + k], 1 in out_valid[i] if the words pass the
+ * BIP39 checksum; and per position and reading the sum of out_p over the
+ * valid combinations (valid_sums) and over all of them (beam_sums), both
+ * positions x stride, added in the order of the combinations.
+ * work: hw_seed_beam_work_size(positions, stride, width) bytes.
+ */
+size_t hw_seed_beam_work_size(int positions, int stride, int width);
+int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t *words, const double *logq,
+                 int width, double max_log_ratio, double *out_logp, double *out_p, int32_t *out_options,
+                 uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work);
+
+/*
+ * Word image normalization (preprocess.py), the same operations in the same
+ * order as its numpy code.
+ * hw_box_mean: mean of a (h x w float32) over a (2r+1) x (2r+1) window, edges
+ * replicated, through the integral image in doubles, rounded to float32 into
+ * out. work: (h + 2r + 2) * (w + 2r + 2) doubles.
+ * hw_remove_long_runs: out = mask without its horizontal runs of at least
+ * min_length pixels (h x w bytes, 0 or 1).
+ */
+void hw_box_mean(const float *a, int h, int w, int r, double *work, float *out);
+void hw_remove_long_runs(const uint8_t *mask, int h, int w, int min_length, uint8_t *out);
+
+/*
+ * Order statistics for numpy.percentile (preprocess.percentile): the k-th and
+ * (k + 1)-th smallest of the n values of a (float32 if is_double is 0, else
+ * float64; k + 1 < n, or k = n - 1 for the largest twice), as doubles in
+ * out[0], out[1]. Returns 1 without computing them if a holds a NaN.
+ * work: n values of the type of a.
+ */
+int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void *work);
+
 #endif

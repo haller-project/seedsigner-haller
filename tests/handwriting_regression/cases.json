@@ -1179,6 +1179,91 @@
    "expected": {
     "max_trust": 1
    }
+  },
+  {
+   "source": "synthetic",
+   "image": "images/s-fingerprint-under-two-columns.jpg",
+   "rotation": 0,
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list, fingerprint below the words"
+   },
+   "id": "s-native-identity-24",
+   "fix": "accel-c",
+   "task": "",
+   "mechanism": "Historical: when the reading code was partly in Python, its C ports had to read this page as the Python code did. The reading code is now in C only; the case checks the reading: 24 words and a fingerprint line read and verified (image of s-fingerprint-under-two-columns)",
+   "expected": {
+    "words": [
+     "smooth",
+     "faith",
+     "erupt",
+     "blouse",
+     "weapon",
+     "more",
+     "worry",
+     "gauge",
+     "crater",
+     "copper",
+     "crop",
+     "chicken",
+     "assault",
+     "decline",
+     "suffer",
+     "property",
+     "estate",
+     "alley",
+     "effort",
+     "close",
+     "shift",
+     "leaf",
+     "execute",
+     "uncle"
+    ],
+    "never_false_sure": true,
+    "verified": true,
+    "status": "valid",
+    "fingerprint": "edf0b431",
+    "same_without_native": true
+   }
+  },
+  {
+   "source": "synthetic",
+   "image": "images/s-fingerprint-hypothesis-12.jpg",
+   "rotation": 0,
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "list, with a fingerprint"
+   },
+   "id": "s-native-identity-12",
+   "fix": "accel-c",
+   "task": "",
+   "mechanism": "Historical: when the reading code was partly in Python, its C ports had to read this page as the Python code did. The reading code is now in C only; the case checks the reading: 12 words, uncertain words, fingerprint hypothesis not verified (image of s-fingerprint-hypothesis-12)",
+   "expected": {
+    "words": [
+     "energy",
+     "mix",
+     "pave",
+     "inspire",
+     "fire",
+     "stand",
+     "wood",
+     "hundred",
+     "coach",
+     "rude",
+     "toddler",
+     "afford"
+    ],
+    "never_false_sure": true,
+    "verified": false,
+    "max_trust": 1,
+    "same_without_native": true
+   }
   }
  ]
 }

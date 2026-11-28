@@ -114,6 +114,23 @@ def load() -> ctypes.CDLL:
         lib.hw_fp_lattice.restype = None
         lib.hw_fp_lattice.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
                                       ctypes.c_int, ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 15
+        if hasattr(lib, "hw_seed_beam"):   # (absent from older libraries: checksum.native_beam falls back)
+            lib.hw_seed_beam_work_size.restype = ctypes.c_size_t
+            lib.hw_seed_beam_work_size.argtypes = [ctypes.c_int] * 3
+            lib.hw_seed_beam.restype = ctypes.c_int
+            lib.hw_seed_beam.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 3 + \
+                [ctypes.c_int, ctypes.c_double] + [ctypes.c_void_p] * 7
+        if hasattr(lib, "hw_box_mean"):   # (absent from older libraries: preprocess falls back to numpy)
+            lib.hw_box_mean.restype = None
+            lib.hw_box_mean.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                        ctypes.c_void_p]
+            lib.hw_remove_long_runs.restype = None
+            lib.hw_remove_long_runs.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                                ctypes.c_void_p]
+        if hasattr(lib, "hw_order_pair"):   # (absent from older libraries: preprocess.percentile falls back to numpy)
+            lib.hw_order_pair.restype = ctypes.c_int
+            lib.hw_order_pair.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                          ctypes.c_void_p]
         lib.hw_border_connected.restype = None
         lib.hw_border_connected.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                             ctypes.c_void_p]

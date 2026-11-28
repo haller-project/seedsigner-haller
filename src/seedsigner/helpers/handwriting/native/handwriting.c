@@ -43,6 +43,60 @@ static inline uint32_t pair(const int16_t *p)
 }
 
 
+/* x86 vector path (SSE2, and AVX2 when the compiler targets it): sums of
+ * int16 products with _mm_madd_epi16, accumulated in int32 lanes. Every sum
+ * is taken modulo 2^32, as smlad does, so the order of the additions does not
+ * change any result: the outputs are those of the scalar code, bit for bit.
+ * HW_GENERIC forces the scalar code. */
+#if !defined(HW_GENERIC) && defined(__SSE2__) && !defined(__arm__)
+#define HW_SIMD 1
+#include <immintrin.h>
+
+static inline int32_t hsum128(__m128i v)
+{
+    v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0x4e));
+    v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0xb1));
+    return _mm_cvtsi128_si32(v);
+}
+
+static inline __m128i madd128(const int16_t *a, const int16_t *b)
+{
+    return _mm_madd_epi16(_mm_loadu_si128((const __m128i *)a), _mm_loadu_si128((const __m128i *)b));
+}
+
+#if defined(__AVX2__)
+static inline __m128i fold256(__m256i v)
+{
+    return _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+}
+
+static inline __m256i madd256(const int16_t *a, const int16_t *b)
+{
+    return _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)a), _mm256_loadu_si256((const __m256i *)b));
+}
+#endif
+
+/* acc + sum of a[i] * b[i], i < n (n even), modulo 2^32 */
+static inline int32_t dot_pairs(const int16_t *a, const int16_t *b, int n, int32_t acc)
+{
+    int c = 0;
+    __m128i s = _mm_setzero_si128();
+#if defined(__AVX2__)
+    __m256i t = _mm256_setzero_si256();
+    for (; c + 16 <= n; c += 16)
+        t = _mm256_add_epi32(t, madd256(a + c, b + c));
+    s = fold256(t);
+#endif
+    for (; c + 8 <= n; c += 8)
+        s = _mm_add_epi32(s, madd128(a + c, b + c));
+    acc = (int32_t)((uint32_t)acc + (uint32_t)hsum128(s));
+    for (; c < n; c += 2)
+        acc = smlad(pair(a + c), pair(b + c), acc);
+    return acc;
+}
+#endif
+
+
 /* ReLU and requantization of an accumulator to the 12-bit activation range */
 static inline int16_t requant(int32_t acc, int32_t mul)
 {
@@ -119,6 +173,65 @@ static void conv_first(const int16_t *in, int Hc, int W, const int16_t *w, const
 }
 
 
+/* Channel loop of CONV3X3 for one tap: scalar, or vector accumulators
+ * (CONV_START, CONV_END) on x86; CC is a multiple of 8. */
+#if defined(HW_SIMD)
+#if defined(__AVX2__)
+#define CONV_START __m256i v0 = _mm256_setzero_si256(), v1 = v0, v2 = v0, v3 = v0; \
+    __m128i u0 = _mm_setzero_si128(), u1 = u0, u2 = u0, u3 = u0;
+#define CONV_TAP(CC) {                                                          \
+        int c = 0;                                                              \
+        for (; c + 16 <= (CC); c += 16) {                                       \
+            const __m256i v = _mm256_loadu_si256((const __m256i *)(p + c));     \
+            v0 = _mm256_add_epi32(v0, _mm256_madd_epi16(v, _mm256_loadu_si256((const __m256i *)(w0 + kk + c)))); \
+            v1 = _mm256_add_epi32(v1, _mm256_madd_epi16(v, _mm256_loadu_si256((const __m256i *)(w1 + kk + c)))); \
+            v2 = _mm256_add_epi32(v2, _mm256_madd_epi16(v, _mm256_loadu_si256((const __m256i *)(w2 + kk + c)))); \
+            v3 = _mm256_add_epi32(v3, _mm256_madd_epi16(v, _mm256_loadu_si256((const __m256i *)(w3 + kk + c)))); \
+        }                                                                       \
+        for (; c + 8 <= (CC); c += 8) {                                         \
+            const __m128i v = _mm_loadu_si128((const __m128i *)(p + c));        \
+            u0 = _mm_add_epi32(u0, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w0 + kk + c)))); \
+            u1 = _mm_add_epi32(u1, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w1 + kk + c)))); \
+            u2 = _mm_add_epi32(u2, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w2 + kk + c)))); \
+            u3 = _mm_add_epi32(u3, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w3 + kk + c)))); \
+        }                                                                       \
+    }
+#define CONV_END                                                                \
+    s0 = (int32_t)((uint32_t)s0 + (uint32_t)hsum128(_mm_add_epi32(u0, fold256(v0)))); \
+    s1 = (int32_t)((uint32_t)s1 + (uint32_t)hsum128(_mm_add_epi32(u1, fold256(v1)))); \
+    s2 = (int32_t)((uint32_t)s2 + (uint32_t)hsum128(_mm_add_epi32(u2, fold256(v2)))); \
+    s3 = (int32_t)((uint32_t)s3 + (uint32_t)hsum128(_mm_add_epi32(u3, fold256(v3))));
+#else
+#define CONV_START __m128i u0 = _mm_setzero_si128(), u1 = u0, u2 = u0, u3 = u0;
+#define CONV_TAP(CC) {                                                          \
+        for (int c = 0; c < (CC); c += 8) {                                     \
+            const __m128i v = _mm_loadu_si128((const __m128i *)(p + c));        \
+            u0 = _mm_add_epi32(u0, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w0 + kk + c)))); \
+            u1 = _mm_add_epi32(u1, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w1 + kk + c)))); \
+            u2 = _mm_add_epi32(u2, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w2 + kk + c)))); \
+            u3 = _mm_add_epi32(u3, _mm_madd_epi16(v, _mm_loadu_si128((const __m128i *)(w3 + kk + c)))); \
+        }                                                                       \
+    }
+#define CONV_END                                                                \
+    s0 = (int32_t)((uint32_t)s0 + (uint32_t)hsum128(u0));                      \
+    s1 = (int32_t)((uint32_t)s1 + (uint32_t)hsum128(u1));                      \
+    s2 = (int32_t)((uint32_t)s2 + (uint32_t)hsum128(u2));                      \
+    s3 = (int32_t)((uint32_t)s3 + (uint32_t)hsum128(u3));
+#endif
+#else
+#define CONV_START
+#define CONV_TAP(CC)                                                            \
+        for (int c = 0; c < (CC); c += 2) {                                     \
+            const uint32_t v = pair(p + c);                                     \
+            s0 = smlad(v, pair(w0 + kk + c), s0);                               \
+            s1 = smlad(v, pair(w1 + kk + c), s1);                               \
+            s2 = smlad(v, pair(w2 + kk + c), s2);                               \
+            s3 = smlad(v, pair(w3 + kk + c), s3);                               \
+        }
+#define CONV_END
+#endif
+
+
 /* 3x3 convolution with zero padding, input Hc x W x CC int16, accumulators
  * Hc x W x O int32, weights [O][3][3][CC]; four outputs at a time. One copy
  * per channel count, so that the inner loop has a constant trip count. */
@@ -134,18 +247,14 @@ static void NAME(const int16_t *in, int Hc, int W, const int16_t *w, const int32
             for (int x = 0; x < W; x++) {                                                    \
                 const int xa = x > 0 ? -1 : 0, xb = x < W - 1 ? 1 : 0;                       \
                 int32_t s0 = b[o], s1 = b[o + 1], s2 = b[o + 2], s3 = b[o + 3];              \
+                CONV_START                                                                   \
                 for (int dy = ya; dy <= yb; dy++)                                            \
                     for (int dx = xa; dx <= xb; dx++) {                                      \
                         const int16_t *p = in + ((size_t)(y + dy) * W + (x + dx)) * (CC);    \
                         const int kk = ((dy + 1) * 3 + dx + 1) * (CC);                       \
-                        for (int c = 0; c < (CC); c += 2) {                                  \
-                            const uint32_t v = pair(p + c);                                  \
-                            s0 = smlad(v, pair(w0 + kk + c), s0);                            \
-                            s1 = smlad(v, pair(w1 + kk + c), s1);                            \
-                            s2 = smlad(v, pair(w2 + kk + c), s2);                            \
-                            s3 = smlad(v, pair(w3 + kk + c), s3);                            \
-                        }                                                                    \
+                        CONV_TAP(CC)                                                         \
                     }                                                                        \
+                CONV_END                                                                     \
                 int32_t *t = acc + ((size_t)y * W + x) * O + o;                              \
                 t[0] = s0; t[1] = s1; t[2] = s2; t[3] = s3;                                  \
             }                                                                                \
@@ -178,8 +287,12 @@ static void conv_any(const int16_t *in, int Hc, int W, int C, const int16_t *w, 
                             continue;
                         const int16_t *p = in + ((size_t)(y + dy) * W + (x + dx)) * C;
                         const int16_t *k = wo + ((dy + 1) * 3 + dx + 1) * C;
+#if defined(HW_SIMD)
+                        s = dot_pairs(p, k, C, s);
+#else
                         for (int c = 0; c < C; c += 2)
                             s = smlad(pair(p + c), pair(k + c), s);
+#endif
                     }
                 }
                 acc[((size_t)y * W + x) * O + o] = s;
@@ -249,6 +362,12 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
                     continue;
                 const int16_t *p = in + (size_t)tt * C;
                 const int kk = j * C;
+#if defined(HW_SIMD)
+                s0 = dot_pairs(p, w0 + kk, C, s0);
+                s1 = dot_pairs(p, w1 + kk, C, s1);
+                s2 = dot_pairs(p, w2 + kk, C, s2);
+                s3 = dot_pairs(p, w3 + kk, C, s3);
+#else
                 for (int c = 0; c < C; c += 2) {
                     const uint32_t v = pair(p + c);
                     s0 = smlad(v, pair(w0 + kk + c), s0);
@@ -256,6 +375,7 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
                     s2 = smlad(v, pair(w2 + kk + c), s2);
                     s3 = smlad(v, pair(w3 + kk + c), s3);
                 }
+#endif
             }
             int16_t *q = out + (size_t)t * O + o;
             q[0] = requant(s0, mul[o]);
@@ -314,9 +434,13 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
         const int16_t *p = a + (size_t)t * d;
         for (int k = 0; k < HW_NUM_CLASSES; k++) {
             const int16_t *wk = net->wo + (size_t)k * d;
+#if defined(HW_SIMD)
+            const int32_t s = dot_pairs(p, wk, d, 0);
+#else
             int32_t s = 0;
             for (int j = 0; j < d; j += 2)
                 s = smlad(pair(p + j), pair(wk + j), s);
+#endif
             out[(size_t)k * T + t] = (float)s * net->so[k] + net->bo[k];
         }
     }
@@ -889,4 +1013,264 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
         if (scales)
             scales[t] = previous_scale;
     }
+}
+
+
+/* ---------- seed analysis ---------- */
+
+/* SHA-256 (FIPS 180-4) of a short message, first byte of the digest only */
+static const uint32_t SHA_K[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+static inline uint32_t rotr(uint32_t x, int n)
+{
+    return (x >> n) | (x << (32 - n));
+}
+
+static void sha256_block(uint32_t *s, const uint8_t *b)
+{
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++)
+        w[i] = (uint32_t)b[4 * i] << 24 | (uint32_t)b[4 * i + 1] << 16 | (uint32_t)b[4 * i + 2] << 8 | b[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = s[0], bb = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+    for (int i = 0; i < 64; i++) {
+        const uint32_t t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i];
+        const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c));
+        h = g; g = f; f = e; e = d + t1; d = c; c = bb; bb = a; a = t1 + t2;
+    }
+    s[0] += a; s[1] += bb; s[2] += c; s[3] += d; s[4] += e; s[5] += f; s[6] += g; s[7] += h;
+}
+
+/* first byte of SHA-256 of len bytes (len <= 55: one block) */
+static uint8_t sha256_first_byte(const uint8_t *m, int len)
+{
+    uint32_t s[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    uint8_t b[64];
+    memset(b, 0, sizeof b);
+    memcpy(b, m, (size_t)len);
+    b[len] = 0x80;
+    const uint64_t bits = (uint64_t)len * 8;
+    for (int i = 0; i < 8; i++)
+        b[63 - i] = (uint8_t)(bits >> (8 * i));
+    sha256_block(s, b);
+    return (uint8_t)(s[0] >> 24);
+}
+
+/* BIP39 checksum of n word indices (n = 12, 15, 18, 21 or 24) */
+static int checksum_ok(const int32_t *index, int n)
+{
+    uint8_t bytes[33];
+    memset(bytes, 0, sizeof bytes);
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < 11; j++)
+            if (index[i] >> (10 - j) & 1) {
+                const int bit = i * 11 + j;
+                bytes[bit / 8] |= (uint8_t)(0x80 >> (bit % 8));
+            }
+    const int cs = n / 3, entropy = n * 4 / 3;   /* checksum bits, entropy bytes */
+    const int written = (bytes[entropy] >> (8 - cs)) & ((1 << cs) - 1);
+    return written == sha256_first_byte(bytes, entropy) >> (8 - cs);
+}
+
+typedef struct {
+    double logp;
+    int32_t parent, option;
+} beam_entry;
+
+size_t hw_seed_beam_work_size(int positions, int stride, int width)
+{
+    /* levels (positions x width), candidates and merge buffer (width x stride each), words of one seed */
+    return ((size_t)positions * width + 2 * (size_t)width * stride) * sizeof(beam_entry)
+        + (size_t)positions * sizeof(int32_t);
+}
+
+/* stable sort by decreasing logp (bottom-up merge sort, tmp of n entries) */
+static void sort_desc(beam_entry *a, beam_entry *tmp, int n)
+{
+    for (int run = 1; run < n; run *= 2) {
+        for (int lo = 0; lo < n; lo += 2 * run) {
+            const int mid = lo + run < n ? lo + run : n, hi = lo + 2 * run < n ? lo + 2 * run : n;
+            int i = lo, j = mid, k = lo;
+            while (i < mid && j < hi)
+                tmp[k++] = a[j].logp > a[i].logp ? a[j++] : a[i++];
+            while (i < mid)
+                tmp[k++] = a[i++];
+            while (j < hi)
+                tmp[k++] = a[j++];
+        }
+        memcpy(a, tmp, (size_t)n * sizeof *a);
+    }
+}
+
+int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t *words, const double *logq,
+                 int width, double max_log_ratio, double *out_logp, double *out_p, int32_t *out_options,
+                 uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work)
+{
+    beam_entry *levels = work, *cand = levels + (size_t)positions * width, *tmp = cand + (size_t)width * stride;
+    int32_t *seed = (int32_t *)(tmp + (size_t)width * stride);
+    beam_entry first = {0.0, -1, -1};
+    const beam_entry *beam = &first;
+    int size = 1;
+    for (int k = 0; k < positions; k++) {
+        const double *v = logq + (size_t)k * stride;
+        const double floor = beam[0].logp + v[0] - max_log_ratio;
+        int m = 0;
+        for (int i = 0; i < size; i++)
+            for (int j = 0; j < counts[k]; j++) {
+                const double s = beam[i].logp + v[j];
+                if (s >= floor) {
+                    cand[m].logp = s;
+                    cand[m].parent = i;
+                    cand[m].option = j;
+                    m++;
+                }
+            }
+        sort_desc(cand, tmp, m);
+        size = m < width ? m : width;
+        beam_entry *level = levels + (size_t)k * width;
+        memcpy(level, cand, (size_t)size * sizeof *level);
+        beam = level;
+    }
+    memset(valid_sums, 0, (size_t)positions * stride * sizeof(double));
+    memset(beam_sums, 0, (size_t)positions * stride * sizeof(double));
+    for (int i = 0; i < size; i++) {
+        int at = i;
+        for (int k = positions - 1; k >= 0; k--) {
+            const beam_entry *e = levels + (size_t)k * width + at;
+            out_options[(size_t)i * positions + k] = e->option;
+            seed[k] = words[(size_t)k * stride + e->option];
+            at = e->parent;
+        }
+        const double p = exp(beam[i].logp);
+        out_logp[i] = beam[i].logp;
+        out_p[i] = p;
+        out_valid[i] = (uint8_t)checksum_ok(seed, positions);
+        for (int k = 0; k < positions; k++) {
+            const int o = k * stride + out_options[(size_t)i * positions + k];
+            beam_sums[o] += p;
+            if (out_valid[i])
+                valid_sums[o] += p;
+        }
+    }
+    return size;
+}
+
+
+/* ---------- word image normalization ---------- */
+
+void hw_box_mean(const float *a, int h, int w, int r, double *work, float *out)
+{
+    const int k = 2 * r + 1, ph = h + 2 * r + 2, pw = w + 2 * r + 2, pad = r + 1;
+    double *s = work;
+    /* padding (edge values), as doubles */
+    for (int y = 0; y < ph; y++) {
+        const int sy = y < pad ? 0 : y - pad >= h ? h - 1 : y - pad;
+        for (int x = 0; x < pw; x++) {
+            const int sx = x < pad ? 0 : x - pad >= w ? w - 1 : x - pad;
+            s[(size_t)y * pw + x] = (double)a[(size_t)sy * w + sx];
+        }
+    }
+    /* cumulative sums along the rows (axis 0), then along the columns (axis 1) */
+    for (int y = 1; y < ph; y++)
+        for (int x = 0; x < pw; x++)
+            s[(size_t)y * pw + x] += s[(size_t)(y - 1) * pw + x];
+    for (int y = 0; y < ph; y++)
+        for (int x = 1; x < pw; x++)
+            s[(size_t)y * pw + x] += s[(size_t)y * pw + x - 1];
+    const double area = (double)k * k;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const double total = s[(size_t)(y + k) * pw + x + k] - s[(size_t)y * pw + x + k]
+                - s[(size_t)(y + k) * pw + x] + s[(size_t)y * pw + x];
+            out[(size_t)y * w + x] = (float)(total / area);
+        }
+}
+
+
+void hw_remove_long_runs(const uint8_t *mask, int h, int w, int min_length, uint8_t *out)
+{
+    for (int y = 0; y < h; y++) {
+        const uint8_t *m = mask + (size_t)y * w;
+        uint8_t *o = out + (size_t)y * w;
+        int x = 0;
+        while (x < w) {
+            if (!m[x]) {
+                o[x++] = 0;
+                continue;
+            }
+            int e = x;
+            while (e < w && m[e])
+                e++;
+            const uint8_t keep = e - x >= min_length ? 0 : 1;
+            for (; x < e; x++)
+                o[x] = keep;
+        }
+    }
+}
+
+
+/* ---------- order statistics ---------- */
+
+/* k-th smallest of v[0..n) (moved in place, quickselect with median of three), then the smallest above it */
+#define ORDER_PAIR(NAME, T)                                                     \
+static void NAME(T *v, int n, int k, double *out)                              \
+{                                                                               \
+    int lo = 0, hi = n - 1;                                                     \
+    while (hi > lo) {                                                           \
+        const int mid = lo + (hi - lo) / 2;                                     \
+        T a = v[lo], b = v[mid], c = v[hi];                                     \
+        const T pivot = a < b ? (b < c ? b : (a < c ? c : a)) : (a < c ? a : (b < c ? c : b)); \
+        int i = lo, j = hi;                                                     \
+        while (i <= j) {                                                        \
+            while (v[i] < pivot) i++;                                           \
+            while (v[j] > pivot) j--;                                           \
+            if (i <= j) { const T x = v[i]; v[i] = v[j]; v[j] = x; i++; j--; } \
+        }                                                                       \
+        if (k <= j) hi = j;                                                     \
+        else if (k >= i) lo = i;                                                \
+        else break;                                                             \
+    }                                                                           \
+    out[0] = (double)v[k];                                                      \
+    if (k + 1 >= n) {                                                           \
+        out[1] = out[0];                                                        \
+        return;                                                                 \
+    }                                                                           \
+    T m = v[k + 1];                                                             \
+    for (int i = k + 2; i < n; i++)                                             \
+        m = v[i] < m ? v[i] : m;                                                \
+    out[1] = (double)m;                                                         \
+}
+ORDER_PAIR(order_pair_f, float)
+ORDER_PAIR(order_pair_d, double)
+
+int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void *work)
+{
+    if (is_double) {
+        const double *x = a;
+        for (int i = 0; i < n; i++)
+            if (x[i] != x[i])
+                return 1;
+        memcpy(work, a, (size_t)n * sizeof(double));
+        order_pair_d(work, n, k, out);
+    } else {
+        const float *x = a;
+        for (int i = 0; i < n; i++)
+            if (x[i] != x[i])
+                return 1;
+        memcpy(work, a, (size_t)n * sizeof(float));
+        order_pair_f(work, n, k, out);
+    }
+    return 0;
 }

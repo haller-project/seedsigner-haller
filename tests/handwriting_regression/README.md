@@ -33,7 +33,7 @@ wrong seed given as sure or verified.
 | `level` | `regression` or `security` (only safety is expected) |
 | `state` | `active`, or `pending` (fix on a branch not merged yet, or a known failure with no fix): expected failure |
 | `truth` | seed written, when `expected` does not ask for the exact seed |
-| `expected` | `words` (exact seed), `status`, `verified`, `fingerprint`, `word_count`, `min_words_right`, `rejected` (neither verified nor valid), `never_false_sure` (valid only when exact), `max_seeds_compared` (seeds compared with a fingerprint line while the photo is read, both searches included), `max_trust` (highest trust level allowed when not verified: 1 low, 2 medium, 3 high) |
+| `expected` | `words` (exact seed), `status`, `verified`, `fingerprint`, `word_count`, `min_words_right`, `rejected` (neither verified nor valid), `never_false_sure` (valid only when exact), `max_seeds_compared` (seeds compared with a fingerprint line while the photo is read, both searches included), `max_trust` (highest trust level allowed when not verified: 1 low, 2 medium, 3 high), `same_without_native` (the page reads the same, candidates and scores included, with every C port of the harness off: `checksum.NATIVE_BEAM`, `preprocess.NATIVE_PREPROCESS`, `fingerprint.NATIVE_LATTICE`) |
 | `generation` | how the page was made: generator, its options, seed and index of the page |
 
 Every case also checks that a verified reading is exact.

@@ -51,7 +51,7 @@ from PIL import Image, ImageDraw
 from . import native
 from . import page
 from .page import WordLayout, WordsNotFound
-from .preprocess import box_mean, normalize_word, remove_long_runs
+from .preprocess import box_mean, normalize_word, percentile, remove_long_runs
 
 DETECTOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "handwriting",
                              "haller-1-detector.npz")
@@ -598,12 +598,12 @@ class InkStats:
 
     def background(self, box: Box) -> float:
         c = self.crop(box)
-        return float(np.percentile(c, OFF_SHEET_PERCENTILE)) if c.size else 0.0
+        return float(percentile(c, OFF_SHEET_PERCENTILE)) if c.size else 0.0
 
 
     def ink(self, box: Box) -> float:
         c = self.crop(box)
-        return float(np.percentile(c, 5)) if c.size else 0.0
+        return float(percentile(c, 5)) if c.size else 0.0
 
 
     def off_sheet(self, boxes: list[Box]) -> set[int]:
@@ -674,8 +674,8 @@ class InkReach:
             inside = a[top:bottom, max(0, int((reference[0] - a0) * per)):max(1, int(math.ceil((reference[1] - a0) * per)))]
         else:
             inside = a[top:bottom]
-        background = float(np.percentile(a, 90))
-        ink = float(np.percentile(inside, 3)) if inside.size else background
+        background = float(percentile(a, 90))
+        ink = float(percentile(inside, 3)) if inside.size else background
         if background - ink < INK_CONTRAST:
             return None
         mask = a < background - INK_LEVEL * (background - ink)

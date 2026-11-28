@@ -17,12 +17,102 @@ MAX_INPUT_WIDTH = 256
 # Lines are reduced to at most this height before processing
 WORKING_HEIGHT = 64
 
+# box_mean and remove_long_runs computed by the handwriting library (native.hw_box_mean, hw_remove_long_runs: the
+# same operations in the same order, bit-identical results); False, or an older library: numpy
+NATIVE_PREPROCESS = True
+
+
+def _library(name: str):
+    """
+        Function `name` of the handwriting library, or None (NATIVE_PREPROCESS
+        off, library not built or older).
+    """
+    if not NATIVE_PREPROCESS:
+        return None
+    from . import native
+    try:
+        return getattr(native.load(), name)
+    except (native.LibraryNotBuilt, AttributeError):
+        return None
+
+
+
+NUMPY_2 = int(np.__version__.split(".")[0]) >= 2
+_percentile_checked = []
+
+
+def percentile(a: np.ndarray, q) -> np.floating:
+    """
+        np.percentile(a, q) (method "linear", over every value of `a`), same
+        value and type, for a float32 or float64 array and a Python number q:
+        the two order statistics come from the handwriting library
+        (native.hw_order_pair, a selection instead of numpy's partition), the
+        interpolation is numpy's, as numpy computes it: in float64 before
+        numpy 2; from numpy 2, with q a Python number, in the type of `a`
+        (weak promotion of the interpolation weight). np.percentile itself
+        with NATIVE_PREPROCESS off, an older library, a NaN in `a`, or
+        another case; checked once against np.percentile.
+    """
+    run = _library("hw_order_pair")
+    if run is None or type(q) not in (int, float) or not 0 <= q <= 100 or a.dtype not in (np.float32, np.float64) \
+            or not a.size or (_percentile_checked and not _percentile_checked[0]):
+        return np.percentile(a, q)
+    if not _percentile_checked:
+        _percentile_checked.append(False)
+        # six cases, both types, interpolated or not, the largest value (about 0.1 s on a Pi Zero, once per process)
+        rng = np.random.default_rng(0)
+        tests = [(rng.random(n).astype(t) * 255, v) for n, t, v in
+                 ((7, np.float32, 99.5), (100, np.float32, 3), (1, np.float32, 50), (7, np.float64, 90),
+                  (100, np.float64, 5), (2, np.float64, 100))]
+        ok = all(_native_percentile(run, x, v) is not None and type(np.percentile(x, v)) is type(_native_percentile(run, x, v))
+                 and np.percentile(x, v) == _native_percentile(run, x, v) for x, v in tests)
+        _percentile_checked[0] = ok
+        if not ok:
+            return np.percentile(a, q)
+    found = _native_percentile(run, a, q)
+    return np.percentile(a, q) if found is None else found
+
+
+def _native_percentile(run, a: np.ndarray, q):
+    from .native import address
+    x = np.ascontiguousarray(a).ravel()
+    n = x.size
+    virtual = (n - 1) * np.true_divide(q, 100)          # numpy: get_virtual_index of "linear", float64
+    if virtual >= n - 1:
+        k, t = n - 1, float(virtual + 1)                 # numpy: previous = next = -1 (the largest), gamma = virtual + 1
+    else:
+        k = int(np.floor(virtual))
+        t = float(virtual - k)
+    out = np.empty(2, np.float64)
+    work = np.empty(n, x.dtype)
+    if run(address(x) if x.flags.writeable else address(x.copy()), int(x.dtype == np.float64), n, k, address(out),
+           address(work)):
+        return None                                      # NaN: numpy's handling
+    if x.dtype == np.float32 and NUMPY_2:
+        lo, hi = np.float32(out[0]), np.float32(out[1])
+        diff = hi - lo
+        return hi - diff * np.float32(1 - t) if t >= 0.5 else lo + diff * np.float32(t)
+    if x.dtype == np.float32:
+        diff = float(np.float32(out[1]) - np.float32(out[0]))
+    else:
+        diff = out[1] - out[0]
+    lo, hi = float(out[0]), float(out[1])
+    return np.float64(hi - diff * (1 - t) if t >= 0.5 else lo + diff * t)
 
 
 def box_mean(a: np.ndarray, radius: int) -> np.ndarray:
     """
         Mean over a (2r+1) x (2r+1) window, edges replicated (integral image).
     """
+    run = _library("hw_box_mean") if a.dtype == np.float32 and a.ndim == 2 and a.size else None
+    if run is not None:
+        from .native import address
+        a = np.ascontiguousarray(a)
+        work = np.empty((a.shape[0] + 2 * radius + 2) * (a.shape[1] + 2 * radius + 2), np.float64)
+        out = np.empty(a.shape, np.float32)
+        run(address(a) if a.flags.writeable else address(a.copy()), a.shape[0], a.shape[1], int(radius),
+            address(work), address(out))
+        return out
     k = 2 * radius + 1
     p = np.pad(a, radius + 1, mode="edge").astype(np.float64)
     s = p.cumsum(0).cumsum(1)
@@ -37,6 +127,16 @@ def remove_long_runs(mask: np.ndarray, min_length: int) -> np.ndarray:
         printed lines, even slightly tilted (each row then holds a long piece).
         Letter strokes are much shorter.
     """
+    run = _library("hw_remove_long_runs") if mask.dtype == np.bool_ and mask.ndim == 2 and mask.size \
+        and isinstance(min_length, (int, np.integer)) else None
+    if run is not None:
+        from .native import address
+        m = np.ascontiguousarray(mask).view(np.uint8)
+        if not m.flags.writeable:
+            m = m.copy()
+        out = np.empty(mask.shape, np.uint8)
+        run(address(m), mask.shape[0], mask.shape[1], int(min_length), address(out))
+        return out.view(np.bool_)
     starts = mask.copy()
     starts[:, 1:] &= ~mask[:, :-1]
     run_ids = np.cumsum(starts.ravel()).reshape(mask.shape) * mask
@@ -121,7 +221,7 @@ def locate_word(line: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int
 
     # Ink pixels: threshold adapted to the contrast of the darkest strokes, so
     # that faint pencil and dark marker are both kept
-    strongest = np.percentile(ink, 99.5)
+    strongest = percentile(ink, 99.5)
     if strongest < 0.08:
         return None
     threshold = max(0.06, 0.35 * strongest)
@@ -172,7 +272,7 @@ def unread_ink(line: Image.Image, share: float = 0.14) -> float:
     a = np.asarray(line, np.float32)
     background = box_mean(a, max(4, line.height // 4))
     ink = np.clip((background - a) / np.maximum(0.5 * background, 1), 0, 1)
-    strongest = np.percentile(ink, 99.5)
+    strongest = percentile(ink, 99.5)
     if strongest < 0.08:
         return 0.0
     threshold = max(0.06, 0.35 * strongest)

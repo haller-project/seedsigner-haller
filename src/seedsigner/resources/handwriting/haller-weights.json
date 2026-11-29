@@ -1,9 +1,9 @@
 {
-  "version": "haller-1",
-  "release": "https://github.com/haller-project/haller/releases/tag/haller-1",
-  "published": true,
+  "version": "haller-2",
+  "release": "https://github.com/haller-project/haller/releases/tag/haller-2",
+  "published": false,
   "weights": {
-    "haller-1-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
-    "haller-mt-reader.npz": "01f167859e8cbe6d6ca75c9887c44927c346a430c951df58779d981f9e2cb696"
+    "haller-2-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
+    "haller-2-reader.npz": "01f167859e8cbe6d6ca75c9887c44927c346a430c951df58779d981f9e2cb696"
   }
 }

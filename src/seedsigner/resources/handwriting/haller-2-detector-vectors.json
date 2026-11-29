@@ -1,5 +1,5 @@
 {
- "weights": "haller-1-detector.npz",
+ "weights": "haller-2-detector.npz",
  "weights_sha256": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
  "images": [
   {

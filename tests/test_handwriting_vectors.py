@@ -1,9 +1,9 @@
 """
 The C library of the handwriting reader reproduces, bit for bit, the
 reference vectors written with the Haller-1 weights by haller.vectors
-(resources/handwriting/haller-1-*-vectors.json): network logits, scores of the
+(resources/handwriting/haller-2-*-vectors.json): network logits, scores of the
 2048 BIP39 words, best words; and those of the word detector written by
-haller.detector_export (haller-1-detector-vectors.json): output maps. Uses neither numpy nor the rest of the engine,
+haller.detector_export (haller-2-detector-vectors.json): output maps. Uses neither numpy nor the rest of the engine,
 so that it runs in the CI, where the library is built first
 (make -C src/seedsigner/helpers/handwriting/native).
 """
@@ -24,7 +24,7 @@ from embit.bip39 import WORDLIST
 from seedsigner.helpers.handwriting import native
 
 RESOURCES = os.path.join(os.path.dirname(__file__), "..", "src", "seedsigner", "resources", "handwriting")
-DETECTOR_VECTORS = os.path.join(RESOURCES, "haller-1-detector-vectors.json")
+DETECTOR_VECTORS = os.path.join(RESOURCES, "haller-2-detector-vectors.json")
 VECTORS = sorted(p for p in glob.glob(os.path.join(RESOURCES, "*-vectors.json")) if p != DETECTOR_VECTORS)
 INPUT_HEIGHT = 32
 
@@ -57,7 +57,7 @@ def load_npz(path: str) -> dict:
 
 
 def test_vectors_present():
-    assert [os.path.basename(p) for p in VECTORS] == ["haller-mt-reader-vectors.json"]
+    assert [os.path.basename(p) for p in VECTORS] == ["haller-2-reader-vectors.json"]
 
 
 

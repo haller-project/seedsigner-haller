@@ -64,12 +64,12 @@ def test_perfect_word():
 def test_shipped_weights():
     """ The shipped weights are those listed in the manifest: the detector of Haller-1 and the multitask reader. """
     expected = {
-        "haller-1-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
+        "haller-2-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
     }
     for name, sha256 in expected.items():
         with open(os.path.join(os.path.dirname(MODEL_PATH), name), "rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == sha256
-    assert os.path.basename(MODEL_PATH) == "haller-mt-reader.npz"
+    assert os.path.basename(MODEL_PATH) == "haller-2-reader.npz"
     assert WordModel().classes == 38
 
 

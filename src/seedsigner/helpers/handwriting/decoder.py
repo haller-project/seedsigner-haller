@@ -60,14 +60,22 @@ class Decoder:
         self.work = np.zeros(self.lib.hw_decoder_work_size(ctypes.byref(self.trie)) // 4, np.float32)
 
 
-    def raw(self, log_probs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def raw(self, log_probs: np.ndarray, prefix_cost: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
         """
             log_probs: (NUM_CLASSES, frames) float32. Returns the log-likelihood
             of the full form of every word, and that of its abbreviated form
             (-inf for words that have none), both (len(words),) float32.
+            `prefix_cost`: cost, per frame, of a digit or a space; a word has
+            neither, so that only its prefix pays it (see
+            handwriting.PREFIX_COST).
         """
         if not SPACE_GRAMMAR:
             log_probs = merge_space(log_probs)
+        if prefix_cost:
+            log_probs = np.array(log_probs, np.float32)
+            log_probs[native.FIRST_DIGIT_CLASS:native.FIRST_DIGIT_CLASS + 10] -= prefix_cost
+            if log_probs.shape[0] > native.NUM_CLASSES:
+                log_probs[native.SPACE_CLASS] -= prefix_cost
         lp = np.ascontiguousarray(log_probs, np.float32)
         n = len(self.words)
         out = np.empty(n + len(self.abbreviable), np.float32)

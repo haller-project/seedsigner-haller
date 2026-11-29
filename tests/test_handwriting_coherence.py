@@ -91,7 +91,7 @@ def test_a_crop_read_again_reuses_the_networks(monkeypatch):
         def scores(self, log_probs):
             return np.arange(4, dtype=float)
 
-        def raw(self, log_probs):
+        def raw(self, log_probs, prefix_cost=0.0):
             return self.scores(log_probs), np.full(4, -np.inf)
 
     monkeypatch.setattr(hw, "load_engine", lambda: (Net(), Dec()))

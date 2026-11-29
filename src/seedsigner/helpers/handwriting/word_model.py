@@ -10,9 +10,9 @@
     fingerprint (docs of decoder.py and fingerprint.py).
 
     The quantized weights of the reader (resources/handwriting/
-    haller-mt-reader.npz, multitask reader of 38 classes) are written by
+    haller-2-reader.npz, multitask reader of 38 classes) are written by
     haller.quantize, which also documents the
-    format, together with reference vectors (haller-1-vectors.json) that the C
+    format, together with reference vectors (haller-2-reader-vectors.json) that the C
     library must reproduce bit for bit (tests/test_handwriting_vectors.py).
 """
 import ctypes
@@ -26,7 +26,7 @@ from .native import ALPHABET, FIRST_DIGIT_CLASS, NUM_CLASSES  # noqa: F401
 from .preprocess import INPUT_HEIGHT, MAX_INPUT_WIDTH
 
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "handwriting",
-                          "haller-mt-reader.npz")
+                          "haller-2-reader.npz")
 
 
 

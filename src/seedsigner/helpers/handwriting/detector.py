@@ -54,7 +54,7 @@ from .page import WordLayout, WordsNotFound
 from .preprocess import box_mean, normalize_word, percentile, remove_long_runs
 
 DETECTOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "handwriting",
-                             "haller-1-detector.npz")
+                             "haller-2-detector.npz")
 
 WORD, NUMBER, CARD, HEIGHT, CARD_KERNEL, LINK = 0, 1, 2, 7, 8, 9
 HEIGHT_SCALE = 8.0

@@ -57,6 +57,15 @@ STATUS_RANK = {"invalid": 0, "uncertain": 1, "valid": 2}
 # pages only.
 TEMPERATURE = 2.2
 
+# Cost, per frame, of a digit or a space in the prefix of a word (decoder.Decoder.raw), for the words of the layout
+# only (not the lines outside the words, nor the line numbers read on their own crop). The multitask reader, trained
+# mostly on numbered lines, reads the first letter of a word as a digit or a space more often than the networks of
+# Haller-1 (S, O, I, G, B, Z, D read as 5, 0, 1, 6, 8, 2, 0); a free prefix then absorbs it and a shorter word wins
+# ("stone" read "tone", "boil" read "oil"). A line number in the crop costs the same to every word and leaves
+# their order unchanged. Chosen on the tuning words and pages only: with 3, 1 502
+# simulated tuning seeds instead of 1 486, 120 real instead of 119, abbreviated 64 instead of 63, no wrong seed verified.
+PREFIX_COST = 3.0
+
 # Words abbreviated to their first 4 letters (decoder.ABBREVIATION_LETTERS). Every word may be read abbreviated,
 # with the a priori penalty decoder.ABBREVIATION_PENALTY, high so that words written in full read as before. A
 # layout on which at least ABBREVIATED_MIN_WORDS words, and ABBREVIATED_SHARE of its words, read better as some
@@ -535,7 +544,7 @@ class LayoutReader:
             else:
                 network, decoder = load_engine()
                 self.log_probs[key] = network.log_probs(ink)
-                self.raw[key] = decoder.raw(self.log_probs[key])
+                self.raw[key] = decoder.raw(self.log_probs[key], PREFIX_COST)
                 self.combined[key] = {}
                 if cached is not None:
                     _score_cache[cached] = self.log_probs[key], self.raw[key], self.combined[key]

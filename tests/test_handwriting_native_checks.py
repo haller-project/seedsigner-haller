@@ -25,7 +25,7 @@ HEADER = os.path.join(ROOT, "src", "seedsigner", "helpers", "handwriting", "nati
 def test_weights_checked_when_loaded(tmp_path):
     """ The weight files are read only if they match their SHA-256: a changed byte, a file not listed or a
     missing manifest is an error. """
-    name = "haller-mt-reader.npz"
+    name = "haller-2-reader.npz"
     for f in (name, native.WEIGHTS_MANIFEST):
         shutil.copy(os.path.join(RESOURCES, f), tmp_path / f)
     content = native.read_weights(str(tmp_path / name))
@@ -73,7 +73,7 @@ def arrays_of(name):
 def test_word_network_sizes():
     """ Each array of the word network has the size its layer reads (channels x taps x inputs): one cut short
     or of another size is an error, not a read beyond its end. """
-    arrays = arrays_of("haller-mt-reader.npz")
+    arrays = arrays_of("haller-2-reader.npz")
     native.network(arrays)
     for name in ("b3.weight", "t1.weight", "out.weight", "b2.mul", "out.scale"):
         short = dict(arrays)
@@ -96,7 +96,7 @@ def test_word_network_sizes():
 
 
 def test_detector_sizes():
-    arrays = arrays_of("haller-1-detector.npz")
+    arrays = arrays_of("haller-2-detector.npz")
     native.detector(arrays)
     for name in ("e1.weight", "d4.weight", "d1.weight", "head.weight", "e8.mul", "head.bias"):
         short = dict(arrays)

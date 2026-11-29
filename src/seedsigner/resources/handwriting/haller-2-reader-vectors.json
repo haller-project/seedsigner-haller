@@ -1,5 +1,5 @@
 {
-"weights": "haller-mt-reader.npz",
+"weights": "haller-2-reader.npz",
 "weights_sha256": "01f167859e8cbe6d6ca75c9887c44927c346a430c951df58779d981f9e2cb696",
 "beam": 30.0,
 "top": 5,

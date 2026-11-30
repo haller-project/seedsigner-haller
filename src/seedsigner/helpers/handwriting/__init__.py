@@ -166,6 +166,11 @@ FINGERPRINT_TRIM = 0.02
 #   LEFT_OUT_SCORE and a length of at least LEFT_OUT_LENGTH heights was left
 #   out of the reading (another document, a word crossed out and rewritten).
 MIN_DETECTOR_SEED_PROBABILITY = 0.9
+# Words of a valid seed whose crop reads as something else than one word are never certain (word_roles):
+FINGERPRINT_WORDS = True # (option A) the crop, read with at least one digit after a letter, passes the loose
+#                               fingerprint margin (LOOSE_FINGERPRINT_LLR): a fingerprint read as a word
+DIGIT_WORDS = 2 # (option B) the free reading of the crop holds at least this many digits after its
+#                               first letter ("24 words", a date, "1/2", a fingerprint after the word); 0: off
 LEFT_OUT_SCORE = 0.8
 LEFT_OUT_LENGTH = 1.0
 
@@ -898,6 +903,64 @@ def guard(reading: SeedReading):
 
 
 
+def word_roles(reading: SeedReading) -> set:
+    """
+        Positions of `reading` whose crop holds DIGIT_WORDS digits or more after
+        its first letter in the free reading of the network (DIGIT_WORDS), or
+        holds one and reads as a fingerprint (loose margin, FINGERPRINT_WORDS):
+        a line that is no word, or a word sharing its crop with another line
+        (a fingerprint at the end of its row). The outputs of the network are
+        those of the word reading (WORD_CACHE).
+    """
+    from .native import ALPHABET
+    found = set()
+    first_digit = 1 + ALPHABET.index("0")
+    for k, word in enumerate(reading.words):
+        crop = word.image
+        if crop is None:
+            continue
+        cached = _score_cache.get(crop_key(crop)) if WORD_CACHE else None
+        if cached is not None:
+            log_probs = cached[0]
+        else:
+            ink = normalize_word(crop)
+            if ink is None:
+                continue
+            log_probs = load_engine()[0].log_probs(ink)
+        best = fingerprint.merge_space(log_probs).argmax(0)
+        text, previous = [], -1
+        for c in best:
+            if c != previous and 0 < c <= len(ALPHABET):
+                text.append(c)
+            previous = c
+        letters = [i for i, c in enumerate(text) if c < first_digit]
+        digits = sum(c >= first_digit for c in text[letters[0]:]) if letters else 0
+        if DIGIT_WORDS and digits >= DIGIT_WORDS:
+            found.add(k)
+        elif FINGERPRINT_WORDS and digits >= 1:
+            # one digit read after a letter: the crop is read as a fingerprint against its best BIP39 word (line_llr,
+            # loose margin); a word read with no digit costs nothing more
+            margin, fit = fingerprint.margins(log_probs, load_engine()[1].scores(log_probs))
+            if min(margin, fit + OTHER_TEXT_PENALTY) >= LOOSE_FINGERPRINT_LLR:
+                found.add(k)
+    return found
+
+
+
+def guard_roles(reading: SeedReading):
+    """
+        Words of a valid seed that read as no single word (word_roles) become
+        uncertain: the seed is then no longer valid by its checksum alone.
+    """
+    if not (FINGERPRINT_WORDS or DIGIT_WORDS) or getattr(reading, "verified", False):
+        return
+    found = word_roles(reading)
+    if found - reading.doubtful:
+        reading.doubtful |= found
+        reading._last = None
+
+
+
 def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) -> SeedReading:
     """
         Reads the seed written on `image` (upright photo, full resolution).
@@ -1065,6 +1128,9 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         verified = resolve_fingerprints(budget, progress)
         if verified is not None:
             reading = verified
+        if reading is not None and not getattr(reading, "verified", False) and reading.analyze().status == "valid":
+            # last: words that read as no single word make a valid seed uncertain (the searches are unchanged)
+            guard_roles(reading)
     finally:
         detector._detections.clear()
         _crop_cache.clear()

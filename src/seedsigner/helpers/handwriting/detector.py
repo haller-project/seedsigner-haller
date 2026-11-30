@@ -124,7 +124,16 @@ MIN_NUMBERS_READ = 3          # numbers read before an order may be decided by t
 ORDER_MARGIN = math.log(1e4)  # log-likelihood lead of the best order over the others
 MIN_ROW_WORDS = 3             # words of each row but the last of words written in rows (row_words)
 MIN_ROW_WORD_LENGTH = 1.2     # length of every word written in rows (three letters at least), in heights
-BAND_GAP = 1.2                # largest gap between two lines of every column, at the same row, above this many
+BRIDGED_ANY_ROW = True        # rows left out across the columns (bridged_columns): one of them overlapping a corridor
+#                               is enough when they are left out together
+ANCHOR_LEFT_OUT = True        # slots of the numbers leaving word boxes out give way to a layout of the lines with a
+#                               larger valid count (bridged_columns, grid_columns, aligned_columns)
+ANCHOR_LEFT_OUT_LENGTH = 1.0  # length of a word box left out that counts, in heights of the median box
+DOUBLE_LINES = True           # a valid count made of lines holding two words apart is read as the layout with more
+#                               words in more columns, if one has a valid count (double_lines, double_line_layouts)
+DOUBLE_LINES_GAP = 0.9        # gap between two pieces of a line that makes two words, in heights (GRID_WORD_GAP)
+DOUBLE_LINES_SHARE = 0.5      # share of the lines holding two words apart
+BAND_GAP = 1.2               # largest gap between two lines of every column, at the same row, above this many
                               # median line spacings: the page may be two bands read one after the other
 
 # Word crops around the box, in box heights (horizontal, top, bottom): first reading, taller band, wider band
@@ -1278,10 +1287,60 @@ def bridged_columns(boxes: list[Box]) -> tuple[list[list[Box]], list[list[Box]]]
             return max(widest, c1 - edge) < COLUMN_GAP * h
 
         out = [b for i in removed for b in rows[i]]
-        if all(any(b.a0 < c1 and b.a1 > c0 for b in rows[i] for c0, c1 in corridors) for i in removed) \
+        # every row left out overlaps a corridor; with BRIDGED_ANY_ROW, a row of the end left out with one that does
+        # need not (a short line under the list, beside a fingerprint written across the columns)
+        overlap = [any(b.a0 < c1 and b.a1 > c0 for b in rows[i] for c0, c1 in corridors) for i in removed]
+        if (all(overlap) or BRIDGED_ANY_ROW and any(overlap)) \
                 and any(closes([(b.a0, b.a1) for b in out], c0, c1) for c0, c1 in corridors):
             return columns, [rows[i] for i in removed]
     return None
+
+
+
+def double_lines(columns: list[list[Box]], boxes: list[Box]) -> bool:
+    """
+        True if, in a column of at least MIN_COLUMN_LINES lines, at least
+        DOUBLE_LINES_SHARE of the lines each hold two pieces (boxes of `boxes`
+        on the line) separated by a gap of more than DOUBLE_LINES_GAP heights
+        of the median box: words of two columns on one line.
+    """
+    if not boxes:
+        return False
+    h = float(np.median([b.h for b in boxes]))
+    for column in columns:
+        if len(column) < MIN_COLUMN_LINES:
+            continue
+        double = 0
+        for line in column:
+            pieces = sorted((b for b in boxes if covers(line, b.center)), key=lambda b: b.a0)
+            reach = -math.inf
+            for b in pieces:
+                if reach > -math.inf and b.a0 - reach > DOUBLE_LINES_GAP * h:
+                    double += 1
+                    break
+                reach = max(reach, b.a1)
+        if double >= DOUBLE_LINES_SHARE * len(column):
+            return True
+    return False
+
+
+
+def double_line_layouts(det: "Detection", boxes: list[Box], numbers: list[Box], crossed: bool):
+    """
+        Layouts tried in place of lines holding two words each (double_lines),
+        in this order: the slots of the numbers (anchored_slots, with at least
+        MIN_ANCHOR_NUMBERS numbers), a grid of words written in rows
+        (grid_columns), columns aligned along the rows (aligned_columns). Each
+        one as {"columns", "anchored"}.
+    """
+    if len(numbers) >= MIN_ANCHOR_NUMBERS:
+        anchored = anchored_slots(det, boxes, numbers)
+        if anchored:
+            yield dict(columns=anchored["columns"], anchored=anchored)
+    for find in (grid_columns, aligned_columns):
+        columns = find(boxes)
+        if columns is not None:
+            yield dict(columns=columns, anchored=None)
 
 
 
@@ -1981,6 +2040,21 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
             columns, count = anchored["columns"], anchored["count"]
         else:
             anchored = None
+    if ANCHOR_LEFT_OUT and anchored is not None and not crossed:
+        # slots of the numbers that leave word boxes out (numbers missed or taken in a word box): a layout of the
+        # lines with a larger valid count is read instead (a title or a fingerprint across the columns left out,
+        # a grid, columns aligned along the rows)
+        slots = [b for c in anchored["columns"] for b in c]
+        h = float(np.median([b.h for b in groups[g]]))
+        left = [b for b in groups[g] if not any(covers(line, b.center) for line in slots)
+                and b.a1 - b.a0 >= ANCHOR_LEFT_OUT_LENGTH * h]
+        if left:
+            bridged = bridged_columns(groups[g])
+            for other in ([bridged[0]] if bridged else []) + [grid_columns(groups[g]), aligned_columns(groups[g])]:
+                n_other = sum(len(c) for c in other) if other else 0
+                if n_other in page.SEED_LENGTHS and n_other > count:
+                    columns, count, anchored = other, n_other, None
+                    break
     if anchored is None:
         grid = grid_columns(groups[g])
         if grid is not None and sum(len(c) for c in grid) in page.SEED_LENGTHS \
@@ -1990,6 +2064,17 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint=None, crossed:
         aligned = aligned_columns(groups[g])
         if aligned is not None and sum(len(c) for c in aligned) in page.SEED_LENGTHS:
             columns, count = aligned, sum(len(c) for c in aligned)
+    if DOUBLE_LINES and anchored is None and not crossed and count in page.SEED_LENGTHS \
+            and double_lines(columns, groups[g]):
+        # a valid count made of lines that each hold two words apart (two columns merged into one by boxes reaching
+        # across the corridor): the layout with more words in more columns is read instead, the numbers first
+        for other in double_line_layouts(det, groups[g], number_groups.get(g, []), crossed):
+            n_other = sum(len(c) for c in other["columns"])
+            if n_other in page.SEED_LENGTHS and n_other > count and len(other["columns"]) > len(columns):
+                columns, count = other["columns"], n_other
+                if other.get("anchored") is not None:
+                    anchored = other["anchored"]
+                break
     bridged_rows = []
     if anchored is None and not crossed:
         # a title or a fingerprint written across the columns: the list read without it (its boxes are then outside

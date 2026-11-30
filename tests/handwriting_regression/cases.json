@@ -1360,6 +1360,98 @@
     "never_false_sure": true
    },
    "twin_of": "r-slanted-fingerprint"
+  },
+  {
+   "id": "s-fingerprint-on-last-row",
+   "fix": "a word whose crop reads with digits after its first letter, or as a fingerprint, is never certain (DIGIT_WORDS, FINGERPRINT_WORDS)",
+   "source": "synthetic",
+   "image": "images/s-fingerprint-on-last-row.jpg",
+   "rotation": 0,
+   "mechanism": "Fingerprint 9425E54D written on the row of word 12, one to two heights after it: the crop of word 12 holds the fingerprint, read as a BIP39 word with confidence; the checksum passes and the wrong seed was announced valid, trust High, by the engine before the fix. The fix keeps the reading as it is and only makes word 12 uncertain: a wrong seed is never sure, at medium trust at most (the words of the page are its truth, not an expected reading).",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "fingerprint right of the last word"
+   },
+   "expected": {
+    "words": [
+     "flash",
+     "endorse",
+     "decrease",
+     "bleak",
+     "quiz",
+     "vocal",
+     "chapter",
+     "world",
+     "chapter",
+     "rug",
+     "program",
+     "split"
+    ],
+    "never_false_sure": true,
+    "max_trust": 2
+   },
+   "truth": [
+    "tissue",
+    "soap",
+    "happy",
+    "leave",
+    "frost",
+    "carpet",
+    "wish",
+    "early",
+    "myself",
+    "mistake",
+    "window",
+    "auto"
+   ]
+  },
+  {
+   "id": "s-24-words-code-and-fingerprint",
+   "fix": "rows left out across the columns: one of them overlapping a corridor is enough when they are left out together (BRIDGED_ANY_ROW)",
+   "source": "synthetic",
+   "image": "images/s-24-words-code-and-fingerprint.jpg",
+   "rotation": 0,
+   "mechanism": "24 words in two numbered columns on a free sheet, the check code (MUK GMU) on a short line at the right under the list and the fingerprint line under it, across the corridor: the columns merge into one of 14 lines and the list is not found; bridged_columns left out only rows that each overlap the corridor, and the short line does not.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "free sheet, 24 words, check code and fingerprint"
+   },
+   "expected": {
+    "words": [
+     "story",
+     "lawn",
+     "sand",
+     "dose",
+     "milk",
+     "fame",
+     "leopard",
+     "car",
+     "stone",
+     "danger",
+     "guitar",
+     "valley",
+     "cool",
+     "bullet",
+     "monitor",
+     "winner",
+     "simple",
+     "bench",
+     "flight",
+     "token",
+     "stool",
+     "debris",
+     "gap",
+     "omit"
+    ],
+    "word_count": 24,
+    "min_words_right": 22
+   }
   }
  ]
 }

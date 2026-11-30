@@ -28,6 +28,10 @@ RULE_CROP_HEIGHTS = 1.6
 # box_mean and remove_long_runs computed by the handwriting library (native.hw_box_mean, hw_remove_long_runs: the
 # same operations in the same order, bit-identical results); False, or an older library: numpy
 NATIVE_PREPROCESS = True
+# Grayscale resize by the handwriting library (resize). Separate from NATIVE_PREPROCESS: its Pillow fallback is not
+# an exact equivalent (Pillow 13 resizes some sizes in another order), so turning the C ports off to compare them with
+# their Python code keeps the library resize.
+NATIVE_RESIZE = True
 
 
 def _library(name: str):
@@ -43,6 +47,36 @@ def _library(name: str):
     except (native.LibraryNotBuilt, AttributeError):
         return None
 
+
+
+
+def resize(image: Image.Image, size: tuple[int, int], resample: int) -> Image.Image:
+    """
+        image.resize(size, resample) for a grayscale image with the BOX or
+        BILINEAR filter, computed by the handwriting library as Pillow up to
+        12.2 does it (hw_resample_l): Pillow 13 changes the order of the two
+        passes for some sizes, hence pixels by one gray level. Pillow itself
+        for another mode or filter, without the library, or with
+        NATIVE_RESIZE off.
+    """
+    from . import native
+    filters = {Image.BOX: 0, Image.BILINEAR: 1}
+    lib = None
+    if NATIVE_RESIZE and image.mode == "L" and resample in filters:
+        try:
+            lib = native.load()
+        except native.LibraryNotBuilt:
+            lib = None
+    run = getattr(lib, "hw_resample_l", None)
+    if run is None:
+        return image.resize(size, resample)
+    (w, h), (ow, oh) = image.size, size
+    a = np.ascontiguousarray(np.asarray(image, np.uint8))
+    out = np.empty((oh, ow), np.uint8)
+    work = np.empty(lib.hw_resample_work_size(w, h, ow, oh, filters[resample]), np.uint8)
+    if run(a.ctypes.data, w, h, ow, oh, filters[resample], work.ctypes.data, out.ctypes.data):
+        return image.resize(size, resample)
+    return Image.fromarray(out)
 
 
 NUMPY_2 = int(np.__version__.split(".")[0]) >= 2
@@ -261,7 +295,7 @@ def locate_word(line: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int
     word = (ink * mask)[y0:y1, x0:x1]
     width = int(round(word.shape[1] * INPUT_HEIGHT / word.shape[0]))
     width = min(max(width, 8), MAX_INPUT_WIDTH)
-    resized = Image.fromarray((word * 255).astype(np.uint8)).resize((width, INPUT_HEIGHT), Image.BILINEAR)
+    resized = resize(Image.fromarray((word * 255).astype(np.uint8)), (width, INPUT_HEIGHT), Image.BILINEAR)
     return np.asarray(resized), (x0 * factor, y0 * factor, x1 * factor, y1 * factor)
 
 

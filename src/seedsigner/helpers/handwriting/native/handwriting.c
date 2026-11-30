@@ -1294,3 +1294,133 @@ int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void 
     }
     return 0;
 }
+
+
+/* ---- Resize of a grayscale image: copy of Pillow 12.2 (Resample.c, 8 bpc) ---- */
+
+#define RS_PRECISION_BITS (32 - 8 - 2)
+
+static double rs_box(double x)
+{
+    return x > -0.5 && x <= 0.5 ? 1.0 : 0.0;
+}
+
+static double rs_bilinear(double x)
+{
+    if (x < 0.0)
+        x = -x;
+    return x < 1.0 ? 1.0 - x : 0.0;
+}
+
+static int rs_ksize(int in_size, int out_size, int filter)
+{
+    double filterscale = (double)((float)in_size - 0.0f) / out_size;
+    if (filterscale < 1.0)
+        filterscale = 1.0;
+    return (int)ceil((filter ? 1.0 : 0.5) * filterscale) * 2 + 1;
+}
+
+/* precompute_coeffs then normalize_coeffs_8bpc of Pillow 12.2, box = (0, in_size) */
+static void rs_coeffs(int in_size, int out_size, int filter, int ksize, double *kk, int32_t *ik, int *bounds)
+{
+    const float in0 = 0.0f, in1 = (float)in_size;
+    double (*f)(double) = filter ? rs_bilinear : rs_box;
+    double scale, filterscale, support;
+    filterscale = scale = (double)(in1 - in0) / out_size;
+    if (filterscale < 1.0)
+        filterscale = 1.0;
+    support = (filter ? 1.0 : 0.5) * filterscale;
+    for (int xx = 0; xx < out_size; xx++) {
+        const double center = in0 + (xx + 0.5) * scale;
+        double ww = 0.0;
+        const double ss = 1.0 / filterscale;
+        int xmin = (int)(center - support + 0.5), xmax, x;
+        if (xmin < 0)
+            xmin = 0;
+        xmax = (int)(center + support + 0.5);
+        if (xmax > in_size)
+            xmax = in_size;
+        xmax -= xmin;
+        double *k = &kk[(size_t)xx * ksize];
+        for (x = 0; x < xmax; x++) {
+            const double w = f((x + xmin - center + 0.5) * ss);
+            k[x] = w;
+            ww += w;
+        }
+        for (x = 0; x < xmax; x++)
+            if (ww != 0.0)
+                k[x] /= ww;
+        for (; x < ksize; x++)
+            k[x] = 0;
+        bounds[xx * 2] = xmin;
+        bounds[xx * 2 + 1] = xmax;
+    }
+    for (size_t x = 0; x < (size_t)out_size * ksize; x++)
+        ik[x] = kk[x] < 0 ? (int32_t)(-0.5 + kk[x] * (1 << RS_PRECISION_BITS))
+                          : (int32_t)(0.5 + kk[x] * (1 << RS_PRECISION_BITS));
+}
+
+static inline uint8_t rs_clip8(int32_t v)
+{
+    v >>= RS_PRECISION_BITS;
+    return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v;
+}
+
+size_t hw_resample_work_size(int w, int h, int ow, int oh, int filter)
+{
+    const size_t kh = (size_t)rs_ksize(w, ow, filter), kv = (size_t)rs_ksize(h, oh, filter);
+    return (kh * ow + kv * oh) * (sizeof(double) + sizeof(int32_t)) + 2 * (size_t)(ow + oh) * sizeof(int)
+           + (size_t)ow * h + 16;
+}
+
+int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out)
+{
+    if (w < 1 || h < 1 || ow < 1 || oh < 1 || (filter != 0 && filter != 1))
+        return -1;
+    if (ow == w && oh == h) {
+        memcpy(out, in, (size_t)w * h);
+        return 0;
+    }
+    const int kh = rs_ksize(w, ow, filter), kv = rs_ksize(h, oh, filter);
+    double *kkh = work, *kkv = kkh + (size_t)kh * ow;
+    int32_t *ikh = (int32_t *)(kkv + (size_t)kv * oh), *ikv = ikh + (size_t)kh * ow;
+    int *bh = (int *)(ikv + (size_t)kv * oh), *bv = bh + 2 * ow;
+    uint8_t *tmp = (uint8_t *)(bv + 2 * oh);
+    rs_coeffs(w, ow, filter, kh, kkh, ikh, bh);
+    rs_coeffs(h, oh, filter, kv, kkv, ikv, bv);
+    const uint8_t *src = in;
+    int sw = w;
+    if (ow != w) {   /* horizontal pass over the rows used by the vertical one */
+        const int first = bv[0], last = bv[oh * 2 - 2] + bv[oh * 2 - 1];
+        for (int i = 0; i < oh; i++)
+            bv[i * 2] -= first;
+        for (int y = 0; y < last - first; y++) {
+            const uint8_t *row = in + (size_t)(y + first) * w;
+            for (int xx = 0; xx < ow; xx++) {
+                const int xmin = bh[xx * 2], xmax = bh[xx * 2 + 1];
+                const int32_t *k = &ikh[(size_t)xx * kh];
+                int32_t s = 1 << (RS_PRECISION_BITS - 1);
+                for (int x = 0; x < xmax; x++)
+                    s += row[x + xmin] * k[x];
+                tmp[(size_t)y * ow + xx] = rs_clip8(s);
+            }
+        }
+        src = tmp;
+        sw = ow;
+        if (oh == h) {
+            memcpy(out, tmp, (size_t)ow * oh);
+            return 0;
+        }
+    }
+    for (int yy = 0; yy < oh; yy++) {   /* vertical pass */
+        const int ymin = bv[yy * 2], ymax = bv[yy * 2 + 1];
+        const int32_t *k = &ikv[(size_t)yy * kv];
+        for (int xx = 0; xx < sw; xx++) {
+            int32_t s = 1 << (RS_PRECISION_BITS - 1);
+            for (int y = 0; y < ymax; y++)
+                s += src[(size_t)(y + ymin) * sw + xx] * k[y];
+            out[(size_t)yy * sw + xx] = rs_clip8(s);
+        }
+    }
+    return 0;
+}

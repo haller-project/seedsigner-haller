@@ -11,12 +11,12 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from seedsigner.helpers import handwriting  # noqa: E402
-from seedsigner.helpers.handwriting import detector, fingerprint  # noqa: E402
+from seedsigner.helpers.handwriting import boxes, fingerprint, fingerprint_lines  # noqa: E402
 from seedsigner.helpers.handwriting.native import ALPHABET, NUM_CLASSES  # noqa: E402
 
 
 def box(a0, a1, c, h=10.0, pixels=100):
-    b = object.__new__(detector.Box)
+    b = object.__new__(boxes.Box)
     b.ux, b.uy = 1.0, 0.0
     b.a0, b.a1, b.c, b.h = float(a0), float(a1), float(c), float(h)
     b.score, b.pixels = 0.9, pixels
@@ -33,7 +33,7 @@ def test_label_and_fingerprint_rows_under_two_columns():
     words = two_columns()
     label = box(40, 110, 160)
     pieces = [box(60, 120, 182), box(150, 190, 181)]
-    sets = detector.extra_line_sets(words + [label] + pieces)
+    sets = fingerprint_lines.extra_line_sets(words + [label] + pieces)
     found = [(rows, columns) for rows, columns in sets if sum(len(c) for c in columns) == 12]
     assert len(found) == 1
     rows, columns = found[0]
@@ -43,8 +43,8 @@ def test_label_and_fingerprint_rows_under_two_columns():
 
 def test_no_extra_line_set_for_words_alone():
     assert all(sum(len(c) for c in columns) in (12, 15, 18, 21, 24)
-               for _, columns in detector.extra_line_sets(two_columns()))
-    assert not [s for s in detector.extra_line_sets(two_columns()) if len(s[0]) == 2]
+               for _, columns in fingerprint_lines.extra_line_sets(two_columns()))
+    assert not [s for s in fingerprint_lines.extra_line_sets(two_columns()) if len(s[0]) == 2]
 
 
 def outputs(text, frames_per_char=3, sharp=8.0):

@@ -3,6 +3,10 @@
     (WordsNotFound), shared by the word detector (detector.py) and the reading
     (__init__.py).
 """
+from __future__ import annotations
+
+from typing import NamedTuple
+
 import numpy as np
 from PIL import Image
 
@@ -30,6 +34,14 @@ class WordsNotFound(Exception):
 
 
 
+class LeftOutWord(NamedTuple):
+    """ Word box left out of the reading: its score, its length in heights, on another document. """
+    score: float
+    length: float
+    other_document: bool
+
+
+
 class WordLayout:
     """
         Words found on a photo.
@@ -48,8 +60,31 @@ class WordLayout:
         number_crop: None, or a function returning the grayscale crop of the
             number written before word k, or None if none was found
         fingerprint: None, or the grayscale crop of a line left out of the
-            words because it reads as a master key fingerprint (see
-            spare_lines)
+            words because it reads as a master key fingerprint
+            (fingerprint_lines)
+
+        Set by the search (search.find_words), read by the reading:
+        doubtful: word indices never certain (slots found by the ink only)
+        fingerprint_others: crops of a second fingerprint line
+        fingerprint_hypothesis: the fingerprint line is a hypothesis (loose
+            margin): kept as read only if it matches no seed, `not_found`
+            otherwise describing the list with it
+        fingerprint_optional, fingerprint_single: the line is checked, the
+            list kept as read if it matches no seed; on a single crop
+        extra_lines: worth reading again without one or two rows at its start
+            or end (search with `extra`); extra_lines_removed, extra_lines_strong:
+            rows left out by that search, all read on strict thresholds or
+            as labels
+        lengths: length of each word, in heights
+        extra_words: word boxes left out of the reading (LeftOutWord)
+        orders_found, numbers_linked, numbers_read, numbers_checked: orders
+            before the numbers chose, numbers linked, read, sure and checked
+        anchored: slots anchored on the numbers
+        numbers_incoherent: numbers read that contradict every order
+        cut_after, cut_gaps: sides of a card cut by the frame after its text
+            ("across", "below") and the gaps to the frame, in heights
+        merged: read with every card kernel ignored
+        cards_held: a card kernel holds words
     """
     def __init__(self, kind: str, count: int, orders: list[list[int]], variants: int, crop, outline,
                  alternative=None, complete: bool = True, number_crop=None):
@@ -63,6 +98,26 @@ class WordLayout:
         self.complete = complete
         self.number_crop = number_crop
         self.fingerprint = None
+        self.doubtful = set()
+        self.fingerprint_others = []
+        self.fingerprint_hypothesis = False
+        self.fingerprint_optional = False
+        self.fingerprint_single = False
+        self.extra_lines = False
+        self.extra_lines_removed = 0
+        self.extra_lines_strong = False
+        self.not_found = None
+        self.lengths = []
+        self.extra_words = []
+        self.orders_found = len(orders)
+        self.numbers_linked = 0
+        self.numbers_read = 0
+        self.anchored = False
+        self.numbers_incoherent = False
+        self.cut_after, self.cut_gaps = [], []
+        self.numbers_checked = 0
+        self.merged = False
+        self.cards_held = False
 
 
     def crop(self, k: int, variant: int = 0) -> Image.Image | None:
@@ -90,6 +145,17 @@ def no_step(cost: float):
 
 
 
+def stage(step, *args):
+    """
+        Reports a stage of the reading to `step` if it takes them
+        (handwriting.Progress.stage), for display only.
+    """
+    report = getattr(step, "stage", None)
+    if report is not None:
+        report(*args)
+
+
+
 def homography(src: list, dst: list) -> np.ndarray:
     """
         Pillow PERSPECTIVE coefficients mapping the points dst (output) to the
@@ -104,21 +170,3 @@ def homography(src: list, dst: list) -> np.ndarray:
     if len(src) > 4:
         return np.linalg.lstsq(np.array(a, float), np.array(b, float), rcond=None)[0]
     return np.linalg.solve(np.array(a, float), np.array(b, float))
-
-
-def spare_lines(columns: list[list[tuple[int, int, int, int]]]) -> list[tuple[int, int]]:
-    """
-        (column, line) of the lines of a list that may be a fingerprint
-        written with the words, when the list has one line more than a valid
-        number of words: the first line of the list, the last line of each
-        column, then the first line of the other columns (a fingerprint at
-        the head of the second column). With two columns or more, only lines
-        whose removal leaves columns of the same length.
-    """
-    found = []
-    for c, i in [(0, 0)] + [(c, len(column) - 1) for c, column in enumerate(columns)] \
-            + [(c, 0) for c in range(1, len(columns))]:
-        lengths = [len(column) - (j == c) for j, column in enumerate(columns)]
-        if (c, i) not in found and (len(columns) == 1 or len(set(x for x in lengths if x)) == 1):
-            found.append((c, i))
-    return found

@@ -9,11 +9,11 @@ np = pytest.importorskip("numpy")
 Image = pytest.importorskip("PIL.Image")
 ImageDraw = pytest.importorskip("PIL.ImageDraw")
 
-from seedsigner.helpers.handwriting import detector  # noqa: E402
+from seedsigner.helpers.handwriting import boxes, grouping, ink  # noqa: E402
 
 
 def box(a0, a1, c, h=10.0, pixels=100):
-    b = object.__new__(detector.Box)
+    b = object.__new__(boxes.Box)
     b.ux, b.uy = 1.0, 0.0
     b.a0, b.a1, b.c, b.h = float(a0), float(a1), float(c), float(h)
     b.score, b.pixels = 0.9, pixels
@@ -40,7 +40,7 @@ def page(strokes, rules=(), size=(400, 100), dark_until=0):
 
 
 def reach(im):
-    return detector.InkReach(im, Identity(), 235)
+    return ink.InkReach(im, Identity(), 235)
 
 
 def test_reach_extends_over_letters_left_out():
@@ -74,7 +74,7 @@ def test_ink_extend_bounded_by_the_next_column():
     im = page(range(100, 300, 4))
     left = [box(100, 140, 50)]
     right = [box(260, 300, 50)]
-    detector.ink_extend(reach(im), [left, right], left + right)
+    ink.ink_extend(reach(im), [left, right], left + right)
     assert left[0].a1 <= 255
 
 
@@ -89,16 +89,16 @@ def test_bridged_columns_leaves_the_title_out():
     rows = range(40, 160, 20)
     title = [box(20, 330, 0)]
     boxes = title + [box(0, 60, c) for c in rows] + [box(260, 320, c) for c in rows]
-    assert detector.group_lines([detector.copy_box(b) for b in boxes]) and \
-        len(detector.group_lines([detector.copy_box(b) for b in boxes])) == 1
-    columns, removed = detector.bridged_columns(boxes)
+    assert grouping.group_lines([b.copy() for b in boxes]) and \
+        len(grouping.group_lines([b.copy() for b in boxes])) == 1
+    columns, removed = grouping.bridged_columns(boxes)
     assert [len(c) for c in columns] == [6, 6] and removed == [title]
 
 
 def test_bridged_columns_none_for_a_list_in_columns():
     rows = range(40, 160, 20)
     boxes = [box(0, 60, c) for c in rows] + [box(260, 320, c) for c in rows]
-    assert detector.bridged_columns(boxes) is None
+    assert grouping.bridged_columns(boxes) is None
 
 
 def test_ink_extend_reports_each_line():
@@ -107,5 +107,5 @@ def test_ink_extend_reports_each_line():
     left = [box(100, 140, 50), box(100, 140, 80)]
     right = [box(260, 300, 50)]
     seen = []
-    detector.ink_extend(reach(im), [left, right], left + right, on_line=lambda done, total: seen.append((done, total)))
+    ink.ink_extend(reach(im), [left, right], left + right, on_line=lambda done, total: seen.append((done, total)))
     assert seen == [(1, 3), (2, 3), (3, 3)]

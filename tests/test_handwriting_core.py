@@ -94,11 +94,12 @@ def word_crop(text: str) -> Image.Image:
 
 def fake_layout(words: list[str]):
     """ Layout of one column of the given words, one crop variant. """
+    from seedsigner.helpers.handwriting.page import WordLayout
     crops = [word_crop(w) for w in words]
-    return types.SimpleNamespace(kind="list", count=len(words), orders=[list(range(len(words)))], variants=1,
-                                 crop=lambda k, variant=0: crops[k] if variant == 0 else None, alternative=None,
-                                 complete=True, number_crop=None, doubtful=set(), fingerprint=None, extra_words=[],
-                                 lengths=[0.6 * len(w) for w in words])
+    layout = WordLayout("list", len(words), [list(range(len(words)))], 1,
+                        lambda k, variant=0: crops[k] if variant == 0 else None, lambda k: [(0, 0)] * 4)
+    layout.lengths = [0.6 * len(w) for w in words]
+    return layout
 
 
 
@@ -139,22 +140,21 @@ def test_a_crop_is_read_once(monkeypatch):
     assert reader.read(0, 0).candidates == first
     assert calls == {"reader": 1}
     assert reader.read(0, 1) is None
-    assert first[0][1] == pytest.approx(reader.model_scores(0, 0).max() / hw.TEMPERATURE)
+    assert first[0][1] == pytest.approx(reader.model_scores(0, 0).max() / hw.settings.TEMPERATURE)
 
 
 
 def test_one_reading_whatever_the_seed(monkeypatch):
-    """ Each word is read once, whether the seed is valid or not (no second network). """
+    """ Each crop is read once, whether the seed is valid or not (no second network). """
     import seedsigner.helpers.handwriting as hw
     valid = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split()
-    # the fake crops are all alike: without the cache, each one goes through the network
-    monkeypatch.setattr(hw, "WORD_CACHE", False)
     for words in (valid, valid[:-1] + ["zoo"]):
         calls = counting_networks(monkeypatch)
         monkeypatch.setattr(hw.detector, "find_words", fake_find(words))
         reading = hw.read_seed(Image.new("L", (10, 10)))
         assert [w.candidates[0][0] for w in reading.words] == words
-        assert calls == {"reader": len(words)}
+        # the crops of one word are alike: read once (reading._crop_cache, _score_cache)
+        assert calls == {"reader": len(set(words))}
 
 
 

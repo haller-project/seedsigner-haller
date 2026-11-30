@@ -205,4 +205,19 @@ void hw_remove_long_runs(const uint8_t *mask, int h, int w, int min_length, uint
  */
 int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void *work);
 
+/*
+ * Resize of a grayscale image (h x w bytes) to oh x ow bytes with the BOX
+ * (filter 0) or BILINEAR (filter 1) filter of Pillow up to 12.2
+ * (libImaging/Resample.c, ImagingResample on the whole image, 8 bits per
+ * pixel): coefficients in doubles, normalized to fixed point (22 bits), the
+ * horizontal pass first, then the vertical one. Pillow 13 runs the vertical
+ * pass first when the height shrinks more than twice as much as the width,
+ * which changes pixels by one gray level; this copy keeps the engine
+ * independent of the Pillow version.
+ * hw_resample_work_size: bytes of work for these sizes and filter.
+ * Returns 0, or -1 for an invalid size or filter.
+ */
+size_t hw_resample_work_size(int w, int h, int ow, int oh, int filter);
+int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out);
+
 #endif

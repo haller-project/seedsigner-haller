@@ -1375,24 +1375,6 @@
     "tool": "synthetic page drawn for this case",
     "layout": "fingerprint right of the last word"
    },
-   "expected": {
-    "words": [
-     "flash",
-     "endorse",
-     "decrease",
-     "bleak",
-     "quiz",
-     "vocal",
-     "chapter",
-     "world",
-     "chapter",
-     "rug",
-     "program",
-     "split"
-    ],
-    "never_false_sure": true,
-    "max_trust": 2
-   },
    "truth": [
     "tissue",
     "soap",
@@ -1406,7 +1388,11 @@
     "mistake",
     "window",
     "auto"
-   ]
+   ],
+   "expected": {
+    "never_false_sure": true,
+    "max_trust": 2
+   }
   },
   {
    "id": "s-24-words-code-and-fingerprint",

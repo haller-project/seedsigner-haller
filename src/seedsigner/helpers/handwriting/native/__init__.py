@@ -140,6 +140,11 @@ def load() -> ctypes.CDLL:
             lib.hw_remove_long_runs.restype = None
             lib.hw_remove_long_runs.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                                 ctypes.c_void_p]
+        if hasattr(lib, "hw_resample_l"):   # (absent from older libraries: preprocess.resize falls back to Pillow)
+            lib.hw_resample_work_size.restype = ctypes.c_size_t
+            lib.hw_resample_work_size.argtypes = [ctypes.c_int] * 5
+            lib.hw_resample_l.restype = ctypes.c_int
+            lib.hw_resample_l.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 5 + [ctypes.c_void_p] * 2
         if hasattr(lib, "hw_order_pair"):   # (absent from older libraries: preprocess.percentile falls back to numpy)
             lib.hw_order_pair.restype = ctypes.c_int
             lib.hw_order_pair.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,

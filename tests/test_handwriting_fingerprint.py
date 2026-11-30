@@ -240,7 +240,7 @@ def test_chance_match_bound():
     # per photo: at most FINGERPRINT_CANDIDATES (seed, line) pairs are compared, over both searches
     # (test_two_searches_check_three_seeds_at_most)
     from seedsigner.helpers import handwriting
-    assert handwriting.FINGERPRINT_CANDIDATES / (fingerprint.MIN_MATCH_PROBABILITY * 2 ** 32) <= 1e-6
+    assert handwriting.settings.FINGERPRINT_CANDIDATES / (fingerprint.MIN_MATCH_PROBABILITY * 2 ** 32) <= 1e-6
 
 
 
@@ -303,7 +303,7 @@ def test_two_searches_check_three_seeds_at_most(monkeypatch):
     reading = handwriting.read_seed(rendered_list(words + [fingerprint.seed_fingerprint(other)]))
     assert True in searches and False in searches
     assert not reading.verified and reading.fingerprint.status == "mismatch"
-    assert 1 <= len(compared) <= handwriting.FINGERPRINT_CANDIDATES
+    assert 1 <= len(compared) <= handwriting.settings.FINGERPRINT_CANDIDATES
 
 
 

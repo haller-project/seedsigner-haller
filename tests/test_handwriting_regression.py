@@ -59,9 +59,10 @@ def without_native(path, rotation=0):
             setattr(m, flag, value)
 
 
-def read(path, rotation=0, compared=None):
+def read(path, rotation=0, compared=None, extra=None):
     """ (status, words, verified, trust level) of the page; status "not_found" when no list or card is found.
-    `compared`, a list, receives one item per seed compared with a fingerprint line during the reading. """
+    `compared`, a list, receives one item per seed compared with a fingerprint line during the reading; `extra`, a
+    dict, receives "check_optional" (the check of the words may be skipped, code_lines.check_optional). """
     import seedsigner.helpers.handwriting as hw
     from seedsigner.helpers.handwriting import fingerprint
     from seedsigner.helpers.handwriting.page import WordsNotFound
@@ -78,10 +79,12 @@ def read(path, rotation=0, compared=None):
     finally:
         fingerprint.seed_fingerprint = seed_fingerprint
     analysis = reading.analyze()
+    if extra is not None:
+        extra["check_optional"] = bool(reading.check_optional())
     return analysis.status, list(analysis.mnemonic), bool(getattr(reading, "verified", False)), reading.trust().level
 
 
-def failures(case, status, words, verified, compared=0, trust=None):
+def failures(case, status, words, verified, compared=0, trust=None, check_optional=None):
     """ Reasons why the reading does not meet what the case expects (empty: it does). """
     expected = case["expected"]
     truth = expected.get("words") or case.get("truth")
@@ -100,6 +103,8 @@ def failures(case, status, words, verified, compared=0, trust=None):
         out.append(f"status {status} instead of {expected['status']}")
     if "verified" in expected and verified != expected["verified"]:
         out.append("not verified" if expected["verified"] else "verified, must not be")
+    if "check_optional" in expected and bool(check_optional) != expected["check_optional"]:
+        out.append("check of the words not optional" if expected["check_optional"] else "check of the words optional, must not be")
     if "word_count" in expected and len(words) != expected["word_count"]:
         out.append(f"{len(words)} words read instead of {expected['word_count']}")
     if "max_seeds_compared" in expected and compared > expected["max_seeds_compared"]:
@@ -141,7 +146,8 @@ def test_regression_case(case):
         return
     compared = []
     path, rotation = os.path.join(HERE, case["image"]), case.get("rotation", 0)
-    status, words, verified, trust = read(path, rotation, compared)
-    assert not failures(case, status, words, verified, len(compared), trust)
+    extra = {}
+    status, words, verified, trust = read(path, rotation, compared, extra)
+    assert not failures(case, status, words, verified, len(compared), trust, extra.get("check_optional"))
     if case["expected"].get("same_without_native"):
         assert signature(path, rotation) == without_native(path, rotation)

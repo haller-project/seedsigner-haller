@@ -56,6 +56,7 @@ class Network(ctypes.Structure):
         ("w", ctypes.c_void_p * 6), ("b", ctypes.c_void_p * 6), ("m", ctypes.c_void_p * 6),
         ("wo", ctypes.c_void_p), ("so", ctypes.c_void_p), ("bo", ctypes.c_void_p),
         ("classes", ctypes.c_int),
+        ("wp", ctypes.c_void_p * 6),
     ]
 
 
@@ -72,6 +73,7 @@ class Detector(ctypes.Structure):
         ("channels", ctypes.c_int * 12),
         ("w", ctypes.c_void_p * 12), ("b", ctypes.c_void_p * 12), ("m", ctypes.c_void_p * 12),
         ("wo", ctypes.c_void_p), ("so", ctypes.c_void_p), ("bo", ctypes.c_void_p),
+        ("wp", ctypes.c_void_p * 12),
     ]
 
 
@@ -96,6 +98,12 @@ def load() -> ctypes.CDLL:
             message = f"Handwriting library not loaded ({e}): run make in {os.path.dirname(LIBRARY_PATH)}"
             logger.error(message)
             raise LibraryNotBuilt(message) from e
+        for name, struct in (("hw_network_pack", Network), ("hw_detector_pack", Detector)):
+            if hasattr(lib, name):   # (absent from older libraries)
+                getattr(lib, name + "_size").restype = ctypes.c_size_t
+                getattr(lib, name + "_size").argtypes = [ctypes.POINTER(struct)]
+                getattr(lib, name).restype = None
+                getattr(lib, name).argtypes = [ctypes.POINTER(struct), ctypes.c_void_p]
         lib.hw_network_work_size.restype = ctypes.c_size_t
         lib.hw_network_work_size.argtypes = [ctypes.POINTER(Network), ctypes.c_int]
         lib.hw_network_logits.restype = ctypes.c_int
@@ -241,7 +249,24 @@ def network(arrays: dict) -> Network:
         net.w[i], net.b[i], net.m[i] = (address(arrays[layer + k]) for k in (".weight", ".bias", ".mul"))
     net.wo, net.so, net.bo = (address(arrays[k]) for k in ("out.weight", "out.scale", "out.bias"))
     net.arrays = arrays
+    pack(net, "hw_network_pack")
     return net
+
+
+
+def pack(net, function: str):
+    """
+        Weights of `net` (Network or Detector) reordered by the library for its scalar path (ARM smlad): same
+        outputs, fewer loads per multiplication. Nothing to do on the x86 vector path (size 0) or with a library
+        older than the function; the buffer stays referenced by `net`.
+    """
+    lib = load()
+    if not hasattr(lib, function):
+        return
+    size = getattr(lib, function + "_size")(ctypes.byref(net))
+    if size:
+        net.packed = (ctypes.c_uint32 * (size // 4))()
+        getattr(lib, function)(ctypes.byref(net), net.packed)
 
 
 
@@ -275,6 +300,7 @@ def detector(arrays: dict) -> Detector:
         net.w[i], net.b[i], net.m[i] = (address(arrays[layer + k]) for k in (".weight", ".bias", ".mul"))
     net.wo, net.so, net.bo = (address(arrays[k]) for k in ("head.weight", "head.scale", "head.bias"))
     net.arrays = arrays
+    pack(net, "hw_detector_pack")
     return net
 
 

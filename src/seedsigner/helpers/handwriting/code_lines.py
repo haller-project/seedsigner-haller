@@ -8,10 +8,15 @@
          reads as a code is left out of the words, if the count left is valid
          or one too many (a fingerprint line may remain) and the columns keep
          equal lengths;
-      2. on the code channel of a reassigned detector (layout.code);
+      2. on the code channel of a reassigned detector (layout.codes: every
+         line of the channel is a candidate, the one read with the highest
+         llr is kept);
       3. among the lines kept out as other fingerprint lines
          (set_aside_code_lines, before the fingerprint check);
-      4. below the last word read (below_last_word), at CODE_LINE_STEPS line
+      4. for a verified seed, on the lines of the fingerprint and other-text
+         channels of a reassigned detector left out of the reading
+         (layout.codes_more), when no line above reads as a code;
+      5. below the last word read (below_last_word), at CODE_LINE_STEPS line
          pitches.
     It is read by the reader with the grammar "label and 6 letters"
     (checkcode.CodeReading) and compared with the seed read in verification
@@ -104,14 +109,13 @@ def set_aside_code_lines(reading: SeedReading):
         Lines kept out as other fingerprint lines that read as a check code
         are taken out of `reading.fingerprint_others` before the fingerprint
         check and kept as code lines (`reading.code_crops`), after the line
-        of the code found by the search (layout.code).
+        of the code found by the search (layout.codes).
     """
     crops, others = [], []
     for crop in reading.fingerprint_others or []:
         (crops if is_code(crop) else others).append(crop)
     reading.fingerprint_others = others
-    layout_code = getattr(reading.layout, "code", None)
-    reading.code_crops = ([layout_code] if layout_code is not None else []) + crops
+    reading.code_crops = list(getattr(reading.layout, "codes", None) or []) + crops
 
 
 
@@ -180,6 +184,13 @@ def attach_check_code(reading: SeedReading, gray: Image.Image) -> checkcode.Code
         found, llr = read_code_line(crop)
         if found is not None and (best is None or llr > best[1]):
             best = (found, llr, crop)
+    if best is None and reading.verified and reading.layout is not None:
+        # lines of the other channels (layout.codes_more), for a verified seed only: the code of a seed that is not
+        # verified cannot make the check of its words optional (check_optional), and those lines cost a reading each
+        for crop in getattr(reading.layout, "codes_more", []) or []:
+            found, llr = read_code_line(crop)
+            if found is not None and (best is None or llr > best[1]):
+                best = (found, llr, crop)
     if best is None:
         for crop in below_last_word(reading, gray):
             found, llr = read_code_line(crop)

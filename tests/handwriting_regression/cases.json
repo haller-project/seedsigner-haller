@@ -1502,6 +1502,39 @@
     "never_false_sure": true,
     "max_trust": 1
    }
+  },
+  {
+   "id": "s-code-and-fingerprint-label",
+   "fix": "every line of the code channel of a reassigned detector is a candidate for the check code, the best llr kept",
+   "source": "synthetic",
+   "image": "images/s-code-and-fingerprint-label.jpg",
+   "rotation": 0,
+   "mechanism": "List of 12 words in capitals, the check code (HNH ZPZ) below it and the line FINGERPRINT D2872065 under the code. With a reassigned detector, the code channel also fires on the label FINGERPRINT, longer than the code: only the longest line of the channel was read, as no code, and the check of the words was not optional although the seed was verified. Every line of the channel is now a candidate: the code is read and the check becomes optional.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "list with a check code and a fingerprint"
+   },
+   "expected": {
+    "words": [
+     "hip",
+     "also",
+     "lens",
+     "borrow",
+     "cigar",
+     "hat",
+     "math",
+     "luxury",
+     "claw",
+     "head",
+     "critic",
+     "vanish"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
   }
  ]
 }

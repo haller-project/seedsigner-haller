@@ -36,8 +36,8 @@ def channel_fingerprint(fp: FingerprintSearch, det, g: int, columns: Columns, on
         digits taken for a number), the longest FINGERPRINT_MAX_LINES lines
         first. One line or two (with and without a passphrase) accepted by
         the judge; with none and `loose`, the one line passing the loose
-        margin is checked as an optional fingerprint (kept only if it
-        matches a seed). An empty FingerprintLine if no line is found.
+        margin (on any of its crops) is checked as an optional fingerprint
+        (kept only if it matches a seed). An empty FingerprintLine if no line is found.
     """
     found = FingerprintLine()
     words = [b for c in columns for b in c]
@@ -53,13 +53,15 @@ def channel_fingerprint(fp: FingerprintSearch, det, g: int, columns: Columns, on
     for line in tried:
         wide = with_number(line, det.numbers, after=True)
         boxes = [wide] * (wide is not None) + [line]
-        first_crops.append((line, fp.crop(line, S.FINGERPRINT_CROPS[0])))
+        # the loose margin is tried on each crop until one passes
+        first_crops.append((line, [fp.crop(line, m) for m in S.FINGERPRINT_CROPS]))
         crop = fp.first_accepted(boxes)
         if crop is not None:
             accepted.append((line, crop))
     margin_of = getattr(fp.judge, "margin", None)
     if not accepted and loose and margin_of is not None:
-        passing = [(line, crop) for line, crop in first_crops if margin_of(crop) is not None]
+        passing = [(line, next(c for c in crops if margin_of(c) is not None)) for line, crops in first_crops
+                   if any(margin_of(c) is not None for c in crops)]
         if len(passing) == 1:
             accepted, found.optional = passing, True
             found.loose = passing[0][0]

@@ -40,7 +40,24 @@ typedef struct {
     const int16_t *wo;
     const float *so, *bo;
     int classes;
+    /* optional (NULL: unused), filled by hw_network_pack: weights of layers
+     * 1-5 reordered for the scalar path, see hw_network_pack */
+    const uint32_t *wp[6];
 } hw_network;
+
+/*
+ * Reordering of the weights of layers 1-5 (3x3 and 1D convolutions) for the
+ * scalar path (ARM smlad, HW_GENERIC): [O/4][tap][C/2][4] pairs of int16, so
+ * that the four outputs of a group read one contiguous stream (one LDM per
+ * pair of channels on ARM). Same outputs, bit for bit (sums modulo 2^32).
+ * hw_network_pack_size: bytes of the buffer (0 on the x86 vector path, which
+ * does not use it); hw_network_pack: fills buf (4-byte aligned) and sets
+ * net->wp. A layer whose sizes do not fit (O not a multiple of 4) keeps the
+ * plain weights.
+ */
+#define HW_NETWORK_PACK 1
+size_t hw_network_pack_size(const hw_network *net);
+void hw_network_pack(hw_network *net, void *buf);
 
 /* Prefix tree of the dictionary, nodes stored parent before child (node 0:
  * root). Letters are class indices 1-36. */
@@ -125,7 +142,14 @@ typedef struct {
     const int32_t *m[HW_DETECTOR_LAYERS];
     const int16_t *wo;
     const float *so, *bo;
+    /* optional (NULL: unused), filled by hw_detector_pack */
+    const uint32_t *wp[HW_DETECTOR_LAYERS];
 } hw_detector;
+
+/* The same reordering as hw_network_pack for the 3x3 layers of the detector
+ * (first layer and output layer excepted). */
+size_t hw_detector_pack_size(const hw_detector *net);
+void hw_detector_pack(hw_detector *net, void *buf);
 
 size_t hw_detector_work_size(const hw_detector *net);
 

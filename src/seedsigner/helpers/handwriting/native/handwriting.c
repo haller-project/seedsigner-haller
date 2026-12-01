@@ -399,6 +399,176 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
 }
 
 
+/* Layer i of the word network: output channels, input channels, taps. */
+static void layer_shape(const hw_network *net, int i, int *O, int *C, int *taps)
+{
+    const int c1 = net->c1, c2 = net->c2, c3 = net->c3, d = net->hidden;
+    static const int tap[6] = {9, 9, 9, 9, 3, 3};
+    const int o[6] = {c1, c2, c3, c3, d, d}, c[6] = {1, c1, c2, c3, 2 * c3, d};
+    *O = o[i];
+    *C = c[i];
+    *taps = tap[i];
+}
+
+
+static int packable(const hw_network *net, int i)
+{
+#if defined(HW_SIMD)
+    (void)net; (void)i;
+    return 0;
+#else
+    int O, C, taps;
+    layer_shape(net, i, &O, &C, &taps);
+    return i >= 1 && O % 4 == 0 && C % 4 == 0;   /* C % 4: two pairs per iteration of the ARM loop */
+#endif
+}
+
+
+/* Writes the weights [O][taps][C] of one layer as [O/4][tap][C/2][4] pairs
+ * of int16 (out may be NULL); returns the number of 32-bit words. */
+static size_t pack_layer(const int16_t *w, int O, int C, int taps, uint32_t *out)
+{
+    const int P = C / 2, K = taps * C;
+    if (out)
+        for (int o = 0; o < O; o += 4)
+            for (int t = 0; t < taps; t++)
+                for (int p = 0; p < P; p++)
+                    for (int j = 0; j < 4; j++)
+                        *out++ = pair(w + (size_t)(o + j) * K + t * C + 2 * p);
+    return (size_t)O * taps * P;
+}
+
+
+size_t hw_network_pack_size(const hw_network *net)
+{
+    size_t n = 0;
+    for (int i = 1; i < 6; i++)
+        if (packable(net, i)) {
+            int O, C, taps;
+            layer_shape(net, i, &O, &C, &taps);
+            n += pack_layer(net->w[i], O, C, taps, NULL);
+        }
+    return n * sizeof(uint32_t);
+}
+
+
+void hw_network_pack(hw_network *net, void *buf)
+{
+    uint32_t *out = buf;
+    for (int i = 0; i < 6; i++)
+        net->wp[i] = NULL;
+    for (int i = 1; i < 6; i++) {
+        if (!packable(net, i))
+            continue;
+        int O, C, taps;
+        layer_shape(net, i, &O, &C, &taps);
+        net->wp[i] = out;
+        out += pack_layer(net->w[i], O, C, taps, out);
+    }
+}
+
+
+#if !defined(HW_SIMD)
+/* s0..s3 += sum over the n pairs of channels c of pair(p + 2c) * k[4c + j]
+ * (smlad, modulo 2^32). ARM: LDM of the four weights of a pair, two pairs per
+ * iteration (n even); gcc otherwise issues each smlad right after the load of
+ * its weight (2 stall cycles on the ARM1176) and spills accumulators: 107 ->
+ * 61 ms per word for the Haller-2 reader on a Pi Zero. HW_NO_ARM_DOT4 keeps
+ * the C loop (comparison). */
+#if !defined(HW_GENERIC) && !defined(HW_NO_ARM_DOT4) && defined(__arm__) && !defined(__thumb__) && defined(__ARM_ARCH) && __ARM_ARCH >= 6
+#define HW_ARM_DOT4 1
+#define DOT4(PTR, KPTR, NPAIRS) do {                                                                       \
+        register uint32_t w0_ __asm__("r4"), w1_ __asm__("r5"), w2_ __asm__("r6"), w3_ __asm__("r7"); \
+        const int16_t *p_ = (PTR);                                                                 \
+        const uint32_t *k_ = (KPTR);                                                                \
+        int n_ = (NPAIRS) / 2;                                                                        \
+        uint32_t u_, v_;                                                                         \
+        __asm__ volatile(                                                                        \
+            "1:\n\t"                                                                             \
+            "ldr %[u], [%[ip]], #4\n\t"                                                           \
+            "ldmia %[kp]!, {%[w0], %[w1], %[w2], %[w3]}\n\t"                                      \
+            "ldr %[v], [%[ip]], #4\n\t"                                                           \
+            "subs %[cnt], %[cnt], #1\n\t"                                                            \
+            "smlad %[s0], %[u], %[w0], %[s0]\n\t"                                                \
+            "smlad %[s1], %[u], %[w1], %[s1]\n\t"                                                \
+            "smlad %[s2], %[u], %[w2], %[s2]\n\t"                                                \
+            "smlad %[s3], %[u], %[w3], %[s3]\n\t"                                                \
+            "ldmia %[kp]!, {%[w0], %[w1], %[w2], %[w3]}\n\t"                                      \
+            "smlad %[s0], %[v], %[w0], %[s0]\n\t"                                                \
+            "smlad %[s1], %[v], %[w1], %[s1]\n\t"                                                \
+            "smlad %[s2], %[v], %[w2], %[s2]\n\t"                                                \
+            "smlad %[s3], %[v], %[w3], %[s3]\n\t"                                                \
+            "bne 1b\n\t"                                                                         \
+            : [s0] "+r"(s0), [s1] "+r"(s1), [s2] "+r"(s2), [s3] "+r"(s3), [ip] "+r"(p_),         \
+              [kp] "+r"(k_), [cnt] "+r"(n_), [u] "=&r"(u_), [v] "=&r"(v_),                          \
+              [w0] "=&r"(w0_), [w1] "=&r"(w1_), [w2] "=&r"(w2_), [w3] "=&r"(w3_)                 \
+            :                                                                                    \
+            : "cc", "memory");                                                                   \
+    } while (0)
+#else
+#define DOT4(p, k, n) do {                                                                       \
+        const int16_t *p_ = (p);                                                                 \
+        const uint32_t *k_ = (k);                                                                \
+        for (int c_ = 0; c_ < (n); c_++, k_ += 4) {                                              \
+            const uint32_t u_ = pair(p_ + 2 * c_);                                               \
+            s0 = smlad(u_, k_[0], s0);                                                           \
+            s1 = smlad(u_, k_[1], s1);                                                           \
+            s2 = smlad(u_, k_[2], s2);                                                           \
+            s3 = smlad(u_, k_[3], s3);                                                           \
+        }                                                                                        \
+    } while (0)
+#endif
+
+
+/* conv with packed weights (hw_network_pack), same outputs as conv */
+static void conv_packed(const int16_t *in, int Hc, int W, int C, const uint32_t *wp, const int32_t *b, int O,
+                        int32_t *acc)
+{
+    const int P = C / 2;
+    for (int o = 0; o < O; o += 4) {
+        const uint32_t *wg = wp + (size_t)o * 9 * P;
+        for (int y = 0; y < Hc; y++) {
+            const int ya = y > 0 ? -1 : 0, yb = y < Hc - 1 ? 1 : 0;
+            for (int x = 0; x < W; x++) {
+                const int xa = x > 0 ? -1 : 0, xb = x < W - 1 ? 1 : 0;
+                int32_t s0 = b[o], s1 = b[o + 1], s2 = b[o + 2], s3 = b[o + 3];
+                for (int dy = ya; dy <= yb; dy++)
+                    for (int dx = xa; dx <= xb; dx++)
+                        DOT4(in + ((size_t)(y + dy) * W + (x + dx)) * C, wg + (size_t)((dy + 1) * 3 + dx + 1) * P * 4, P);
+                int32_t *t = acc + ((size_t)y * W + x) * O + o;
+                t[0] = s0; t[1] = s1; t[2] = s2; t[3] = s3;
+            }
+        }
+    }
+}
+
+
+/* conv1d with packed weights (hw_network_pack), same outputs as conv1d */
+static void conv1d_packed(const int16_t *in, int T, int C, const uint32_t *wp, const int32_t *b, const int32_t *mul,
+                          int O, int dil, int16_t *out)
+{
+    const int P = C / 2;
+    for (int o = 0; o < O; o += 4) {
+        const uint32_t *wg = wp + (size_t)o * 3 * P;
+        for (int t = 0; t < T; t++) {
+            int32_t s0 = b[o], s1 = b[o + 1], s2 = b[o + 2], s3 = b[o + 3];
+            for (int j = 0; j < 3; j++) {
+                const int tt = t + (j - 1) * dil;
+                if (tt < 0 || tt >= T)
+                    continue;
+                DOT4(in + (size_t)tt * C, wg + (size_t)j * P * 4, P);
+            }
+            int16_t *q = out + (size_t)t * O + o;
+            q[0] = requant(s0, mul[o]);
+            q[1] = requant(s1, mul[o + 1]);
+            q[2] = requant(s2, mul[o + 2]);
+            q[3] = requant(s3, mul[o + 3]);
+        }
+    }
+}
+#endif
+
+
 int hw_network_classes(const hw_network *net)
 {
     return net->classes == HW_MAX_CLASSES ? HW_MAX_CLASSES : HW_NUM_CLASSES;
@@ -423,19 +593,34 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
 
     conv_first(b, H, W, net->w[0], net->b[0], net->c1, acc);
     pool(acc, H, W, c1, 2, 2, net->m[0], a);
-    conv(a, 16, W2, c1, net->w[1], net->b[1], c2, acc);
+#if defined(HW_SIMD)
+#define CONV_LAYER(i, in, Hc, W, C, O) conv(in, Hc, W, C, net->w[i], net->b[i], O, acc)
+#else
+#define CONV_LAYER(i, in, Hc, W, C, O) do {                                              \
+        if (net->wp[i]) conv_packed(in, Hc, W, C, net->wp[i], net->b[i], O, acc);      \
+        else conv(in, Hc, W, C, net->w[i], net->b[i], O, acc);                          \
+    } while (0)
+#endif
+    CONV_LAYER(1, a, 16, W2, c1, c2);
     pool(acc, 16, W2, c2, 2, 2, net->m[1], b);
-    conv(b, 8, W4, c2, net->w[2], net->b[2], c3, acc);
+    CONV_LAYER(2, b, 8, W4, c2, c3);
     pool(acc, 8, W4, c3, 2, 1, net->m[2], a);
-    conv(a, 4, W4, c3, net->w[3], net->b[3], c3, acc);
+    CONV_LAYER(3, a, 4, W4, c3, c3);
     pool(acc, 4, W4, c3, 2, 1, net->m[3], b);
 
     /* columns: a[t][h * c3 + c] = b[h][t][c] */
     for (int t = 0; t < W4; t++)
         for (int h = 0; h < 2; h++)
             memcpy(a + (size_t)t * 2 * c3 + h * c3, b + ((size_t)h * W4 + t) * c3, sizeof(int16_t) * c3);
+#if defined(HW_SIMD)
     conv1d(a, W4, 2 * c3, net->w[4], net->b[4], net->m[4], d, 1, b);
     conv1d(b, W4, d, net->w[5], net->b[5], net->m[5], d, 2, a);
+#else
+    if (net->wp[4]) conv1d_packed(a, W4, 2 * c3, net->wp[4], net->b[4], net->m[4], d, 1, b);
+    else conv1d(a, W4, 2 * c3, net->w[4], net->b[4], net->m[4], d, 1, b);
+    if (net->wp[5]) conv1d_packed(b, W4, d, net->wp[5], net->b[5], net->m[5], d, 2, a);
+    else conv1d(b, W4, d, net->w[5], net->b[5], net->m[5], d, 2, a);
+#endif
 
     for (int t = 0; t < T; t++) {
         const int16_t *p = a + (size_t)t * d;
@@ -839,6 +1024,47 @@ static void gather(const int16_t *t, int c, int up, int h, int w, int C, int off
 }
 
 
+/* Input channels of layer i of the detector (0 for the first layer); 0 also
+ * when the layer is not packed (x86 vector path, or sizes that do not fit). */
+static int detector_packable_inputs(const hw_detector *net, int i)
+{
+#if defined(HW_SIMD)
+    (void)net; (void)i;
+    return 0;
+#else
+    const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b;
+    if (a < 0)
+        return 0;
+    const int C = net->channels[a] + (b >= 0 ? net->channels[b] : 0);
+    return net->channels[i] % 4 == 0 && C % 4 == 0 ? C : 0;
+#endif
+}
+
+
+size_t hw_detector_pack_size(const hw_detector *net)
+{
+    size_t n = 0;
+    for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
+        const int C = detector_packable_inputs(net, i);
+        if (C)
+            n += pack_layer(net->w[i], net->channels[i], C, 9, NULL);
+    }
+    return n * sizeof(uint32_t);
+}
+
+
+void hw_detector_pack(hw_detector *net, void *buf)
+{
+    uint32_t *out = buf;
+    for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
+        const int C = detector_packable_inputs(net, i);
+        net->wp[i] = C ? out : NULL;
+        if (C)
+            out += pack_layer(net->w[i], net->channels[i], C, 9, out);
+    }
+}
+
+
 void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, float *out)
 {
     det_layout l;
@@ -870,7 +1096,14 @@ void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, fl
             C += net->channels[b];
             in = cat;
         }
+#if defined(HW_SIMD)
         conv(in, h, w, C, net->w[i], net->b[i], O, acc);
+#else
+        if (net->wp[i])
+            conv_packed(in, h, w, C, net->wp[i], net->b[i], O, acc);
+        else
+            conv(in, h, w, C, net->w[i], net->b[i], O, acc);
+#endif
         pool(acc, h, w, O, p, p, net->m[i], act + l.out[i]);
     }
 

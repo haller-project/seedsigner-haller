@@ -39,7 +39,7 @@ from PIL import Image
 from . import detector, page
 from . import settings as S
 from .code_lines import code_among_lines
-from .boxes import Box, column_at_edge, copies, covered, median_height, rectified_crop, touches_frame
+from .boxes import Box, column_at_edge, copies, covered, covers, median_height, rectified_crop, touches_frame
 from .fingerprint_channel import channel_fingerprint
 from .fingerprint_lines import FingerprintJudge, FingerprintLine, FingerprintSearch, extra_line_sets, with_number
 from .grouping import (Columns, aligned_columns, bridged_columns, double_lines, grid_columns, group_lines,
@@ -118,6 +118,18 @@ def channel_words(det: detector.Detection) -> tuple[detector.Detection, list[Box
     if not det.channels.reassigned:
         return det, []
     return det, [b for b in det.words if any(b.cover.get(r, 0.0) > S.COVER_SHARE for r in LINE_ROLES)]
+
+
+
+def line_boxes(det: detector.Detection) -> list[Box]:
+    """ Boxes of the fingerprint, code and other-text channels of a reassigned detector, as plain word boxes. """
+    out = []
+    for role in LINE_ROLES:
+        for b in det.lines.get(role, []):
+            c = b.copy()
+            c.cover = {}
+            out.append(c)
+    return out
 
 
 
@@ -270,7 +282,10 @@ def choose_layout(det: detector.Detection, reach: InkReach, boxes: list[Box], nu
         # empty slots filled by their ink only when the lines alone do not make a valid count
         fill_slots = not crossed and not valid_count(count)
         anchored = anchored_slots(det, boxes, numbers, reach, fill_slots)
-        if anchored and valid_count(anchored.count) and (not valid_count(count) or anchored.count == count):
+        if anchored and valid_count(anchored.count) and (not valid_count(count) or anchored.count == count
+                                                         or det.channels.reassigned and anchored.count > count < len(numbers)):
+            # with a reassigned detector, more numbers than lines: lines were merged (two stacked words in one word
+            # box) or lost
             layout = Layout(anchored.columns, anchored.count, anchored)
     if layout.anchored is not None and not crossed:
         # slots of the numbers that leave word boxes out (numbers missed or taken in a word box): a layout of the
@@ -516,6 +531,20 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
             docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
     else:
         docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
+    if det.channels.reassigned and not valid_count(layout.count):
+        # lines of the fingerprint, code and other-text channels on no word box, tried as words, kept only if they give
+        # a valid count: a word of the list seen only by those channels (the last word of a list in the place of a
+        # check code, close columns)
+        lines = [b for b in line_boxes(det) if not covered(det.found_words(), b)]
+        if lines:
+            more = copy.copy(det)
+            more.words = list(det.words) + lines
+            try:
+                other = arrange(more, stats, reach, merged, crossed, image.size)
+                if valid_count(other[3].count):
+                    det, (docs, chosen, ambiguous, layout) = more, other
+            except WordsNotFound:
+                pass
     fp = FingerprintSearch(image, det, fill, reach, fingerprint)
     g = chosen.document
     boxes, numbers = docs.words[g], docs.numbers.get(g, [])
@@ -628,14 +657,24 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     out.cut_after, out.cut_gaps = cut.after, cut.gaps
     out.numbers_checked = checked
     out.merged = merged
-    # line of the check code (channel 4 of a reassigned detector), not read here: given to its reader
+    # lines of the check code (channel 4 of a reassigned detector), longest first, not read here: each is a candidate
+    # for its reader (code_lines.attach_check_code); the channel also fires on other short lines (the label of a
+    # fingerprint line, a piece of the code), which the reader rejects
     code = [b for b in det.lines.get("code", []) if det.card_of(b.center) in (g, -1)]
     code.sort(key=lambda b: -(b.a1 - b.a0))
     out.code_outlines = [det.to_photo(b.quad()) for b in code]
-    out.code = rectified_crop(image, det.to_photo(code[0].quad(S.CROP_VARIANTS[0])), fill) if code else None
+    out.codes = [rectified_crop(image, det.to_photo(b.quad(S.CROP_VARIANTS[0])), fill) for b in code]
     if code_found is not None:
         # the line of the list read as the code (code_among_lines), cut again from its frame fitted to its ink
-        out.code = fp.read_crop(code_found[1])
+        out.codes = [fp.read_crop(code_found[1])]
+    # lines of the fingerprint and other-text channels left out of the reading (on no line of the words, not the
+    # fingerprint line, holding no word), longest first: tried for the code when no line of the code channel reads as
+    # one (a code seen by those channels only), for a verified seed (code_lines.attach_check_code)
+    taken = lines + kept_out + removed_lines
+    more = [b for role in ("fingerprint", "other_text") for b in det.lines.get(role, [])
+            if det.card_of(b.center) in (g, -1) and not covered(taken, b) and not any(covers(b, w.center) for w in lines)]
+    more.sort(key=lambda b: -(b.a1 - b.a0))
+    out.codes_more = [rectified_crop(image, det.to_photo(b.quad(S.CROP_VARIANTS[0])), fill) for b in more]
     # words held by a card kernel (in this document or another one): reading them as one list may change something
     out.cards_held = any(k >= 0 for k in docs.words)
     return out

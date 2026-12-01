@@ -1,0 +1,142 @@
+"""
+    Unit tests of the channels of a reassigned detector (phase 2b,
+    ): reading of the channel assignment from the
+    weights manifest (channels), decoding of the line channels and coverage
+    of the word kernels (detector.Detection), words set aside by the channels
+    (search.channel_words), obstacles of the ink extension (search.obstacles),
+    and fingerprint lines of channel 3 (fingerprint_channel.channel_lines).
+    Maps and boxes are built by hand; boxes run along x.
+"""
+import json
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from seedsigner.helpers.handwriting import boxes, channels, detector, fingerprint_channel, search  # noqa: E402
+from seedsigner.helpers.handwriting import settings as S  # noqa: E402
+from seedsigner.helpers.handwriting.channels import HALLER_1, Channels  # noqa: E402
+
+REASSIGNED = Channels(word=0, number=1, card=2, fingerprint=3, code=4, other_text=5, crossed_out=6, height=7,
+                      card_kernel=8, link=9, cut=10)
+
+
+def box(a0, a1, c, h=10.0, cover=None):
+    b = object.__new__(boxes.Box)
+    b.ux, b.uy = 1.0, 0.0
+    b.a0, b.a1, b.c, b.h = float(a0), float(a1), float(c), float(h)
+    b.score, b.pixels = 0.9, 100
+    if cover is not None:
+        b.cover = cover
+    return b
+
+
+# ---------- manifest
+
+def write_manifest(tmp_path, content):
+    (tmp_path / "haller-weights.json").write_text(json.dumps(content))
+    return str(tmp_path / "haller-2-detector.npz")
+
+
+def test_manifest_without_channels_is_haller_1(tmp_path):
+    path = write_manifest(tmp_path, {"weights": {"haller-2-detector.npz": "0" * 64}})
+    assert channels.read_channels(path) == HALLER_1
+    assert not HALLER_1.reassigned
+    assert channels.read_channels(str(tmp_path / "absent" / "d.npz")) == HALLER_1
+
+
+def test_manifest_reassigned_channels(tmp_path):
+    path = write_manifest(tmp_path, {"weights": {}, "detector_channels": {
+        "word": 0, "number": 1, "card": 2, "fingerprint": 3, "code": 4, "other_text": 5, "crossed_out": 6,
+        "height": 7, "card_kernel": 8, "link": 9, "cut": 10}})
+    ch = channels.read_channels(path)
+    assert ch == REASSIGNED and ch.reassigned
+
+
+def test_manifest_rejects_unknown_roles_and_channels(tmp_path):
+    with pytest.raises(ValueError):
+        channels.read_channels(write_manifest(tmp_path, {"detector_channels": {"corner": 3}}))
+    with pytest.raises(ValueError):
+        channels.read_channels(write_manifest(tmp_path, {"detector_channels": {"fingerprint": 11}}))
+
+
+# ---------- decoding
+
+def maps_with(rects):
+    """ Logits -5 everywhere, +5 on the rectangles {channel: [(y0, y1, x0, x1)]}; height 1.25 (10 output pixels). """
+    m = np.full((11, 60, 80), -5.0, np.float32)
+    m[7] = 10.0 / S.HEIGHT_SCALE
+    for ch, rs in rects.items():
+        for y0, y1, x0, x1 in rs:
+            m[ch, y0:y1, x0:x1] = 5.0
+    return m
+
+
+def test_detection_decodes_line_channels_and_coverage():
+    # a word, a word half under the other-text channel, a fingerprint line apart from the words
+    m = maps_with({0: [(10, 12, 5, 25), (30, 32, 5, 25)], 3: [(50, 52, 10, 40)], 5: [(29, 33, 5, 20)]})
+    det = detector.Detection(m, lambda p: p, {}, REASSIGNED)
+    assert len(det.words) == 2 and len(det.lines["fingerprint"]) == 1 and len(det.lines["other_text"]) == 1
+    first, second = sorted(det.words, key=lambda b: b.c)
+    assert first.cover["other_text"] == 0.0 and second.cover["other_text"] == pytest.approx(0.75)
+    assert first.cover["fingerprint"] == 0.0
+    fp = det.lines["fingerprint"][0]
+    assert fp.h == pytest.approx(10.0) and fp.a1 - fp.a0 > 30
+
+
+def test_detection_with_haller_1_channels_reads_no_line_channel():
+    m = maps_with({0: [(10, 12, 5, 25)], 3: [(50, 52, 10, 40)]})
+    det = detector.Detection(m, lambda p: p, {}, HALLER_1)
+    assert det.lines == {} and det.words[0].cover == {}
+
+
+# ---------- words set aside
+
+class FakeDetection:
+    def __init__(self, words, ch=REASSIGNED, lines=None):
+        self.channels, self.words, self.lines, self.set_aside = ch, words, lines or {}, []
+        self.numbers = []
+
+    def found_words(self):
+        return [b for b in self.words if b.score > 0]
+
+
+def test_channel_words_sets_aside_fingerprint_code_and_other_text():
+    word = box(0, 50, 10, cover={"fingerprint": 0.0, "other_text": 0.1})
+    fp = box(0, 80, 30, cover={"fingerprint": 0.9})
+    code = box(0, 60, 50, cover={"code": 0.6})
+    title = box(0, 60, 70, cover={"other_text": 0.8})
+    det = FakeDetection([word, fp, code, title])
+    same, apart = search.channel_words(det)
+    assert same is det and apart == [fp, code, title]
+    kept = search.without_words(det, apart)
+    assert kept.words == [word] and kept.set_aside == [fp, code, title]
+    assert det.words == [word, fp, code, title]            # the detection itself is unchanged
+
+
+def test_channel_words_does_nothing_with_haller_1_channels():
+    det = FakeDetection([box(0, 50, 10, cover={"fingerprint": 0.9})], ch=HALLER_1)
+    assert search.channel_words(det) == (det, [])
+    assert search.obstacles(det) == []
+
+
+def test_obstacles_leave_out_lines_on_words():
+    word = box(0, 50, 10)
+    on_word = box(40, 70, 11)          # other text overlapping the end of the word: not an obstacle
+    after = box(80, 120, 10)           # fingerprint after the word on its row: an obstacle
+    det = FakeDetection([word], lines={"other_text": [on_word], "fingerprint": [after]})
+    assert search.obstacles(det) == [after]
+
+
+# ---------- fingerprint lines of channel 3
+
+def test_channel_lines_group_the_pieces_of_a_line():
+    class Det(FakeDetection):
+        def card_of(self, point):
+            return -1
+    pieces = [box(0, 20, 100), box(24, 44, 101), box(0, 30, 140)]
+    det = Det([], lines={"fingerprint": pieces})
+    lines = fingerprint_channel.channel_lines(det, -1)
+    assert len(lines) == 2
+    assert sorted((round(b.a0), round(b.a1)) for b in lines) == [(0, 30), (0, 44)]
+    assert pieces[0].a1 == 20                       # pieces copied, not merged in place

@@ -21,6 +21,13 @@ import math
 HEIGHT_SCALE = 8.0            # output pixels per unit of the height map (channel 7)
 MIN_KERNEL_PIXELS = 2         # smaller word or number kernels (output pixels) are noise
 
+# ---------------------------------------------------------------- channels of a reassigned detector (channels.py)
+
+# Decoding of the line channels (fingerprint, check code, text outside the list), as the words (
+# § 7): kernels of fewer output pixels are noise
+LINE_KERNEL_PIXELS = 12
+COVER_SHARE = 0.5             # a word box whose kernel lies on a line channel on more than this share belongs to it
+
 # ---------------------------------------------------------------- documents (cards, sheets)
 
 KERNEL_SHRINK = 0.88          # card kernel = card area shrunk to this share around its center (training target)

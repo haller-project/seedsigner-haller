@@ -27,6 +27,7 @@ class Box:
         widened (numbers.anchored_slots), None otherwise.
     """
     ink: float | None = None
+    cover: dict = {}   # share of the kernel under the other channels of a reassigned detector (detector.Detection)
 
     def __init__(self, pixels: np.ndarray, probability: np.ndarray, height: np.ndarray, angle: float):
         y, x = pixels[:, 0].astype(float) + 0.5, pixels[:, 1].astype(float) + 0.5

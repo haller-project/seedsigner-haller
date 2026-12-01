@@ -16,6 +16,7 @@ ImageDraw = pytest.importorskip("PIL.ImageDraw")
 
 from seedsigner.helpers.handwriting import boxes, fingerprint_lines, grouping, ink, numbers  # noqa: E402
 from seedsigner.helpers.handwriting import settings as S  # noqa: E402
+from seedsigner.helpers.handwriting.channels import HALLER_1  # noqa: E402
 
 
 def box(a0, a1, c, h=10.0, pixels=100, angle=0.0):
@@ -145,7 +146,7 @@ def test_candidate_orders_and_order_by_numbers():
 
 def numbered(missing=(), written=-10.0):
     """ A column of 12 numbers, each with its word on its line but those of `missing`; word map at `written`. """
-    det = types.SimpleNamespace(maps=np.full((11, 300, 300), written, np.float32))
+    det = types.SimpleNamespace(maps=np.full((11, 300, 300), written, np.float32), channels=HALLER_1)
     nums = [box(0, 8, 20 * i + 10, h=8) for i in range(12)]
     words = [box(12, 60, 20 * i + 10) for i in range(12) if i not in missing]
     return det, words, nums

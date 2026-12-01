@@ -15,7 +15,10 @@
         separates cards lying side by side
       9 link: band from each number to the start of its word
       10 cut or hidden word (not used by the reading)
-    Channels 0-6 and 8-10 are logits, channel 7 a value.
+    Channels 0-6 and 8-10 are logits, channel 7 a value. A detector with
+    reassigned channels declares them in its
+    weights manifest (channels.py): fingerprint, check code, text outside the
+    list, crossed-out word and cut word in channels 3, 4, 5, 6 and 10.
 
     This module runs the network and decodes its maps (Detection): word and
     number boxes, cards. The search of the words on them is search.find_words,
@@ -35,12 +38,11 @@ from . import native
 from . import page
 from . import settings as S
 from .boxes import Box, sigmoid
+from .channels import HALLER_1, Channels, read_channels
 from .preprocess import resize
 
 DETECTOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "handwriting",
                              "haller-2-detector.npz")
-
-WORD, NUMBER, CARD, HEIGHT, CARD_KERNEL, LINK = 0, 1, 2, 7, 8, 9
 
 _detector = []
 
@@ -48,15 +50,21 @@ _detector = []
 
 def load_detector():
     """
-        (library, network structure, work buffer), loaded once.
+        (library, network structure, work buffer, channels), loaded once.
     """
     if not _detector:
         lib = native.load()
         with np.load(io.BytesIO(native.read_weights(DETECTOR_PATH))) as data:
             net = native.detector({k: np.ascontiguousarray(data[k]) for k in data.files})
         work = np.zeros(-(-lib.hw_detector_work_size(ctypes.byref(net)) // 4), np.int32)
-        _detector.append((lib, net, work))
+        _detector.append((lib, net, work, read_channels(DETECTOR_PATH)))
     return _detector[0]
+
+
+
+def channels() -> Channels:
+    """ Channels of the detector loaded (channels.py). """
+    return load_detector()[3]
 
 
 
@@ -66,7 +74,7 @@ def network_maps(image: np.ndarray) -> np.ndarray:
         grayscale image (384, 288) uint8. Raises ValueError for an image of
         another shape.
     """
-    lib, net, work = load_detector()
+    lib, net, work, _ = load_detector()
     width, height = native.DETECTOR_SIZE
     image = np.ascontiguousarray(image, np.uint8)
     if image.shape != (height, width):
@@ -153,24 +161,52 @@ class Detection:
         outward normal of each side of the photo seen by the network: its
         position across, in output pixels; `first`: the detection on the
         whole photo when this one is on the document region (detections).
+
+        With reassigned channels (`channels.reassigned`): `lines[role]`, boxes
+        of the kernels of LINE_KERNEL_PIXELS pixels or more of the channels
+        "fingerprint", "code" and "other_text", decoded like the words (height
+        of channel 7, direction of the words); `box.cover[role]` of each word
+        box: share of its kernel on which each of those channels is
+        positive. The channels "crossed_out" and "cut" are not read
+        (: they did not pay with the detector
+        measured). `set_aside`: word boxes left out
+        of the words by those channels (search.channel_words).
     """
-    def __init__(self, maps: np.ndarray, to_photo, frame: dict):
+    channels: Channels = HALLER_1
+    lines: dict = {}
+    set_aside: list = []
+
+    def __init__(self, maps: np.ndarray, to_photo, frame: dict, ch: Channels | None = None):
+        ch = ch or channels()
+        self.channels = ch
         self.maps = maps
         self.to_photo = to_photo
         self.frame = frame
         self.from_photo = None
         self.first = None
-        words, numbers = sigmoid(maps[WORD]), sigmoid(maps[NUMBER])
-        word_kernels = [p for p in components(maps[WORD] > 0) if len(p) >= S.MIN_KERNEL_PIXELS]
-        number_kernels = [p for p in components(maps[NUMBER] > 0) if len(p) >= S.MIN_KERNEL_PIXELS]
+        words, numbers = sigmoid(maps[ch.word]), sigmoid(maps[ch.number])
+        word_kernels = [p for p in components(maps[ch.word] > 0) if len(p) >= S.MIN_KERNEL_PIXELS]
+        number_kernels = [p for p in components(maps[ch.number] > 0) if len(p) >= S.MIN_KERNEL_PIXELS]
         angle = text_angle(word_kernels)
-        self.words = [Box(p, words, maps[HEIGHT], angle) for p in word_kernels]
-        self.numbers = [Box(p, numbers, maps[HEIGHT], angle) for p in number_kernels]
-        self.cards = [p for p in components(maps[CARD_KERNEL] > 0) if len(p) >= S.MIN_CARD_KERNEL]
+        self.words = [Box(p, words, maps[ch.height], angle) for p in word_kernels]
+        self.numbers = [Box(p, numbers, maps[ch.height], angle) for p in number_kernels]
+        self.cards = [p for p in components(maps[ch.card_kernel] > 0) if len(p) >= S.MIN_CARD_KERNEL]
         self.labels = np.zeros(maps.shape[1:], np.int32)
         for i, pixels in enumerate(self.cards, 1):
             self.labels[pixels[:, 0], pixels[:, 1]] = i
-        self.card_area = maps[CARD] > 0
+        self.card_area = maps[ch.card] > 0
+        self.lines = {}
+        self.set_aside = []
+        if ch.reassigned:
+            for role in ("fingerprint", "code", "other_text"):
+                k = getattr(ch, role)
+                if k is not None:
+                    kernels = [p for p in components(maps[k] > 0) if len(p) >= S.LINE_KERNEL_PIXELS]
+                    self.lines[role] = [Box(p, sigmoid(maps[k]), maps[ch.height], angle) for p in kernels]
+            positive = {role: maps[getattr(ch, role)] > 0 for role in ("fingerprint", "code", "other_text")
+                        if getattr(ch, role) is not None}
+            for b, p in zip(self.words, word_kernels):
+                b.cover = {role: float(m[p[:, 0], p[:, 1]].mean()) for role, m in positive.items()}
 
 
     def found_words(self) -> list[Box]:
@@ -233,7 +269,7 @@ class Detection:
         n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1])))
         xs = np.clip(np.linspace(a[0], b[0], n).astype(int), 0, self.maps.shape[2] - 1)
         ys = np.clip(np.linspace(a[1], b[1], n).astype(int), 0, self.maps.shape[1] - 1)
-        return float(sigmoid(self.maps[LINK][ys, xs]).mean())
+        return float(sigmoid(self.maps[self.channels.link][ys, xs]).mean())
 
 
     def first_pass_words(self) -> list[Box]:
@@ -267,9 +303,9 @@ class Detection:
             median height under SMALL_HEIGHT output pixels (words too small in
             the photo: the sheet is far from the camera).
         """
-        faint = sigmoid(self.maps[WORD]) >= S.SMALL_WORD_PROBABILITY
+        faint = sigmoid(self.maps[self.channels.word]) >= S.SMALL_WORD_PROBABILITY
         return int(faint.sum()) >= S.SMALL_PIXELS \
-            and float(np.median(self.maps[HEIGHT][faint])) * S.HEIGHT_SCALE < S.SMALL_HEIGHT
+            and float(np.median(self.maps[self.channels.height][faint])) * S.HEIGHT_SCALE < S.SMALL_HEIGHT
 
 
 

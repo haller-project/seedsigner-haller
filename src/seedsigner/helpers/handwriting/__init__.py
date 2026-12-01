@@ -248,7 +248,8 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         reading, not_found = attempt(False)
         if not (reading is not None and (reading.verified or reading.analyze().status == "valid")):
             # [2b] neither verified nor valid: a second search without the words that may be scribbled over (see
-            # settings.CROSSED_OUT), kept if it reads better
+            # settings.CROSSED_OUT), kept if it reads better (it also saves lists of printed cards whose first layout
+            # fails: kept with a crossed-out channel)
             other, _ = attempt(True)
             if rank(other) > rank(reading):
                 reading = other

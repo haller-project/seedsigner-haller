@@ -214,7 +214,7 @@ def anchored_slots(det, words: list[Box], numbers: list[Box], reach=None, fill_s
                 box.a0 = n.a1 + 0.3 * n.h
                 box.a1 = min(following - 0.5 * n.h, box.a0 + S.SLOT_LENGTH * n.h)
                 box.h = 1.2 * n.h
-                filled = band_max(det.maps[0], box) >= S.WRITTEN
+                filled = band_max(det.maps[det.channels.word], box) >= S.WRITTEN
             slots.append(Slot(box, filled, n, not found))
         grid.append(slots)
     flat = [s for column in grid for s in column]

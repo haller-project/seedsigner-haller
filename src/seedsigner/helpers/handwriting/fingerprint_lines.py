@@ -409,7 +409,7 @@ class FingerprintSearch:
 
 
     def outside_words(self, g: int, columns: Columns, lines: list[Box], boxes: list[Box],
-                      bridged_rows: list[list[Box]], on_line=None) -> FingerprintLine:
+                      bridged_rows: list[list[Box]], on_line=None, also: list[Box] = ()) -> FingerprintLine:
         """
             A line of the document outside the words (above, below or beside
             them, numbered or not) tried as the fingerprint before it is taken
@@ -420,10 +420,12 @@ class FingerprintSearch:
             by the judge; with none, one line passing the loose margin is
             checked as an optional fingerprint (a row left out across the
             columns, bridged_rows, or else the tail or the longest line). The
-            lines of `columns` may be shortened (tails).
+            lines of `columns` may be shortened (tails). `also`: other boxes
+            tried with the words left out (boxes of the other channels of a
+            reassigned detector, search.find_words).
         """
         det, judge = self.det, self.judge
-        left = [b.copy() for b in det.words if b.score > 0 and det.card_of(b.center) in (g, -1)
+        left = [b.copy() for b in list(det.words) + list(also) if b.score > 0 and det.card_of(b.center) in (g, -1)
                 and not covered(lines, b)]
         # boxes of the detection on the whole photo that the detection on the document region missed (a line of
         # digits seen only at the lower resolution), for the fingerprint only

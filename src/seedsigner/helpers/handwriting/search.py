@@ -38,6 +38,7 @@ from PIL import Image
 from . import detector, page
 from . import settings as S
 from .boxes import Box, column_at_edge, copies, covered, median_height, rectified_crop, touches_frame
+from .fingerprint_channel import channel_fingerprint
 from .fingerprint_lines import FingerprintJudge, FingerprintLine, FingerprintSearch, extra_line_sets, with_number
 from .grouping import (Columns, aligned_columns, bridged_columns, double_lines, grid_columns, group_lines,
                        row_words, valid_count, word_count)
@@ -97,6 +98,52 @@ def without_crossed_out(det: detector.Detection, stats: InkStats) -> detector.De
     det.words = [b for b in det.words if not any(b is c for c in scribbled)]
     det.numbers = [n for n in det.numbers if not any(with_number(c, [n]) for c in scribbled)]
     return det
+
+
+
+LINE_ROLES = ("fingerprint", "code", "other_text")   # channels of lines that are no words of the seed
+
+
+
+def channel_words(det: detector.Detection) -> tuple[detector.Detection, list[Box]]:
+    """
+        Word boxes of a reassigned detector on its fingerprint, check code or
+        other-text channels (box.cover above COVER_SHARE). Returned apart:
+        find_words leaves them out of the layout only if it keeps a valid
+        count (a word of the seed partly covered by another channel is never
+        lost), and adds them to `set_aside`. (the detection, those boxes)
+    """
+    if not det.channels.reassigned:
+        return det, []
+    return det, [b for b in det.words if any(b.cover.get(r, 0.0) > S.COVER_SHARE for r in LINE_ROLES)]
+
+
+
+def without_words(det: detector.Detection, boxes: list[Box]) -> detector.Detection:
+    """ Copy of the detection without the word boxes `boxes`, added to its `set_aside`. """
+    out = copy.copy(det)
+    out.words = [b for b in det.words if not any(b is x for x in boxes)]
+    out.set_aside = list(det.set_aside) + list(boxes)
+    return out
+
+
+
+def obstacles(det: detector.Detection) -> list[Box]:
+    """
+        Boxes that stop the extension of a line by its ink besides the words
+        and numbers: with a reassigned detector, the word boxes set aside and
+        the lines of the fingerprint, code and other-text channels.
+    """
+    if not det.channels.reassigned:
+        return []
+    words = det.found_words()
+
+    def over_word(o: Box) -> bool:
+        # a line of another channel lying on a word (a false positive on its letters) does not stop it
+        return any(abs(w.c - o.c) < 0.5 * (w.h + o.h) and min(w.a1, o.a1) > max(w.a0, o.a0) for w in words)
+
+    lines = [b for role in LINE_ROLES for b in det.lines.get(role, [])]
+    return list(det.set_aside) + [o for o in lines if not over_word(o)]
 
 
 
@@ -401,6 +448,17 @@ def sure_numbers(det: detector.Detection, lines: list[Box], number: NumberReader
 
 
 
+def arrange(det: detector.Detection, stats: InkStats, reach: InkReach, merged: bool, crossed: bool,
+            size: tuple[int, int]) -> tuple[Documents, Candidate, bool, Layout]:
+    """ Documents, the one read, its ambiguity and its layout (choose_document, choose_layout). """
+    docs = documents(det, merged)
+    chosen, ambiguous = choose_document(det, stats, reach, docs, fill_slots=not crossed)
+    g = chosen.document
+    layout = choose_layout(det, reach, docs.words[g], docs.numbers.get(g, []), chosen.columns, g, crossed, size)
+    return docs, chosen, ambiguous, layout
+
+
+
 def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJudge | None = None,
                crossed: bool = False, extra: bool = False, merged: bool = False) -> WordLayout:
     """
@@ -428,19 +486,30 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     stats = InkStats(image, det)
     if crossed:
         det = without_crossed_out(det, stats)
+    det, optional = channel_words(det)
     fill = int(np.median(np.asarray(image.reduce(16))))
     reach = InkReach(image, det, fill)
+    if optional:
+        # words on the other-text or crossed-out channels: left out if the layout without them has a valid count
+        try:
+            kept = without_words(det, optional)
+            docs, chosen, ambiguous, layout = arrange(kept, stats, reach, merged, crossed, image.size)
+            if not valid_count(layout.count):
+                raise WordsNotFound("count")
+            det = kept
+        except WordsNotFound:
+            docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
+    else:
+        docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
     fp = FingerprintSearch(image, det, fill, reach, fingerprint)
-    docs = documents(det, merged)
-    chosen, ambiguous = choose_document(det, stats, reach, docs, fill_slots=not crossed)
     g = chosen.document
     boxes, numbers = docs.words[g], docs.numbers.get(g, [])
-    layout = choose_layout(det, reach, boxes, numbers, chosen.columns, g, crossed, image.size)
     columns, count, anchored = layout.columns, layout.count, layout.anchored
+    by_channel = det.channels.reassigned
     # every line extended by the ink of its row, up to the boxes around it (words found only by the ink of an empty
     # numbered slot are left as found)
     on_line = lambda done, total: page.stage(step, "lines", done, total)  # noqa: E731
-    ink_extend(reach, columns, det.found_words() + list(det.numbers) + [b for c in columns for b in c],
+    ink_extend(reach, columns, det.found_words() + list(det.numbers) + [b for c in columns for b in c] + obstacles(det),
                anchored.synthetic if anchored else frozenset(), on_line=on_line)
     found = FingerprintLine()
     removed_lines, strong = [], False
@@ -462,7 +531,18 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     if not valid_count(count):
         raise WordsNotFound(f"{count} lines found", at_edge=at_edge, line_count=count, card=g >= 0 and at_edge)
     lines = [b for c in columns for b in c]
-    if found.crop is None and fingerprint is not None and not extra:
+    if found.crop is None and fingerprint is not None and not extra and by_channel:
+        # the fingerprint line from its channel; with none accepted, the lines outside the words as below, the boxes
+        # of the other channels included (the fingerprint channel of a detector may miss a line, or part of it)
+        found = channel_fingerprint(fp, det, g, columns, on_line, loose=False)
+        if found.crop is None:
+            found = fp.outside_words(g, columns, lines, boxes, layout.bridged_rows, on_line,
+                                     also=det.set_aside + det.lines.get("fingerprint", [])
+                                     + det.lines.get("other_text", []))
+            if found.crop is None:
+                # last: a line of the channel on the loose margin (optional check)
+                found = channel_fingerprint(fp, det, g, columns, on_line)
+    elif found.crop is None and fingerprint is not None and not extra:
         # [2b] a line of the document outside the words is tried as the fingerprint before it is taken for a word
         # left out
         found = fp.outside_words(g, columns, lines, boxes, layout.bridged_rows, on_line)
@@ -527,6 +607,11 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     out.cut_after, out.cut_gaps = cut.after, cut.gaps
     out.numbers_checked = checked
     out.merged = merged
+    # line of the check code (channel 4 of a reassigned detector), not read here: given to its reader
+    code = [b for b in det.lines.get("code", []) if det.card_of(b.center) in (g, -1)]
+    code.sort(key=lambda b: -(b.a1 - b.a0))
+    out.code_outlines = [det.to_photo(b.quad()) for b in code]
+    out.code = rectified_crop(image, det.to_photo(code[0].quad(S.CROP_VARIANTS[0])), fill) if code else None
     # words held by a card kernel (in this document or another one): reading them as one list may change something
     out.cards_held = any(k >= 0 for k in docs.words)
     return out

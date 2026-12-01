@@ -1,0 +1,334 @@
+{
+ "field": "GF(2^12), x^12+x^6+x^4+x+1",
+ "alphabet": "GHJKMNPQRSTUWXYZ",
+ "version_tag": 1473,
+ "vectors": [
+  {
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "fingerprint": "73c5da0a",
+   "parity_r2": [
+    2053,
+    984
+   ],
+   "code_r2": "RGNKXR",
+   "parity_r3": [
+    2193,
+    160,
+    1184
+   ],
+   "code_r3": "RSHGTGMTG",
+   "backup_line": "73c5da0a-RGNKXR"
+  },
+  {
+   "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+   "fingerprint": "b8688df1",
+   "parity_r2": [
+    1752,
+    3414
+   ],
+   "code_r2": "PXRXNP",
+   "parity_r3": [
+    478,
+    3857,
+    2245
+   ],
+   "code_r3": "HXYZHHRWN",
+   "backup_line": "b8688df1-PXRXNP"
+  },
+  {
+   "mnemonic": "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+   "fingerprint": "28645006",
+   "parity_r2": [
+    3701,
+    3257
+   ],
+   "code_r2": "YQNWUS",
+   "parity_r3": [
+    687,
+    1731,
+    1850
+   ],
+   "code_r3": "JTZPWKQKT",
+   "backup_line": "28645006-YQNWUS"
+  },
+  {
+   "mnemonic": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+   "fingerprint": "3f635a63",
+   "parity_r2": [
+    148,
+    615
+   ],
+   "code_r2": "GSMJPQ",
+   "parity_r3": [
+    2956,
+    2242,
+    2527
+   ],
+   "code_r3": "URWRWJSXZ",
+   "backup_line": "3f635a63-GSMJPQ"
+  },
+  {
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address",
+   "fingerprint": "3726240e",
+   "parity_r2": [
+    702,
+    2008
+   ],
+   "code_r2": "JUYQXR",
+   "parity_r3": [
+    3360,
+    1594,
+    3401
+   ],
+   "code_r3": "XJGPKTXMS",
+   "backup_line": "3726240e-JUYQXR"
+  },
+  {
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon agent",
+   "fingerprint": "e08b8ac3",
+   "parity_r2": [
+    2433,
+    3648
+   ],
+   "code_r2": "SRHYMG",
+   "parity_r3": [
+    273,
+    3541,
+    1484
+   ],
+   "code_r3": "HHHXXNNWW",
+   "backup_line": "e08b8ac3-SRHYMG"
+  },
+  {
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon admit",
+   "fingerprint": "359c0843",
+   "parity_r2": [
+    1081,
+    1749
+   ],
+   "code_r2": "MKSPXN",
+   "parity_r3": [
+    2379,
+    2399,
+    2682
+   ],
+   "code_r3": "SMUSNZTQT",
+   "backup_line": "359c0843-MKSPXN"
+  },
+  {
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+   "fingerprint": "5436d724",
+   "parity_r2": [
+    698,
+    2496
+   ],
+   "code_r2": "JUTSWG",
+   "parity_r3": [
+    3875,
+    1072,
+    3362
+   ],
+   "code_r3": "ZJKMKGXJJ",
+   "backup_line": "5436d724-JUTSWG"
+  },
+  {
+   "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title",
+   "fingerprint": "0d9250da",
+   "parity_r2": [
+    2627,
+    80
+   ],
+   "code_r2": "TMKGNG",
+   "parity_r3": [
+    3025,
+    1340,
+    3216
+   ],
+   "code_r3": "UXHNKWWSG",
+   "backup_line": "0d9250da-TMKGNG"
+  },
+  {
+   "mnemonic": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "fingerprint": "244c267a",
+   "parity_r2": [
+    3440,
+    990
+   ],
+   "code_r2": "XQGKXY",
+   "parity_r3": [
+    3054,
+    1225,
+    1029
+   ],
+   "code_r3": "UYYMWSMGN",
+   "backup_line": "244c267a-XQGKXY"
+  },
+  {
+   "mnemonic": "ozone drill grab fiber curtain grace pudding thank cruise elder eight picnic",
+   "fingerprint": "a07d432c",
+   "parity_r2": [
+    2733,
+    1412
+   ],
+   "code_r2": "TTXNRM",
+   "parity_r3": [
+    3997,
+    2935,
+    2342
+   ],
+   "code_r3": "ZSXUQQSJP",
+   "backup_line": "a07d432c-TTXNRM"
+  },
+  {
+   "mnemonic": "void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold",
+   "fingerprint": "f57f296d",
+   "parity_r2": [
+    96,
+    2258
+   ],
+   "code_r2": "GPGRXJ",
+   "parity_r3": [
+    1277,
+    975,
+    1102
+   ],
+   "code_r3": "MZXKWZMMY",
+   "backup_line": "f57f296d-GPGRXJ"
+  },
+  {
+   "mnemonic": "change year charge wear bind theme bind over night hard there mail",
+   "fingerprint": "9cd79e5d",
+   "parity_r2": [
+    3304,
+    2529
+   ],
+   "code_r2": "WYRSYH",
+   "parity_r3": [
+    2824,
+    2546,
+    4085
+   ],
+   "code_r3": "UGRSZJZZN",
+   "backup_line": "9cd79e5d-WYRSYH"
+  },
+  {
+   "mnemonic": "car come can hard nice hand rain nose there fine core charge",
+   "fingerprint": "637d6d16",
+   "parity_r2": [
+    3247,
+    1629
+   ],
+   "code_r2": "WTZPNX",
+   "parity_r3": [
+    455,
+    2443,
+    2730
+   ],
+   "code_r3": "HWQSRUTTT",
+   "backup_line": "637d6d16-WTZPNX"
+  }
+ ],
+ "cases": [
+  {
+   "label": "agree",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "code": "RGNKXR",
+   "mode": "verify",
+   "erasures": [],
+   "result": "agree"
+  },
+  {
+   "label": "agree, written with a space",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "code": "RGN KXR",
+   "mode": "verify",
+   "erasures": [],
+   "result": "agree"
+  },
+  {
+   "label": "agree, lower case",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "code": "rgnkxr",
+   "mode": "verify",
+   "erasures": [],
+   "result": "agree"
+  },
+  {
+   "label": "one wrong word: detected",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon ability abandon abandon abandon about",
+   "code": "RGNKXR",
+   "mode": "verify",
+   "erasures": [],
+   "result": "disagree"
+  },
+  {
+   "label": "one wrong word: located",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon ability abandon abandon abandon about",
+   "code": "RGNKXR",
+   "mode": "correct",
+   "erasures": [],
+   "result": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+  },
+  {
+   "label": "two wrong words: detected",
+   "mnemonic": "abandon abandon able abandon abandon abandon abandon abandon abandon zoo abandon about",
+   "code": "RGNKXR",
+   "mode": "verify",
+   "erasures": [],
+   "result": "disagree"
+  },
+  {
+   "label": "two words erased",
+   "mnemonic": "abandon abandon able abandon abandon abandon abandon abandon abandon zoo abandon about",
+   "code": "RGNKXR",
+   "mode": "correct",
+   "erasures": [
+    3,
+    10
+   ],
+   "result": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+  },
+  {
+   "label": "one letter wrong in the code",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "code": "RGNKGR",
+   "mode": "correct",
+   "erasures": [],
+   "result": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+  },
+  {
+   "label": "V is not in the alphabet (erased triplet)",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "code": "RGVKXR",
+   "mode": "correct",
+   "erasures": [],
+   "result": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+  },
+  {
+   "label": "unreadable letter (erased triplet) and one word erased",
+   "mnemonic": "abandon abandon abandon abandon abandon abandon abandon ability abandon abandon abandon about",
+   "code": "R?NKXR",
+   "mode": "correct",
+   "erasures": [
+    8
+   ],
+   "result": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+  },
+  {
+   "label": "torture seed, car -> core",
+   "mnemonic": "core come can hard nice hand rain nose there fine core charge",
+   "code": "WTZPNX",
+   "mode": "correct",
+   "erasures": [],
+   "result": "car come can hard nice hand rain nose there fine core charge"
+  },
+  {
+   "label": "words swapped",
+   "mnemonic": "come car can hard nice hand rain nose there fine core charge",
+   "code": "WTZPNX",
+   "mode": "verify",
+   "erasures": [],
+   "result": "disagree"
+  }
+ ]
+}

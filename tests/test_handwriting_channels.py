@@ -140,3 +140,24 @@ def test_channel_lines_group_the_pieces_of_a_line():
     assert len(lines) == 2
     assert sorted((round(b.a0), round(b.a1)) for b in lines) == [(0, 30), (0, 44)]
     assert pieces[0].a1 == 20                       # pieces copied, not merged in place
+
+
+# ---------- region of the second detection (phase 2c)
+
+def region_of(reassigned: bool):
+    """ document_region of 12 words in a column (output map units = photo pixels), a number far to their left and a
+    fingerprint line under them, on a photo of 1 000 x 1 000 pixels. """
+    import types
+    det = types.SimpleNamespace(
+        words=[box(400, 450, 300 + 20 * i) for i in range(12)], cards=[], numbers=[box(100, 110, 300)],
+        lines={"fingerprint": [box(400, 480, 600)], "other_text": [box(900, 990, 900)]},
+        channels=REASSIGNED if reassigned else HALLER_1, to_photo=lambda points: points)
+    return detector.document_region(det, (1000, 1000))
+
+
+def test_region_of_a_reassigned_detector_holds_numbers_and_fingerprint():
+    x0, y0, x1, y1 = region_of(True)
+    assert x0 <= 100 and y1 >= 605      # the number far to the left, the fingerprint line under the words
+    assert x1 < 900 and y1 < 895        # not the text outside the list
+    x0, y0, x1, y1 = region_of(False)
+    assert x0 > 100 and y1 < 600        # detector of Haller-1: the words only

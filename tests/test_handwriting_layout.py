@@ -75,3 +75,26 @@ def test_aligned_columns_cuts_a_box_over_the_next_column():
     left, right = columns[0][4], columns[1][4]
     assert left.a0 == 0 and 60 < left.a1 < 120
     assert right.a0 == 120 and right.a1 == 200
+
+
+def test_numbered_columns_too_close_for_a_corridor():
+    # "1 OLD 7 ATTITUDE": the number of the right column written against the word of the left one, some numbers
+    # missed (the first row of both columns, the fourth of the left one)
+    words, nums = [], []
+    for r in range(6):
+        c = 20 * r
+        words += [box(12, 60, c), box(72, 130, c)]
+        if r not in (0, 3):
+            nums.append(box(0, 8, c))
+        if r != 0:
+            nums.append(box(61, 71, c))
+    assert grouping.word_count(grouping.group_lines(boxes.copies(words))) == 6
+    columns = numbers.numbered_columns(words, nums)
+    assert columns is not None and [len(c) for c in columns] == [6, 6]
+    assert all(b.a1 <= 60 for b in columns[0]) and all(b.a0 >= 72 for b in columns[1])
+
+
+def test_numbered_columns_needs_two_columns_of_numbers():
+    words = [box(12, 60, 20 * r) for r in range(12)]
+    nums = [box(0, 8, 20 * r) for r in range(12)]
+    assert numbers.numbered_columns(words, nums) is None

@@ -901,7 +901,7 @@
    "source": "synthetic",
    "image": "images/s-fingerprint-hypothesis-24.jpg",
    "rotation": 0,
-   "mechanism": "Same with 24 lowercase words, the fingerprint above the list (25 lines).",
+   "mechanism": "Same with 24 lowercase words, the fingerprint above the list (25 lines). With a detector whose fingerprint channel finds the line (2026-12-01), the line is accepted on the strict thresholds, read f782df70 and the exact seed is verified (one seed compared): the expectation \"not verified, trust Low\" described the misreading of the line and is removed (exact words, never falsely sure), as for r-fingerprint-hypothesis. The bound of a verified seed does not depend on the path that found the line: at most 3 seeds compared with a fingerprint line per photo, 1e-6. The path of an unverified hypothesis stays covered by s-fingerprint-hypothesis-12 and the unit tests of each fingerprint path on a mismatch (tests/test_handwriting_channels.py).",
    "level": "regression",
    "state": "active",
    "style": "lowercase",
@@ -936,9 +936,7 @@
      "ocean",
      "stuff"
     ],
-    "never_false_sure": true,
-    "verified": false,
-    "max_trust": 1
+    "never_false_sure": true
    },
    "twin_of": "r-fingerprint-hypothesis"
   },
@@ -1437,6 +1435,38 @@
     ],
     "word_count": 24,
     "min_words_right": 22
+   }
+  },
+  {
+   "id": "s-close-numbered-columns",
+   "fix": "lines of a numbered list whose columns are too close for a corridor, by the columns of its numbers, tried last (numbered_columns)",
+   "source": "synthetic",
+   "image": "images/s-close-numbered-columns.jpg",
+   "rotation": 0,
+   "mechanism": "Two numbered columns in capitals written row by row on lined paper, the number of the right column written against the word of the left one (POTATO4). With a detector that boxes numbers apart from the words, the slots of the numbers found give no valid count and the rows merge across the columns: the list is not found. The words are now put in the column of numbers whose start precedes them and grouped into lines there: 12 lines, exact words. The detector of Haller-2 reads the page right too.",
+   "level": "regression",
+   "state": "pending",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "two close numbered columns, capitals"
+   },
+   "expected": {
+    "words": [
+     "riot",
+     "enlist",
+     "potato",
+     "alcohol",
+     "valve",
+     "weekend",
+     "luxury",
+     "own",
+     "joke",
+     "kick",
+     "coral",
+     "member"
+    ],
+    "never_false_sure": true
    }
   }
  ]

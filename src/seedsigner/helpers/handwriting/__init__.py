@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from PIL import Image
 
-from . import detector
+from . import code_lines, detector
 from . import settings as S
 from .engine import load_engine
 from .line_roles import (fingerprint_hypothesis_margin, guard, guard_roles, is_fingerprint, line_llr, line_role,
@@ -93,6 +93,12 @@ class Judge:
         self.progress.step(S.WORD_COST)
         self._line_read()
         return fingerprint_hypothesis_margin(crop)
+
+
+    def code(self, crop: Image.Image) -> bool:
+        """ A line of the list that reads as the check code (code_lines.code_among_lines). """
+        self.progress.step(S.WORD_COST)
+        return code_lines.CHECK_CODE and code_lines.is_code(crop)
 
 
     def role(self, crops: list[Image.Image]):
@@ -224,24 +230,20 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
             progress.start_attempt("first")
         if reading is None:
             return None, not_found
+        if code_lines.CHECK_CODE:
+            # lines kept out as fingerprints that read as the check code are not compared as fingerprints
+            code_lines.set_aside_code_lines(reading)
         if reading.analyze().status == "valid":
             progress.stage("guard")
             guard(reading)
-        if reading.fingerprint_crop is not None and reading.layout.fingerprint_optional:
-            # [2b] a line checked as an optional fingerprint: kept only if it matches a seed read; a single line
-            # outside the rows across the columns is read on its crop only, whose outputs were computed for the
-            # loose margin
-            doubtful = set(reading.doubtful)
-            checked = check_fingerprint(reading, pool, progress, trim=not reading.layout.fingerprint_single,
+        if reading.fingerprint_crop is not None:
+            # a line read as a fingerprint, on the strict thresholds or (optional check) on the loose margin: a match
+            # verifies the seed; a line that contradicts every seed compared leaves every word uncertain, whatever path
+            # of the search found it (phase 2c: the safety of a reading does not depend on the detector). A single
+            # optional line outside the rows across the columns is read on its crop only, whose outputs were computed
+            # for the loose margin
+            reading = check_fingerprint(reading, pool, progress, trim=not reading.layout.fingerprint_single,
                                         budget=budget, now=now[crossed])
-            if checked.verified:
-                reading = checked
-            else:
-                reading.doubtful = doubtful
-                reading.changed()
-                reading.fingerprint_crop, reading.fingerprint = None, None
-        elif reading.fingerprint_crop is not None:
-            reading = check_fingerprint(reading, pool, progress, budget=budget, now=now[crossed])
         return reading, None
 
     try:
@@ -259,6 +261,10 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
         if reading is not None and not reading.verified and reading.analyze().status == "valid":
             # last: words that read as no single word make a valid seed uncertain (the searches are unchanged)
             guard_roles(reading)
+        if reading is not None and code_lines.CHECK_CODE:
+            # the check code below the words, compared with the seed read (verification mode; it changes no word)
+            progress.stage("code")
+            code_lines.attach_check_code(reading, gray)
     finally:
         detector._detections.clear()
         clear_caches()

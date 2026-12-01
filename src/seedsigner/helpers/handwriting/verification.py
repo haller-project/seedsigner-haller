@@ -56,6 +56,9 @@ class PendingCheck:
         self.numbered = reading.numbered
         self.fingerprint_crop = reading.fingerprint_crop
         self.fingerprint_others = list(getattr(reading, "fingerprint_others", []))
+        # layout, order and lines of the check code: the code of a verified seed is looked for below its words
+        self.layout, self.order = reading.layout, reading.order
+        self.code_crops = list(getattr(reading, "code_crops", []))
 
 
     def verified_reading(self, seed: list[str], words: list) -> SeedReading:
@@ -67,6 +70,8 @@ class PendingCheck:
         verified.fingerprint = self.check
         verified.verified = True
         verified.numbered = self.numbered
+        verified.layout, verified.order = self.layout, self.order
+        verified.code_crops = list(self.code_crops)
         return verified
 
 

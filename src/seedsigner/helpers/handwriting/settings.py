@@ -99,6 +99,9 @@ MAX_DRIFT = 0.2               # largest slope of the lines from the text directi
 SLOT_SLACK = 1.8              # a word off every number line goes to a free slot this many times SAME_LINE away
 NUMBER_WORD_GAP = 0.15        # start of a slot word after the end of its number, in number heights
 LINK_THRESHOLD = 0.3          # mean link probability (channel 9) along a number-word segment
+# option of the ablation of the detector outputs: False, a number is linked to a word by the geometry only
+# (the nearest line within NUMBER_GAP heights), the link channel is not read
+LINK_CHANNEL = True
 NUMBER_GAP = 3.0              # word heights between a number and its word, without link
 NUMBER_CROP_MARGINS = (0.4, 0.9, 0.9)  # crop of a number around the center line of its box (horizontal, top, bottom)
 MAX_NUMBER = 33               # largest line number read

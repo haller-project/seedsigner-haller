@@ -78,7 +78,9 @@ class Lattice:
         batch of digit masks; probabilities rescaled at every frame
         (`log_scale`).
     """
-    def __init__(self, prefixes: tuple[str, ...], batch: int, length: int = LENGTH):
+    def __init__(self, prefixes: tuple[str, ...], batch: int, length: int = LENGTH, classes: np.ndarray = None):
+        # classes: network class of each of the 16 symbols (HEX_CLASSES; checkcode.CODE_CLASSES for the check code)
+        self.classes = HEX_CLASSES if classes is None else classes
         count, longest = len(prefixes), max(1, max(len(p) for p in prefixes))
         self.labels = np.zeros((count, longest), int)
         self.valid = np.zeros((count, longest))            # positions holding a letter of the prefix
@@ -94,7 +96,7 @@ class Lattice:
         last = np.maximum(self.last, 0)
         self.no_prefix = (self.last < 0)[:, None]
         # a first digit equal to the last letter of the prefix needs a blank between them
-        self.same_as_last = (HEX_CLASSES[None, :] == self.labels[rows, last][:, None]) & ~self.no_prefix
+        self.same_as_last = (self.classes[None, :] == self.labels[rows, last][:, None]) & ~self.no_prefix
         self._rows, self._last = rows, last
         self.start = np.ones(count)                        # blanks only so far
         self.q_on = np.zeros((count, longest))             # in prefix letter i
@@ -111,7 +113,7 @@ class Lattice:
             digit state (batch, length, 16), summed over the prefixes, and the
             log scale it is given in.
         """
-        blank, digits = e[0], e[HEX_CLASSES]
+        blank, digits = e[0], e[self.classes]
         q_on, q_off = self.q_on, self.q_off
         first = np.where(self.no_prefix, self.start[:, None],
                          q_off[self._rows, self._last][:, None]
@@ -161,7 +163,7 @@ class Lattice:
         if not hasattr(self, "_tables"):
             self._tables = (np.ascontiguousarray(self.labels, np.int32), np.ascontiguousarray(self.valid, np.float64),
                             np.ascontiguousarray(self.differs, np.float64), np.ascontiguousarray(self.last, np.int32),
-                            np.ascontiguousarray(self.same_as_last, np.uint8), np.ascontiguousarray(HEX_CLASSES, np.int32))
+                            np.ascontiguousarray(self.same_as_last, np.uint8), np.ascontiguousarray(self.classes, np.int32))
         labels, valid, differs, last, same, hexes = self._tables
         p = np.ascontiguousarray(p, np.float64)
         mask = np.ascontiguousarray(mask, np.float64)
@@ -196,7 +198,7 @@ class Lattice:
 
 
 
-def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES) -> np.ndarray:
+def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES, classes: np.ndarray = None) -> np.ndarray:
     """
         Log-likelihood, for each mask of `allowed` (B, length, 16) booleans,
         that the line reads as one of `prefixes` followed by `length`
@@ -205,13 +207,14 @@ def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES) -> np
     """
     p = np.exp(merge_space(log_probs).astype(np.float64))
     mask = allowed.astype(np.float64)
-    lattice = Lattice(prefixes, allowed.shape[0], allowed.shape[1])
+    lattice = Lattice(prefixes, allowed.shape[0], allowed.shape[1], classes)
     lattice.run(p, mask)
     return lattice.log_total()
 
 
 
-def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LENGTH) -> tuple[float, np.ndarray]:
+def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LENGTH,
+                     classes: np.ndarray = None) -> tuple[float, np.ndarray]:
     """
         Log-likelihood of the line being one of `prefixes` and `length`
         hexadecimal digits, and (length, 16) probability of each digit value at each
@@ -225,7 +228,8 @@ def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LEN
     p = np.exp(merge_space(log_probs).astype(np.float64))
     frames = p.shape[1]
     every = np.ones((1, length, 16))
-    lattice = Lattice(prefixes, 1, length)
+    classes = HEX_CLASSES if classes is None else classes
+    lattice = Lattice(prefixes, 1, length, classes)
     entering = np.zeros((frames, length, 16))
     scales = np.zeros(frames)
     lattice.run(p, every, entering, scales)
@@ -240,7 +244,7 @@ def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LEN
     posterior = entering[-1] * b_on * np.exp(scales[-1] + back_scale - log_likelihood)
     for t in range(frames - 2, -1, -1):
         e = p[:, t + 1]
-        blank, digits = e[0], e[HEX_CLASSES]
+        blank, digits = e[0], e[classes]
         onward = np.zeros((length, 16))
         onward[:-1] = digits * b_on[1:]   # next frame starts digit j + 1 with value c' (not c without a blank)
         total_onward = onward.sum(1, keepdims=True)

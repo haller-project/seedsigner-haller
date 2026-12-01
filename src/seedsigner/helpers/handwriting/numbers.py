@@ -52,7 +52,7 @@ def link_numbers(det, lines: list[Box], numbers: list[Box]) -> dict[int, Box]:
             gap = max(b.a0 - n.middle, n.middle - b.a1)
             if gap < -0.3 * b.h:
                 continue  # inside the word
-            s = det.link_score(n.center, b.start if n.middle < b.a0 else b.center)
+            s = det.link_score(n.center, b.start if n.middle < b.a0 else b.center) if S.LINK_CHANNEL else 0.0
             near = gap <= S.NUMBER_GAP * max(b.h, n.h)
             if s >= S.LINK_THRESHOLD or near:
                 pairs.append((-(s + (0.5 if near else 0)), gap, i, j))
@@ -83,6 +83,29 @@ def split_at_numbers(words: list[Box], numbers: list[Box]) -> list[Box]:
             if a1 - a0 > 0.5 * b.h:
                 out.append(b.part(a0, a1))
     return out
+
+
+
+def numbered_columns(words: list[Box], numbers: list[Box]) -> list[list[Box]] | None:
+    """
+        Lines of a numbered list whose columns are too close for a corridor
+        (a number written against the word before it, numbers missed): the
+        words cut at the numbers inside them (split_at_numbers), each one in
+        the column of numbers (two numbers or more, group_lines) whose start
+        lies before its middle, then grouped into lines there (group_lines).
+        None if the numbers do not stand before the words or make fewer than
+        two columns. (r-close-numbered-columns)
+    """
+    words = split_at_numbers(copies(words), numbers)
+    if not numbers_before(words, numbers):
+        return None
+    starts = sorted(min(n.a0 for n in c) for c in group_lines(copies(numbers)) if len(c) >= 2)
+    if len(starts) < 2:
+        return None
+    bands = [[] for _ in starts]
+    for b in words:
+        bands[max([k for k, a in enumerate(starts) if a <= b.middle], default=0)].append(b)
+    return [c for band in bands for c in group_lines(band)]
 
 
 

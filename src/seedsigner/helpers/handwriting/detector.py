@@ -330,7 +330,8 @@ def detect(photo: Image.Image, region: tuple[int, int, int, int] | None = None) 
 def document_region(det: Detection, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
     """
         Region of the photo (photo pixels, `size`) holding the words and cards
-        found, widened by ZOOM_MARGIN of its size on each side, if it covers
+        found (with a reassigned detector, also the numbers and the lines of
+        the fingerprint and the check code), widened by ZOOM_MARGIN of its size on each side, if it covers
         less than ZOOM_SHARE of the area seen by the network: the words are
         then found again on it, at a higher resolution. None otherwise.
     """
@@ -338,6 +339,12 @@ def document_region(det: Detection, size: tuple[int, int]) -> tuple[int, int, in
     points += [p for c in det.cards for p in ((c[:, 1].min(), c[:, 0].min()), (c[:, 1].max() + 1, c[:, 0].max() + 1))]
     if len(points) < 4 * S.MIN_GROUP_WORDS:
         return None
+    if det.channels.reassigned:
+        # also the numbers and the lines of the fingerprint and check code: they are no longer word boxes (the region
+        # of the words alone cut numbers written far to the left and fingerprint lines; phase 2c). Not the card areas
+        # nor the text outside the list (losses on the tuning benches)
+        points += [p for b in det.numbers if b.score > 0 for p in b.quad()]
+        points += [p for role in ("fingerprint", "code") for b in det.lines.get(role, []) for p in b.quad()]
     xs, ys = zip(*det.to_photo(points))
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     mx, my = S.ZOOM_MARGIN * (x1 - x0), S.ZOOM_MARGIN * (y1 - y0)

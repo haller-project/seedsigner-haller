@@ -14,8 +14,9 @@
          list whose corridor is closed by a row across the columns, words
          written in rows; each line is then extended by the ink of its row
          (ink.ink_extend);
-      3. [2b] fingerprint (fingerprint_lines): a line left out of the words as
-         the master key fingerprint;
+      3. fingerprint: with a reassigned detector, the line of its fingerprint
+         channel (fingerprint_channel); with the detector of Haller-1, [2b] a
+         line left out of the words (fingerprint_lines);
       4. orientation: the page is read upright, as given (the photo is turned
          by its EXIF only; small slants and perspective are followed by the
          boxes);
@@ -37,6 +38,7 @@ from PIL import Image
 
 from . import detector, page
 from . import settings as S
+from .code_lines import code_among_lines
 from .boxes import Box, column_at_edge, copies, covered, median_height, rectified_crop, touches_frame
 from .fingerprint_channel import channel_fingerprint
 from .fingerprint_lines import FingerprintJudge, FingerprintLine, FingerprintSearch, extra_line_sets, with_number
@@ -44,7 +46,7 @@ from .grouping import (Columns, aligned_columns, bridged_columns, double_lines, 
                        row_words, valid_count, word_count)
 from .ink import InkReach, InkStats, ink_extend
 from .numbers import (AnchoredSlots, anchored_slots, candidate_orders, link_numbers, number_probabilities,
-                      numbers_contradict, order_by_numbers)
+                      numbered_columns, numbers_contradict, order_by_numbers)
 from .page import LeftOutWord, WordLayout, WordsNotFound
 
 
@@ -247,7 +249,7 @@ def choose_document(det: detector.Detection, stats: InkStats, reach: InkReach, d
 
 
 def choose_layout(det: detector.Detection, reach: InkReach, boxes: list[Box], numbers: list[Box], columns: Columns,
-                  g: int, crossed: bool, size: tuple[int, int]) -> Layout:
+                  g: int, crossed: bool, size: tuple[int, int], found: list[Box] | None = None) -> Layout:
     """
         Layout of the words `boxes` of document `g` (its `numbers`), from its
         lines and columns `columns`, by the first mechanism that applies:
@@ -257,7 +259,9 @@ def choose_layout(det: detector.Detection, reach: InkReach, boxes: list[Box], nu
         columns; aligned columns; when the lines each hold two words apart, a
         layout with more words in more columns; [2b] a title or fingerprint
         across the columns left out; on a free list, words written in rows;
-        and short columns mostly on the frame left out.
+        short columns mostly on the frame left out; and at last the lines of
+        each column of its numbers, from every box found in the document
+        before any was left out (`found`, numbered_columns).
     """
     count = word_count(columns)
     layout = Layout(columns, count)
@@ -322,6 +326,11 @@ def choose_layout(det: detector.Detection, reach: InkReach, boxes: list[Box], nu
                 and 2 * sum(touches_frame(det.to_photo(b.quad()), size, 8) for b in c) < len(c)]
         if kept and valid_count(word_count(kept)):
             layout.columns, layout.count = kept, word_count(kept)
+    if not valid_count(layout.count) and numbers:
+        # columns too close for a corridor whose numbers were partly missed (r-close-numbered-columns)
+        banded = numbered_columns(found or boxes, numbers)
+        if banded is not None and valid_count(word_count(banded)):
+            layout = Layout(banded, word_count(banded))
     return layout
 
 
@@ -442,7 +451,11 @@ def sure_numbers(det: detector.Detection, lines: list[Box], number: NumberReader
             continue
         v = int(np.argmax(p))
         b, n = lines[k], number.linked[k]
-        if p[v] >= S.NUMBER_SURE and det.link_score(n.center, b.start if n.middle < b.a0 else b.center) >= S.LINK_THRESHOLD:
+        if not S.LINK_CHANNEL:
+            linked = max(b.a0 - n.middle, n.middle - b.a1) <= S.NUMBER_GAP * max(b.h, n.h)
+        else:
+            linked = det.link_score(n.center, b.start if n.middle < b.a0 else b.center) >= S.LINK_THRESHOLD
+        if p[v] >= S.NUMBER_SURE and linked:
             sure[k] = v + 1
     return sure
 
@@ -452,9 +465,11 @@ def arrange(det: detector.Detection, stats: InkStats, reach: InkReach, merged: b
             size: tuple[int, int]) -> tuple[Documents, Candidate, bool, Layout]:
     """ Documents, the one read, its ambiguity and its layout (choose_document, choose_layout). """
     docs = documents(det, merged)
+    found = dict(docs.words)
     chosen, ambiguous = choose_document(det, stats, reach, docs, fill_slots=not crossed)
     g = chosen.document
-    layout = choose_layout(det, reach, docs.words[g], docs.numbers.get(g, []), chosen.columns, g, crossed, size)
+    layout = choose_layout(det, reach, docs.words[g], docs.numbers.get(g, []), chosen.columns, g, crossed, size,
+                           found.get(g, docs.words[g]))
     return docs, chosen, ambiguous, layout
 
 
@@ -513,6 +528,13 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
                anchored.synthetic if anchored else frozenset(), on_line=on_line)
     found = FingerprintLine()
     removed_lines, strong = [], False
+    code_found = None
+    if not extra and g < 0 and anchored is None and not valid_count(count) \
+            and getattr(fingerprint, "code", None) is not None:
+        # a check code written below the last word (code_lines.py): one of the last two lines of a column that reads
+        # as the code is left out of the words, before a fingerprint is looked for among them
+        columns, code_found = code_among_lines(columns, count, lambda b: fp.crop(b, S.CROP_VARIANTS[0]), fingerprint.code)
+        count = word_count(columns)
     if extra:
         # [2b] rows at the start or the end of a list that may not be words
         if g >= 0 or anchored is not None or getattr(fingerprint, "role", None) is None:
@@ -532,16 +554,12 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
         raise WordsNotFound(f"{count} lines found", at_edge=at_edge, line_count=count, card=g >= 0 and at_edge)
     lines = [b for c in columns for b in c]
     if found.crop is None and fingerprint is not None and not extra and by_channel:
-        # the fingerprint line from its channel; with none accepted, the lines outside the words as below, the boxes
-        # of the other channels included (the fingerprint channel of a detector may miss a line, or part of it)
+        # the fingerprint line from its channel, on the strict thresholds, then on the loose margin (optional check);
+        # no search among the lines outside the words (phase 2c: it ran on 63 % of the
+        # photos for 205 verified seeds out of 14 111, 2 of 2 943 on the tuning benches without it)
         found = channel_fingerprint(fp, det, g, columns, on_line, loose=False)
         if found.crop is None:
-            found = fp.outside_words(g, columns, lines, boxes, layout.bridged_rows, on_line,
-                                     also=det.set_aside + det.lines.get("fingerprint", [])
-                                     + det.lines.get("other_text", []))
-            if found.crop is None:
-                # last: a line of the channel on the loose margin (optional check)
-                found = channel_fingerprint(fp, det, g, columns, on_line)
+            found = channel_fingerprint(fp, det, g, columns, on_line)
     elif found.crop is None and fingerprint is not None and not extra:
         # [2b] a line of the document outside the words is tried as the fingerprint before it is taken for a word
         # left out
@@ -550,6 +568,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     # fingerprint matches (the guard against a word left out of the list then applies)
     kept_out = [found.line] if found.line is not None and found.line is not found.loose else []
     kept_out += found.other_lines
+    kept_out += [code_found[0]] if code_found is not None else []
     words_left = [LeftOutWord(b.score, (b.a1 - b.a0) / b.h, det.card_of(b.center) != g) for b in det.words
                   if not covered(lines + kept_out + removed_lines, b)]
     linked = anchored.numbers if anchored else link_numbers(det, lines, numbers)
@@ -590,7 +609,8 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     # The second reading without label or fingerprint rows (read_seed, `extra`) is offered only when every word box is
     # on a line of the list: a word left out (a title, words of another document) closes it. Offering it also when
     # words are left out (C6) gained no seed on the frozen benches and cost up to 88 s more on a Pi Zero.
-    out.extra_lines = not words_left and g < 0 and anchored is None and found.crop is None and fingerprint is not None \
+    # (not with a reassigned detector: the second reading changed no reading of the tuning benches, phase 2c)
+    out.extra_lines = not by_channel and not words_left and g < 0 and anchored is None and found.crop is None and fingerprint is not None \
         and len(linked) >= S.MIN_ANCHOR_NUMBERS and len(linked) < count and bool(extra_line_sets(boxes))
     out.extra_lines_removed = len(removed_lines)
     out.extra_lines_strong = strong
@@ -612,6 +632,9 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     code.sort(key=lambda b: -(b.a1 - b.a0))
     out.code_outlines = [det.to_photo(b.quad()) for b in code]
     out.code = rectified_crop(image, det.to_photo(code[0].quad(S.CROP_VARIANTS[0])), fill) if code else None
+    if code_found is not None:
+        # the line of the list read as the code (code_among_lines), cut again from its frame fitted to its ink
+        out.code = fp.read_crop(code_found[1])
     # words held by a card kernel (in this document or another one): reading them as one list may change something
     out.cards_held = any(k >= 0 for k in docs.words)
     return out

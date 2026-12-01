@@ -99,6 +99,8 @@ class SeedReading:
         self.verified = False
         self.extra_lines = False
         self.numbers_incoherent = False
+        self.check_code = None      # checkcode.CodeCheck of the line of the check code (code_lines.attach_check_code)
+        self.code_crops = []        # lines that read as the check code (code_lines.set_aside_code_lines)
         self.layout = None
         self.order = None
         self.reader = None
@@ -169,6 +171,12 @@ class SeedReading:
         """
         cut_after = getattr(self.layout, "cut_after", None) or []
         return "across" in cut_after
+
+
+    def check_optional(self, confirmed: dict[int, str] = None) -> bool:
+        """ True if checking the words may be skipped (code_lines.check_optional). """
+        from .code_lines import check_optional
+        return check_optional(self, confirmed)
 
 
     def trust(self, confirmed: dict[int, str] = None) -> Trust:

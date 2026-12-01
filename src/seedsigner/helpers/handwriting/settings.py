@@ -281,6 +281,12 @@ TRUST_HIGH = 3
 TRUST_VERIFIED = 4
 MIN_MEDIUM_SEED_PROBABILITY = 0.5
 TRUST_RATES = {TRUST_LOW: 0.0, TRUST_MEDIUM: 0.4, TRUST_HIGH: 0.9, TRUST_VERIFIED: 1.0}
+# A word of the seed whose best BIP39 word scores WORD_FIT_LOW or more below the free reading of the reader (nats,
+# space merged into the blank) is read where the reader sees no BIP39 word (a date, "1/2", a derivation path read as
+# a row of words): the seed is not trusted above TRUST_LOW. Diagnosis (trap pages, parasites): words of the parasite lines
+# -29 to -66, words of the list -6 at most; -25 lowers 1 real photo (wrong) and 19 right simulated tuning pages
+# (-15: 70; -30: 13, -40: 3 with Medium at 2/9 on trap pages). .
+WORD_FIT_LOW = -25.0
 
 # ---------------------------------------------------------------- expected durations on a Pi Zero (progress), seconds
 

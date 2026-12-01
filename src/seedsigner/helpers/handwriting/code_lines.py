@@ -37,6 +37,10 @@ CHECK_CODE = True
 CODE_LINE_STEPS = (1.0, 1.4)
 # Width of the line tried below the last word, in heights of that word (6 letters and a space)
 CODE_LINE_WIDTH = 5.0
+# Shortest line read as the code, in heights of its ink (normalized crop): shorter lines are left without reading them
+# (codes found on the tuning pages of the check code: 1.97 heights at least, a code of 6 lowercase letters written without a space;
+# 2.0 lost that page)
+CODE_MIN_LENGTH = 1.6
 
 
 
@@ -44,13 +48,20 @@ def read_code_line(crop: Image.Image) -> tuple[checkcode.CodeReading | None, flo
     """
         (reading, llr) of the line on `crop` as a check code
         (checkcode.code_llr): the reading if llr reaches checkcode.CODE_LLR,
-        else None; (None, -inf) if no ink is found.
+        else None; (None, -inf) if no ink is found or the ink is shorter
+        than CODE_MIN_LENGTH heights (not read). Below CODE_LLR without
+        the fingerprint term, that bound is returned as llr.
     """
     ink = normalize_word(crop)
-    if ink is None:
+    if ink is None or ink.shape[1] < CODE_MIN_LENGTH * ink.shape[0]:
         return None, -math.inf
     log_probs, word_scores = line_outputs(crop, ink)
     reading = checkcode.CodeReading(log_probs)
+    margin, fit = reading.margins(word_scores)
+    bound = min(margin, fit + checkcode.CODE_OTHER_TEXT_PENALTY)
+    if bound < checkcode.CODE_LLR:
+        # not a code whatever its fingerprint reading: the fingerprint lattice is not run (bound of the llr returned)
+        return None, bound
     every = np.ones((1, fingerprint.LENGTH, 16), bool)
     hexadecimal = float(fingerprint.forward(log_probs, every)[0])
     llr = checkcode.code_llr(reading, word_scores, hexadecimal)
@@ -108,7 +119,9 @@ def below_last_word(reading: SeedReading, gray: Image.Image) -> list[Image.Image
     """
         Crops of the line below the last word of `reading` (in the order
         read), at CODE_LINE_STEPS times the pitch between the last two words
-        of its column, CODE_LINE_WIDTH heights wide, straightened.
+        of its column, CODE_LINE_WIDTH heights wide, straightened. A line is
+        cut out only where a word box left out of the reading has its center
+        (layout.left_out_centers): a page without a code costs no reading.
     """
     layout, order = reading.layout, reading.order
     if layout is None or not order or len(order) < 2:
@@ -116,6 +129,9 @@ def below_last_word(reading: SeedReading, gray: Image.Image) -> list[Image.Image
     last, before = np.array(layout.outline(order[-1]), float), np.array(layout.outline(order[-2]), float)
     pitch = last.mean(0) - before.mean(0)
     height = (np.linalg.norm(last[3] - last[0]) + np.linalg.norm(last[2] - last[1])) / 2
+    if height < 1:
+        # an outline without height (a layout built without a photo) has no line below it
+        return []
     if not (0.8 * height < pitch[1] < 4 * height and abs(pitch[0]) < 2 * height):
         # the last two words are not one above the other
         pitch = np.array([0.0, 1.8 * height])
@@ -133,8 +149,20 @@ def below_last_word(reading: SeedReading, gray: Image.Image) -> list[Image.Image
         q = np.array([q[0] - grow, q[1] - grow, q[2] + grow, q[3] + grow])
         if q[:, 0].min() < 0 or q[:, 1].min() < 0 or q[:, 0].max() > gray.width or q[:, 1].max() > gray.height:
             continue
+        if not any(inside(q, p) for p in getattr(layout, "left_out_centers", [])):
+            continue
         crops.append(rectified_crop(gray, [tuple(p) for p in q], fill))
     return crops
+
+
+
+def inside(quad: np.ndarray, point) -> bool:
+    """ True if `point` lies in the convex `quad` (corners clockwise on the photo, y down). """
+    p = np.asarray(point, float)
+    for a, b in zip(quad, np.roll(quad, -1, axis=0)):
+        if (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) < 0:
+            return False
+    return True
 
 
 

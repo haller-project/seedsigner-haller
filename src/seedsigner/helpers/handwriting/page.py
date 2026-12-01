@@ -77,6 +77,7 @@ class WordLayout:
             as labels
         lengths: length of each word, in heights
         extra_words: word boxes left out of the reading (LeftOutWord)
+        left_out_centers: centers of those boxes on the photo
         orders_found, numbers_linked, numbers_read, numbers_checked: orders
             before the numbers chose, numbers linked, read, sure and checked
         anchored: slots anchored on the numbers
@@ -109,6 +110,7 @@ class WordLayout:
         self.not_found = None
         self.lengths = []
         self.extra_words = []
+        self.left_out_centers = []
         self.orders_found = len(orders)
         self.numbers_linked = 0
         self.numbers_read = 0

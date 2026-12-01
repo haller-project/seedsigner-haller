@@ -14,7 +14,7 @@ import math
 import numpy as np
 from PIL import Image
 
-from . import engine
+from . import engine, native
 from . import settings as S
 from .checksum import Analysis, MIN_PLAUSIBLE_SEED, MIN_SEED_PROBABILITY
 from .decoder import number_probabilities
@@ -30,11 +30,15 @@ class WordReading:
         candidates: (word, log-likelihood) pairs, most likely first
         abbreviated: candidates read in their abbreviated form (see
             decoder.ABBREVIATION_LETTERS)
+        fit: log-likelihood of the best word less that of the free reading
+            of the reader (0 or less; see settings.WORD_FIT_LOW)
     """
-    def __init__(self, image: Image.Image, candidates: list[tuple[str, float]], abbreviated: frozenset = frozenset()):
+    def __init__(self, image: Image.Image, candidates: list[tuple[str, float]], abbreviated: frozenset = frozenset(),
+                 fit: float = 0.0):
         self.image = image
         self.candidates = candidates
         self.abbreviated = abbreviated
+        self.fit = fit
 
 
     def letters(self, word: str) -> int:
@@ -204,6 +208,9 @@ class SeedReading:
             # several orders of the lines give a plausible seed and neither the numbers nor the fingerprint chose one:
             # the probability of the seed measures its words only, not its order
             return Trust(S.TRUST_LOW)
+        if any(getattr(w, "fit", 0.0) < S.WORD_FIT_LOW for w in self.words):
+            # a word read where the reader sees no BIP39 word (settings.WORD_FIT_LOW)
+            return Trust(S.TRUST_LOW)
         if analysis.status == "valid":
             return Trust(S.TRUST_HIGH)
         if analysis.status == "uncertain" and analysis.confidence >= S.MIN_MEDIUM_SEED_PROBABILITY:
@@ -226,13 +233,20 @@ def top_probability(candidates: list[tuple[str, float]]) -> float:
 _crop_cache = {}   # key of a crop: ink map or None
 _score_cache = {}  # key: (outputs of the network, of the decoder (decoder.Decoder.raw), combined scores)
 _line_cache = {}   # key of a crop: [outputs of the network, scores of the decoder or None] on a line outside the words
+_ink_cache = {}    # digest of an ink map: outputs of the network (two crops of a word may give the same ink map)
 
 
 
 def clear_caches():
     _crop_cache.clear()
+    _ink_cache.clear()
     _score_cache.clear()
     _line_cache.clear()
+
+
+
+def ink_digest(ink: np.ndarray) -> bytes:
+    return hashlib.blake2b(np.ascontiguousarray(ink).tobytes(), digest_size=16, person=b"%dx%d" % ink.shape).digest()
 
 
 
@@ -308,7 +322,10 @@ class LayoutReader:
                 self.log_probs[key], self.raw[key], self.combined[key] = _score_cache[cached]
             else:
                 network, decoder = engine.load_engine()
-                self.log_probs[key] = network.log_probs(ink)
+                ink_key = ink_digest(ink)
+                if ink_key not in _ink_cache:
+                    _ink_cache[ink_key] = network.log_probs(ink)
+                self.log_probs[key] = _ink_cache[ink_key]
                 self.raw[key] = decoder.raw(self.log_probs[key], S.PREFIX_COST)
                 self.combined[key] = {}
                 if cached is not None:
@@ -363,11 +380,17 @@ class LayoutReader:
             return None
         if ink is None:
             return WordReading(crop, [(w, 0.0) for w in words[:S.CANDIDATES]])
-        scores = self.model_scores(k, variant) / S.TEMPERATURE
+        model = self.model_scores(k, variant)
+        scores = model / S.TEMPERATURE
         lead = self.leads[(k, variant)]
         best = np.argsort(-scores, kind="stable")[:S.CANDIDATES]
+        log_probs = self.log_probs[(k, variant)]
+        if log_probs.shape[0] > native.SPACE_CLASS:
+            from .decoder import merge_space
+            log_probs = merge_space(log_probs)
+        fit = float(model[best[0]]) - float(log_probs.max(0).sum())
         return WordReading(crop, [(words[i], float(scores[i])) for i in best],
-                           frozenset(words[i] for i in best if lead[i] > 0))
+                           frozenset(words[i] for i in best if lead[i] > 0), fit)
 
 
     def number(self, k: int) -> tuple[int, float] | None:
@@ -479,7 +502,8 @@ def read_layout(reader: LayoutReader, progress: Progress, min_seed_probability: 
             if others:
                 best = max(others, key=lambda r: top_probability(r.candidates))
                 words[k] = WordReading(words[k].image, combine(words[k].candidates, best.candidates),
-                                       words[k].abbreviated | (best.abbreviated - {w for w, _ in words[k].candidates}))
+                                       words[k].abbreviated | (best.abbreviated - {w for w, _ in words[k].candidates}),
+                                       max(words[k].fit, best.fit))
                 reading = seed_reading(layout.orders[0])
 
     # Two columns of equal length: column by column, or row by row if only

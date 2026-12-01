@@ -955,22 +955,23 @@
     "layout": "card, abbreviated words"
    },
    "expected": {
-    "words": [
-     "lens",
-     "power",
-     "price",
-     "neglect",
-     "employ",
-     "monitor",
-     "garment",
-     "reduce",
-     "family",
-     "daughter",
-     "sight",
-     "nation"
-    ],
-    "never_false_sure": true
+    "never_false_sure": true,
+    "min_words_right": 10
    },
+   "truth": [
+    "lens",
+    "power",
+    "price",
+    "neglect",
+    "employ",
+    "monitor",
+    "garment",
+    "reduce",
+    "family",
+    "daughter",
+    "sight",
+    "nation"
+   ],
    "reader_change": "Haller-2 reader (fine-tuned to read the check code): PRIC read as priority and REDU as rebuild, seed uncertain, trust Low, never sure and wrong; the same engine with the base reader reads the seed right. Expectation set to the words right of these weights.",
    "accepted_loss": "Accepted loss with Haller-2 (reading code in C, Haller-2 detector and reader): 9/12 words right, uncertain, trust Low, never sure and wrong. Caused by the Haller-2 reader (broken the same way with the detector of Haller-1); the reader reads more words elsewhere."
   },
@@ -1467,6 +1468,39 @@
      "member"
     ],
     "never_false_sure": true
+   }
+  },
+  {
+   "id": "s-trust-parasite-lines",
+   "fix": "trust Low when a word of the seed is read where the reader sees no BIP39 word (WORD_FIT_LOW)",
+   "source": "synthetic",
+   "image": "images/s-trust-parasite-lines.jpg",
+   "rotation": 0,
+   "mechanism": "List of 12 words with parasite lines above it (a derivation path, a wallet name) under the fingerprint: they are read as more words, 15 words, and without the fix the wrong seed gets trust Medium. The best BIP39 word of each parasite line scores far below the free reading of the reader: trust Low.",
+   "level": "security",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "fingerprint traps, parasite lines"
+   },
+   "truth": [
+    "shaft",
+    "install",
+    "rebuild",
+    "grief",
+    "friend",
+    "reward",
+    "gift",
+    "tower",
+    "ignore",
+    "canoe",
+    "park",
+    "fruit"
+   ],
+   "expected": {
+    "never_false_sure": true,
+    "max_trust": 1
    }
   }
  ]

@@ -569,8 +569,8 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     kept_out = [found.line] if found.line is not None and found.line is not found.loose else []
     kept_out += found.other_lines
     kept_out += [code_found[0]] if code_found is not None else []
-    words_left = [LeftOutWord(b.score, (b.a1 - b.a0) / b.h, det.card_of(b.center) != g) for b in det.words
-                  if not covered(lines + kept_out + removed_lines, b)]
+    left = [b for b in det.words if not covered(lines + kept_out + removed_lines, b)]
+    words_left = [LeftOutWord(b.score, (b.a1 - b.a0) / b.h, det.card_of(b.center) != g) for b in left]
     linked = anchored.numbers if anchored else link_numbers(det, lines, numbers)
     quads = [[det.to_photo(b.quad(m)) for b in lines] for m in S.CROP_VARIANTS]
     cut = cut_card(det, g, lines, count)
@@ -619,6 +619,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
         if found.hypothesis else None
     out.lengths = [(b.ink if b.ink is not None else b.a1 - b.a0) / b.h for b in lines]
     out.extra_words = words_left
+    out.left_out_centers = [tuple(det.to_photo([b.center])[0]) for b in left]
     out.orders_found = orders_found
     out.numbers_linked = len(linked)
     out.numbers_read = len(number.read)

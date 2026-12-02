@@ -28,7 +28,7 @@ import math
 import numpy as np
 
 from . import native
-from .decoder import merge_space
+from .decoder import _float32, merge_space
 from .native import ALPHABET
 
 HEX = "0123456789abcdef"
@@ -65,8 +65,9 @@ MIN_MATCH_PROBABILITY = 7e-4
 SHIFTS = True
 SHIFT_PRIOR = 0.05
 
-# Frames of the lattice run by the handwriting library (native.hw_fp_lattice, the same operations in the same order),
-# about 100 times faster on a Pi Zero than the numpy steps on arrays this small; False: numpy steps (Lattice.step)
+# The lattice runs in the handwriting library (native.hw_fp_lattice, hw_fp_forward, hw_digit_posteriors), the reference
+# of the harness since 02/12/2026; its numpy steps were removed (git history). NATIVE_LATTICE is
+# kept for the bench tools that set it; it has no effect.
 NATIVE_LATTICE = True
 
 
@@ -76,7 +77,9 @@ class Lattice:
         CTC states of a line read as one of `prefixes` (fixed letters)
         followed by `length` hexadecimal digits, for every prefix at once and a
         batch of digit masks; probabilities rescaled at every frame
-        (`log_scale`).
+        (`log_scale`). Its tables (labels, valid, differs, last,
+        same_as_last, classes) are those of the lattice run by the handwriting
+        library (lattice_tables); the frames themselves run there.
     """
     def __init__(self, prefixes: tuple[str, ...], batch: int, length: int = LENGTH, classes: np.ndarray = None):
         # classes: network class of each of the 16 symbols (HEX_CLASSES; checkcode.CODE_CLASSES for the check code)
@@ -106,110 +109,52 @@ class Lattice:
         self.log_scale = 0.0
 
 
-    def step(self, e: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, float]:
-        """
-            Moves on by one frame of outputs `e` (NUM_CLASSES,) with the digit
-            masks `mask` (batch, length, 16); returns the mass entering each
-            digit state (batch, length, 16), summed over the prefixes, and the
-            log scale it is given in.
-        """
-        blank, digits = e[0], e[self.classes]
-        q_on, q_off = self.q_on, self.q_off
-        first = np.where(self.no_prefix, self.start[:, None],
-                         q_off[self._rows, self._last][:, None]
-                         + np.where(self.same_as_last, 0.0, q_on[self._rows, self._last][:, None]))   # (count, 16)
-        enter = np.empty_like(self.h_on)
-        enter[:, :, 0] = digits * mask[:, 0] * first[:, None, :]
-        sums = self.h_on[:, :, :-1].sum(3, keepdims=True) + self.h_off[:, :, :-1].sum(3, keepdims=True)
-        enter[:, :, 1:] = digits * mask[:, 1:] * (sums - self.h_on[:, :, :-1])
-        self.h_on, self.h_off = enter + digits * mask * self.h_on, blank * (self.h_on + self.h_off)
-        before = np.concatenate((self.start[:, None], q_off[:, :-1]), axis=1)                # blank before letter i
-        previous = np.concatenate((np.zeros((len(q_on), 1)), q_on[:, :-1]), axis=1) * self.differs
-        self.q_on = e[self.labels] * (q_on + before + previous) * self.valid
-        self.q_off = blank * (q_on + q_off)
-        self.start = self.start * blank
-        scale = max(self.start.max(), self.q_on.max(), self.q_off.max(), self.h_on.max(), self.h_off.max())
-        previous_scale = self.log_scale
-        if scale <= 0:
-            self.log_scale = -np.inf
-            return enter.sum(0), -np.inf
-        self.start, self.q_on, self.q_off = self.start / scale, self.q_on / scale, self.q_off / scale
-        self.h_on, self.h_off = self.h_on / scale, self.h_off / scale
-        self.log_scale += np.log(scale)
-        return enter.sum(0), previous_scale
-
-
-    def run(self, p: np.ndarray, mask: np.ndarray, entering: np.ndarray = None, scales: np.ndarray = None):
-        """
-            Moves on by every frame of `p` (NUM_CLASSES, frames) with the digit
-            masks `mask` (batch, length, 16), as step does frame by frame;
-            entering[t] and scales[t] (if given) receive what step returns.
-        """
-        lib = None
-        # A line without a frame has nothing to run: numpy steps (native.address cannot take an empty array,
-        # memoryview refuses to cast it)
-        if NATIVE_LATTICE and p.shape[1]:
-            try:
-                lib = native.load()
-                lib.hw_fp_lattice
-            except (native.LibraryNotBuilt, AttributeError):
-                lib = None
-        if lib is None:
-            for t in range(p.shape[1]):
-                enter, scale = self.step(p[:, t], mask)
-                if entering is not None:
-                    entering[t], scales[t] = enter, scale
-            return
-        if not hasattr(self, "_tables"):
-            self._tables = (np.ascontiguousarray(self.labels, np.int32), np.ascontiguousarray(self.valid, np.float64),
-                            np.ascontiguousarray(self.differs, np.float64), np.ascontiguousarray(self.last, np.int32),
-                            np.ascontiguousarray(self.same_as_last, np.uint8), np.ascontiguousarray(self.classes, np.int32))
-        labels, valid, differs, last, same, hexes = self._tables
-        p = np.ascontiguousarray(p, np.float64)
-        mask = np.ascontiguousarray(mask, np.float64)
-        count, longest = labels.shape
-        batch, length = mask.shape[0], mask.shape[1]
-        state = [np.ascontiguousarray(a, np.float64) for a in (self.start, self.q_on, self.q_off, self.h_on, self.h_off)]
-        log_scale = np.array([self.log_scale], np.float64)
-        work = np.empty(count * (batch * length * 17 + 16 + longest), np.float64)
-        if entering is not None:
-            out = np.empty((p.shape[1], batch, length, 16), np.float64)
-            out_scales = np.empty(p.shape[1], np.float64)
-        address = native.address
-        lib.hw_fp_lattice(address(p), p.shape[0], p.shape[1], address(mask), batch, length, count, longest,
-                          address(labels), address(valid), address(differs), address(last), address(same),
-                          address(hexes), *[address(a) for a in state], address(log_scale),
-                          address(out) if entering is not None else None,
-                          address(out_scales) if entering is not None else None, address(work))
-        self.start, self.q_on, self.q_off, self.h_on, self.h_off = state
-        self.log_scale = float(log_scale[0])
-        if entering is not None:
-            entering[:] = out[:, 0] if entering.ndim == 3 else out
-            scales[:] = out_scales
-
-
-    def log_total(self) -> np.ndarray:
-        """
-            (batch,) log-likelihood of the line ending after the last digit.
-        """
-        total = self.h_on[:, :, -1].sum((0, 2)) + self.h_off[:, :, -1].sum((0, 2))
-        with np.errstate(divide="ignore"):
-            return np.log(total) + self.log_scale
-
-
 
 def forward(log_probs: np.ndarray, allowed: np.ndarray, prefixes=PREFIXES, classes: np.ndarray = None) -> np.ndarray:
     """
         Log-likelihood, for each mask of `allowed` (B, length, 16) booleans,
         that the line reads as one of `prefixes` followed by `length`
         hexadecimal digits, digit j being one allowed by mask[j].
-        log_probs: (NUM_CLASSES, frames) network outputs. Returns (B,).
+        log_probs: (NUM_CLASSES, frames) network outputs (float32). Returns
+        (B,). The lattice (Lattice) run over every frame, then its total, by
+        the handwriting library (native/harness.c, hw_fp_forward).
     """
-    p = np.exp(merge_space(log_probs).astype(np.float64))
-    mask = allowed.astype(np.float64)
-    lattice = Lattice(prefixes, allowed.shape[0], allowed.shape[1], classes)
-    lattice.run(p, mask)
-    return lattice.log_total()
+    if not allowed.shape[0]:
+        return np.zeros(0)
+    labels, valid, differs, last, same, hexes = lattice_tables(prefixes, allowed.shape[1],
+                                                               HEX_CLASSES if classes is None else classes)
+    lp = _float32(log_probs)
+    mask = np.ascontiguousarray(allowed, np.float64)
+    batch, length = mask.shape[0], mask.shape[1]
+    count, longest = labels.shape
+    lib = native.load()
+    work = np.empty(lib.hw_fp_forward_work_size(lp.shape[1], batch, length, count, longest) // 8 + 1, np.float64)
+    out = np.empty(batch, np.float64)
+    address = native.address
+    lib.hw_fp_forward(lp.ctypes.data, lp.shape[0], lp.shape[1], address(mask), batch, length, count, longest,
+                      address(labels), address(valid), address(differs), address(last), address(same),
+                      address(hexes), work.ctypes.data, out.ctypes.data)
+    return out
+
+
+
+_tables = {}
+
+
+def lattice_tables(prefixes: tuple, length: int, classes: np.ndarray) -> tuple:
+    """
+        Tables of Lattice(prefixes, 1, length, classes) for the handwriting
+        library (labels, valid, differs, last, same_as_last, classes), built
+        once.
+    """
+    key = (tuple(prefixes), length, tuple(int(c) for c in classes))
+    if key not in _tables:
+        lattice = Lattice(tuple(prefixes), 1, length, classes)
+        _tables[key] = (np.ascontiguousarray(lattice.labels, np.int32), np.ascontiguousarray(lattice.valid, np.float64),
+                        np.ascontiguousarray(lattice.differs, np.float64), np.ascontiguousarray(lattice.last, np.int32),
+                        np.ascontiguousarray(lattice.same_as_last, np.uint8),
+                        np.ascontiguousarray(lattice.classes, np.int32))
+    return _tables[key]
 
 
 
@@ -224,39 +169,24 @@ def digit_posteriors(log_probs: np.ndarray, prefixes=PREFIXES, length: int = LEN
         the frames is the probability of the digit (each string enters each
         of its digits once). The space of a multitask reader is read as a
         blank (decoder.merge_space): before, between and after the digits.
+        Computed by the handwriting library (hw_digit_posteriors); the
+        line without a fingerprint reading (log-likelihood -inf) gets uniform
+        digits.
     """
-    p = np.exp(merge_space(log_probs).astype(np.float64))
-    frames = p.shape[1]
-    every = np.ones((1, length, 16))
     classes = HEX_CLASSES if classes is None else classes
-    lattice = Lattice(prefixes, 1, length, classes)
-    entering = np.zeros((frames, length, 16))
-    scales = np.zeros(frames)
-    lattice.run(p, every, entering, scales)
-    log_likelihood = float(lattice.log_total()[0])
-    if not np.isfinite(log_likelihood):
-        return -np.inf, np.full((length, 16), 1 / 16)
-
-    # backward: b_on[j, c], b_off[j, c] = probability of the rest of the frames from that state
-    b_on, b_off = np.zeros((length, 16)), np.zeros((length, 16))
-    b_on[-1] = b_off[-1] = 1.0
-    back_scale = 0.0
-    posterior = entering[-1] * b_on * np.exp(scales[-1] + back_scale - log_likelihood)
-    for t in range(frames - 2, -1, -1):
-        e = p[:, t + 1]
-        blank, digits = e[0], e[classes]
-        onward = np.zeros((length, 16))
-        onward[:-1] = digits * b_on[1:]   # next frame starts digit j + 1 with value c' (not c without a blank)
-        total_onward = onward.sum(1, keepdims=True)
-        b_on, b_off = digits * b_on + blank * b_off + total_onward - onward, blank * b_off + total_onward
-        scale = max(b_on.max(), b_off.max())
-        if scale <= 0:
-            break
-        b_on, b_off = b_on / scale, b_off / scale
-        back_scale += np.log(scale)
-        if np.isfinite(scales[t]):
-            posterior += entering[t] * b_on * np.exp(scales[t] + back_scale - log_likelihood)
-    return log_likelihood, posterior
+    labels, valid, differs, last, same, hexes = lattice_tables(prefixes, length, classes)
+    lp = _float32(log_probs)
+    frames = lp.shape[1]
+    count, longest = labels.shape
+    lib = native.load()
+    work = np.empty(lib.hw_digit_posteriors_work_size(frames, length, count, longest) // 8 + 1, np.float64)
+    log_likelihood = np.empty(1, np.float64)
+    posterior = np.empty((length, 16), np.float64)
+    address = native.address
+    lib.hw_digit_posteriors(lp.ctypes.data, lp.shape[0], frames, length, count, longest, address(labels),
+                            address(valid), address(differs), address(last), address(same), address(hexes),
+                            work.ctypes.data, log_likelihood.ctypes.data, posterior.ctypes.data)
+    return float(log_likelihood[0]), posterior
 
 
 
@@ -397,24 +327,17 @@ def text_log_likelihood(log_probs: np.ndarray, text: str) -> float:
     """
         log P(text | frames) by the CTC forward algorithm (blank = class 0),
         `text` made of characters of ALPHABET; log_probs: (NUM_CLASSES,
-        frames) network outputs.
+        frames) network outputs (float32), the space merged into the blank.
+        Computed in float64 by the handwriting library
+        (hw_text_log_likelihood), with numpy's logaddexp.
     """
-    log_probs = merge_space(log_probs).T
-    labels = [1 + ALPHABET.index(c) for c in text]
-    ext = np.zeros(2 * len(labels) + 1, int)
-    ext[1::2] = labels
-    n = len(ext)
-    skip = np.zeros(n, bool)
-    skip[3::2] = [labels[i] != labels[i - 1] for i in range(1, len(labels))]
-    a = np.full(n, -np.inf)
-    a[0], a[1] = log_probs[0, 0], log_probs[0, ext[1]]
-    for t in range(1, log_probs.shape[0]):
-        previous = a
-        a = previous.copy()
-        a[1:] = np.logaddexp(a[1:], previous[:-1])
-        a[2:] = np.where(skip[2:], np.logaddexp(a[2:], previous[:-2]), a[2:])
-        a = a + log_probs[t][ext]
-    return float(np.logaddexp(a[-1], a[-2]))
+    lp = np.ascontiguousarray(merge_space(_float32(log_probs)))
+    if not lp.shape[1] or not text:
+        raise IndexError("text_log_likelihood of an empty text or of a line without frames")
+    labels = np.array([1 + ALPHABET.index(c) for c in text], np.int32)
+    work = np.empty(2 * (2 * len(labels) + 1), np.float64)
+    return float(native.load().hw_text_log_likelihood(lp.ctypes.data, lp.shape[1], labels.ctypes.data, len(labels),
+                                                      work.ctypes.data))
 
 
 

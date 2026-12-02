@@ -111,17 +111,29 @@ class Decoder:
 
 
 
+def _float32(log_probs: np.ndarray) -> np.ndarray:
+    """
+        Contiguous float32 outputs of a reader: the reader gives float32, and
+        the computations of the library are defined on it; outputs of another
+        type (tests, tools) are rounded to float32 first.
+    """
+    return np.ascontiguousarray(log_probs, np.float32)
+
+
+
 def merge_space(log_probs: np.ndarray) -> np.ndarray:
     """
         (NUM_CLASSES, frames) log-probabilities from the outputs of any reader:
         those of a multitask reader (MAX_CLASSES classes) with the space merged
-        into the blank (log-sum of both: a space is a frame with no
-        character), the others unchanged.
+        into the blank (log-sum of both, np.logaddexp in float32: a space is a
+        frame with no character), the others unchanged. Computed by the
+        handwriting library (native/harness.c, hw_merge_space).
     """
     if log_probs.shape[0] == native.NUM_CLASSES:
         return log_probs
-    out = np.array(log_probs[:native.NUM_CLASSES])
-    out[0] = np.logaddexp(log_probs[0], log_probs[native.SPACE_CLASS])
+    lp = _float32(log_probs)
+    out = np.empty((native.NUM_CLASSES, lp.shape[1]), np.float32)
+    native.load().hw_merge_space(lp.ctypes.data, lp.shape[0], lp.shape[1], out.ctypes.data)
     return out
 
 
@@ -130,16 +142,17 @@ def combine_forms(full: np.ndarray, short: np.ndarray, penalty: float = None) ->
     """
         Scores and leads of Decoder.forms from the outputs of Decoder.raw, the
         abbreviated forms weighted by exp(-penalty) (ABBREVIATION_PENALTY by
-        default).
+        default): for each word with an abbreviated form, lead = short -
+        penalty - full and score = logaddexp(full, short - penalty), in float32;
+        leads -inf otherwise. Computed by the handwriting library
+        (hw_combine_forms).
     """
-    full = full.copy()
-    lead = np.full(len(full), -np.inf, np.float32)
-    if ABBREVIATIONS:
-        some = np.isfinite(short)
-        penalized = short[some] - np.float32(ABBREVIATION_PENALTY if penalty is None else penalty)
-        lead[some] = penalized - full[some]
-        full[some] = np.logaddexp(full[some], penalized)
-    return full, lead
+    full, short = _float32(full), _float32(short)
+    out, lead = np.empty(len(full), np.float32), np.empty(len(full), np.float32)
+    native.load().hw_combine_forms(full.ctypes.data, short.ctypes.data, len(full),
+                                   float(np.float32(ABBREVIATION_PENALTY if penalty is None else penalty)),
+                                   int(bool(ABBREVIATIONS)), out.ctypes.data, lead.ctypes.data)
+    return out, lead
 
 
 
@@ -161,23 +174,15 @@ def number_probabilities(log_probs: np.ndarray, count: int) -> np.ndarray:
         the network outputs, log_probs (NUM_CLASSES, frames). The probabilities
         of all digit strings, the empty one included, sum to 1, so that a
         number is only probable if no other digits are. Numbers of one or two
-        digits.
+        digits. Computed by the handwriting library (hw_number_probabilities):
+        for each frame, the mass in or after the run of the first digit and of
+        the second one, the digits read against the blank and letters.
     """
-    p = np.exp(merge_space(log_probs).astype(np.float64))
-    digits = p[native.FIRST_DIGIT_CLASS:]                   # (10, frames)
-    other = p.sum(0) - digits.sum(0)                        # blank and letters
-    numbers = np.arange(1, count + 1)
-    two = numbers >= 10
-    first, second = np.where(two, numbers // 10, numbers), numbers % 10
-    repeat = two & (first == second)
-    start = 1.0
-    run1, gap1, run2, gap2 = (np.zeros(count) for _ in range(4))  # in or after the run of the first, second digit
-    for t in range(p.shape[1]):
-        d, o = digits[:, t], other[t]
-        run1, gap1, run2, gap2, start = (
-            (start + run1) * d[first],
-            (gap1 + run1) * o,
-            np.where(two, (run2 + gap1 + np.where(repeat, 0.0, run1)) * d[second], 0.0),
-            (gap2 + run2) * o,
-            start * o)
-    return np.where(two, run2 + gap2, run1 + gap1)
+    if count <= 0:
+        return np.zeros(max(count, 0))
+    lp = _float32(log_probs)
+    lib = native.load()
+    work = np.empty(lib.hw_number_work_size(lp.shape[1], count) // 8 + 1, np.float64)
+    out = np.empty(count, np.float64)
+    lib.hw_number_probabilities(lp.ctypes.data, lp.shape[0], lp.shape[1], count, work.ctypes.data, out.ctypes.data)
+    return out

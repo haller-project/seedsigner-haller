@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import math
 
 import numpy as np
@@ -245,13 +244,18 @@ def clear_caches():
 
 
 
-def ink_digest(ink: np.ndarray) -> bytes:
-    return hashlib.blake2b(np.ascontiguousarray(ink).tobytes(), digest_size=16, person=b"%dx%d" % ink.shape).digest()
+# Keys of the caches of a reading (crops, ink maps): the size and the bytes themselves, hashed by Python and compared
+# byte for byte on a hit (blake2b of the bytes before 02/12/2026: about 5 times dearer, 8 s of the 17 photos of the
+# published series on a Pi Zero, for the same entries)
+
+def ink_digest(ink: np.ndarray):
+    ink = np.ascontiguousarray(ink)
+    return ink.shape, ink.dtype.str, ink.tobytes()
 
 
 
-def crop_key(crop: Image.Image) -> bytes:
-    return hashlib.blake2b(crop.tobytes(), digest_size=16, person=b"%dx%d" % crop.size).digest()
+def crop_key(crop: Image.Image):
+    return crop.mode, crop.size, crop.tobytes()
 
 
 

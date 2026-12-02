@@ -7,6 +7,12 @@
 
     The same function is used to build the training data, so any change here
     requires retraining the model.
+
+    locate_word and unread_ink are computed by the handwriting library
+    (native/harness.c, the reference of the harness since 02/12/2026,
+    ); their Python code was removed (git history). The
+    helpers below (resize, percentile, box_mean, remove_long_runs) remain for
+    the Python modules of the harness that use them.
 """
 import numpy as np
 from PIL import Image
@@ -25,7 +31,8 @@ WORKING_HEIGHT = 64
 RULE_TEXT_HEIGHTS = 3.0
 RULE_CROP_HEIGHTS = 1.6
 
-# box_mean and remove_long_runs computed by the handwriting library (native.hw_box_mean, hw_remove_long_runs: the
+# box_mean, remove_long_runs and percentile (helpers of the Python modules; locate_word and unread_ink are always in C)
+# computed by the handwriting library (native.hw_box_mean, hw_remove_long_runs: the
 # same operations in the same order, bit-identical results); False, or an older library: numpy
 NATIVE_PREPROCESS = True
 # Grayscale resize by the handwriting library (resize). Separate from NATIVE_PREPROCESS: its Pillow fallback is not
@@ -47,6 +54,24 @@ def _library(name: str):
     except (native.LibraryNotBuilt, AttributeError):
         return None
 
+
+
+
+_work = [np.empty(0, np.uint8)]
+
+
+def _native_line(line: Image.Image):
+    """ (library, gray pixels, settings, work buffer, its size) of a line for hw_locate_word and hw_unread_ink. """
+    from . import native
+    lib = native.load()
+    gray = np.ascontiguousarray(np.asarray(line, np.uint8))
+    settings = native.WordSettings(int(NUMPY_2), INPUT_HEIGHT, MAX_INPUT_WIDTH, WORKING_HEIGHT,
+                                   -1.0 if RULE_TEXT_HEIGHTS is None else float(RULE_TEXT_HEIGHTS),
+                                   float(RULE_CROP_HEIGHTS))
+    size = lib.hw_word_work_size(line.width, line.height, settings)
+    if _work[0].size < size:
+        _work[0] = np.empty(size, np.uint8)
+    return lib, gray, settings, _work[0], size
 
 
 
@@ -188,55 +213,6 @@ def remove_long_runs(mask: np.ndarray, min_length: int) -> np.ndarray:
 
 
 
-def text_rows(mask: np.ndarray) -> tuple[int, int] | None:
-    """
-        Rows of the main line of text: the heaviest block of consecutive inked
-        rows, extended while ink continues (ascenders, descenders). Pieces of the
-        neighboring lines above and below are left out.
-    """
-    profile = mask.sum(1)
-    if profile.max() == 0:
-        return None
-    active = np.append(profile > max(2, 0.08 * profile.max()), False)
-    blocks, start = [], None
-    for y, on in enumerate(active):
-        if on and start is None:
-            start = y
-        elif not on and start is not None:
-            if blocks and start - blocks[-1][1] <= 2:
-                blocks[-1][1] = y
-            else:
-                blocks.append([start, y])
-            start = None
-    if not blocks:
-        return None
-    y0, y1 = max(blocks, key=lambda b: profile[b[0]:b[1]].sum())
-    while y0 > 0 and profile[y0 - 1] > 0:
-        y0 -= 1
-    while y1 < len(profile) and profile[y1] > 0:
-        y1 += 1
-    return y0, y1
-
-
-
-def word_columns(mask: np.ndarray, height: int) -> np.ndarray | None:
-    """
-        Inked columns of the word: groups of columns separated by gaps wider than
-        the line height; groups holding less than 3% of the ink (stray marks,
-        remains of a printed line) are dropped. None if no group is left (only
-        scattered specks) or if the mask holds no ink at all.
-    """
-    ink_per_column = mask.sum(0)
-    columns = np.nonzero(ink_per_column)[0]
-    if columns.size == 0:
-        return None
-    groups = np.split(columns, np.nonzero(np.diff(columns) > height)[0] + 1)
-    total = ink_per_column.sum()
-    kept = [g for g in groups if ink_per_column[g].sum() >= 0.03 * total]
-    return np.concatenate(kept) if kept else None
-
-
-
 def normalize_word(line: Image.Image) -> np.ndarray | None:
     """
         Returns the ink map (uint8, INPUT_HEIGHT x width, width <= MAX_INPUT_WIDTH)
@@ -250,53 +226,36 @@ def normalize_word(line: Image.Image) -> np.ndarray | None:
 def locate_word(line: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
     """
         normalize_word, also returning the box (left, top, right, bottom) of the
-        word in `line` coordinates.
+        word in `line` coordinates. Computed by the handwriting library
+        (native/harness.c, hw_locate_word):
+        * the line is reduced to at most WORKING_HEIGHT rows (Image.reduce);
+        * ink relative to the local paper brightness (box_mean over a quarter
+          of the height): insensitive to uneven lighting;
+        * ink pixels: above a threshold adapted to the contrast of the darkest
+          strokes (99.5th percentile), so that faint pencil and dark marker are
+          both kept; nothing if the darkest strokes are too faint;
+        * ruled and printed lines, found on a more permissive mask where even a
+          faint line stays continuous (horizontal runs from RULE_TEXT_HEIGHTS
+          text heights on), removed with one pixel of margin;
+        * the main line of text (heaviest block of inked rows, extended while
+          ink continues) and its columns (groups of columns separated by gaps
+          wider than the line height, groups of less than 3 % of the ink
+          dropped), with margins of 15 % and 20 % of the text height;
+        * the word resized to INPUT_HEIGHT rows (BILINEAR), at most
+          MAX_INPUT_WIDTH columns.
+        The operations follow numpy's promotion rules of numpy 1 or 2 (NUMPY_2),
+        as the Python code they replace did.
     """
+    import ctypes
     line = line.convert("L")
-    factor = 1
-    if line.height > WORKING_HEIGHT:
-        factor = -(-line.height // WORKING_HEIGHT)
-        line = line.reduce(factor)
-    a = np.asarray(line, np.float32)
-
-    # Ink relative to the local paper brightness: insensitive to uneven lighting
-    background = box_mean(a, max(4, line.height // 4))
-    ink = np.clip((background - a) / np.maximum(0.5 * background, 1), 0, 1)
-
-    # Ink pixels: threshold adapted to the contrast of the darkest strokes, so
-    # that faint pencil and dark marker are both kept
-    strongest = percentile(ink, 99.5)
-    if strongest < 0.08:
-        return None
-    threshold = max(0.06, 0.35 * strongest)
-    mask = ink > threshold
-
-    # Ruled and printed lines, found on a more permissive mask where even a
-    # faint line stays continuous, then removed with one pixel of margin
-    faint = ink > 0.5 * threshold
-    rule = line.width // 4 if RULE_TEXT_HEIGHTS is None else int(RULE_TEXT_HEIGHTS * line.height / RULE_CROP_HEIGHTS)
-    long_runs = faint & ~remove_long_runs(faint, max(24, rule))
-    long_runs[1:] |= long_runs[:-1]
-    long_runs[:-1] |= long_runs[1:]
-    mask &= ~long_runs
-
-    rows = text_rows(mask)
-    if rows is None:
-        return None
-    y0, y1 = rows
-    height = y1 - y0
-    columns = word_columns(mask[y0:y1], height)
-    if columns is None:
-        return None
-    margin_y, margin_x = int(0.15 * height), int(0.2 * height)
-    y0, y1 = max(0, y0 - margin_y), min(a.shape[0], y1 + margin_y + 1)
-    x0, x1 = max(0, columns[0] - margin_x), min(a.shape[1], columns[-1] + margin_x + 1)
-
-    word = (ink * mask)[y0:y1, x0:x1]
-    width = int(round(word.shape[1] * INPUT_HEIGHT / word.shape[0]))
-    width = min(max(width, 8), MAX_INPUT_WIDTH)
-    resized = resize(Image.fromarray((word * 255).astype(np.uint8)), (width, INPUT_HEIGHT), Image.BILINEAR)
-    return np.asarray(resized), (x0 * factor, y0 * factor, x1 * factor, y1 * factor)
+    lib, gray, settings, work, size = _native_line(line)
+    out = np.empty(INPUT_HEIGHT * MAX_INPUT_WIDTH, np.uint8)
+    box = (ctypes.c_int * 4)()
+    width = lib.hw_locate_word(gray.ctypes.data, line.width, line.height, settings, work.ctypes.data, size,
+                               out.ctypes.data, box)
+    if width < 0:
+        raise RuntimeError("hw_locate_word failed")
+    return None if width == 0 else (out[:INPUT_HEIGHT * width].reshape(INPUT_HEIGHT, width), tuple(box))
 
 
 
@@ -307,35 +266,13 @@ def unread_ink(line: Image.Image, share: float = 0.14) -> float:
         rows of the word, beyond its first or last column, lighter than its
         threshold but darker than `share` of the darkest strokes once averaged
         over 3 x 3 pixels (faded or broken letters). 0.0 if there is none or no
-        word is found.
+        word is found. Computed by the handwriting library (hw_unread_ink).
     """
+    import ctypes
     line = line.convert("L")
-    factor = 1
-    if line.height > WORKING_HEIGHT:
-        factor = -(-line.height // WORKING_HEIGHT)
-        line = line.reduce(factor)
-    a = np.asarray(line, np.float32)
-    background = box_mean(a, max(4, line.height // 4))
-    ink = np.clip((background - a) / np.maximum(0.5 * background, 1), 0, 1)
-    strongest = percentile(ink, 99.5)
-    if strongest < 0.08:
-        return 0.0
-    threshold = max(0.06, 0.35 * strongest)
-    faint_threshold = max(0.03, share * strongest)
-    faint = (box_mean(ink, 1) > faint_threshold) & (ink > 0.7 * faint_threshold)
-    lines = faint | (ink > 0.5 * threshold)
-    long_runs = lines & ~remove_long_runs(lines, max(24, line.width // 4))
-    long_runs[1:] |= long_runs[:-1]
-    long_runs[:-1] |= long_runs[1:]
-    mask = (ink > threshold) & ~long_runs
-    faint &= ~long_runs
-    rows = text_rows(mask)
-    if rows is None:
-        return 0.0
-    y0, y1 = rows
-    height = y1 - y0
-    columns = word_columns(mask[y0:y1], height)
-    pale = word_columns(faint[y0:y1], height)
-    if columns is None or pale is None:
-        return 0.0
-    return max(0, columns[0] - pale[0], pale[-1] - columns[-1]) / max(height, 1)
+    lib, gray, settings, work, size = _native_line(line)
+    out = ctypes.c_double()
+    if lib.hw_unread_ink(gray.ctypes.data, line.width, line.height, float(share), settings, work.ctypes.data, size,
+                         ctypes.byref(out)):
+        raise RuntimeError("hw_unread_ink failed")
+    return out.value

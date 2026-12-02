@@ -175,3 +175,49 @@ def test_region_of_a_reassigned_detector_holds_numbers_and_fingerprint():
     assert x1 < 900 and y1 < 895        # not the text outside the list
     x0, y0, x1, y1 = region_of(False)
     assert x0 > 100 and y1 < 600        # detector of Haller-1: the words only
+
+
+# ---------- words set aside by the channels (search.with_optional_words)
+
+def arrangements(counts, leaves_out=False):
+    """ arranged(det) of with_optional_words: a layout of counts[len(det.words)] lines (WordsNotFound if absent). """
+    def arranged(det):
+        n = len(det.words)
+        if n not in counts:
+            raise search.WordsNotFound("no words")
+        layout = search.Layout([[box(0, 50, 10 * i) for i in range(counts[n])]], counts[n],
+                               leaves_out=leaves_out and n < max(counts))
+        return None, None, False, layout
+    return arranged
+
+
+def test_optional_words_left_out_when_the_count_stays_valid():
+    words = [box(0, 50, 10 * i) for i in range(12)]
+    title = box(0, 60, 200, cover={"other_text": 0.8})
+    det = FakeDetection(words + [title])
+    read, arranged = search.with_optional_words(det, [title], arrangements({12: 12, 13: 13}))
+    assert read.words == words and arranged[3].count == 12
+
+
+def test_optional_words_kept_when_the_count_without_them_is_wrong():
+    words = [box(0, 50, 10 * i) for i in range(11)]
+    last = box(0, 60, 200, cover={"code": 0.8})
+    det = FakeDetection(words + [last])
+    read, arranged = search.with_optional_words(det, [last], arrangements({11: 11, 12: 12}))
+    assert read is det and arranged[3].count == 12
+
+
+def test_optional_words_kept_when_partial_numbers_leave_words_out():
+    # 23 word boxes without the word under a check code line: the slots of 15 numbers give a valid count of 15 but
+    # leave word boxes out, the 24 lines with that word are read (b-check-code-under-2-columns)
+    words = [box(0, 50, 10 * i) for i in range(23)]
+    crowd = box(0, 60, 400, cover={"code": 0.8})
+    det = FakeDetection(words + [crowd])
+    read, arranged = search.with_optional_words(det, [crowd], arrangements({23: 15, 24: 24}, leaves_out=True))
+    assert read is det and arranged[3].count == 24
+    # the same slots leaving no word box out are kept (a title of the other-text channel over a numbered list)
+    read, arranged = search.with_optional_words(det, [crowd], arrangements({23: 15, 24: 24}))
+    assert read.words == words and arranged[3].count == 15
+    # and the slots are kept if the layout with the word has no larger valid count
+    read, arranged = search.with_optional_words(det, [crowd], arrangements({23: 15, 24: 25}, leaves_out=True))
+    assert read.words == words and arranged[3].count == 15

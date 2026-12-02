@@ -14,9 +14,10 @@ import math
 import numpy as np
 from PIL import Image
 
+from . import native
 from . import settings as S
 from .boxes import Box, rectified_crop, row_bounds
-from .preprocess import box_mean, percentile, remove_long_runs
+from .preprocess import NUMPY_2, percentile
 
 
 
@@ -117,38 +118,42 @@ class InkReach:
             the text, columns dark on most of the strip (INK_DARK), strip pixels
             per output pixel), or None if the strip has too little contrast.
             The strip is two heights high; the ink level is that of the part
-            `reference` (a0, a1) of the strip, or of the whole strip.
+            `reference` (a0, a1) of the strip, or of the whole strip. Computed by
+            the handwriting library (native/harness.c, hw_ink_columns):
+            background = 90th percentile of the strip, ink = 3rd percentile of
+            the reference on the central band (INK_BAND); nothing below
+            INK_CONTRAST gray levels between them; strokes darker than INK_LEVEL
+            of the way to the ink, horizontal runs longer than INK_RULE heights
+            removed (ruled or printed lines), isolated pixels removed (grain of the
+            paper); a column is inked when its strokes cover INK_THICK of the
+            band, and is no stroke within INK_EDGE heights of a column dark on
+            INK_DARK of the strip (edge of the sheet). `middle`: mean height of
+            the ink of each column, in heights from the center line (NaN without
+            ink).
         """
         a = self.strip(box, a0, a1, 1.0)
         rows, width = a.shape
         per = width / max(a1 - a0, 1e-6)
         top, bottom = int(rows * (0.5 - S.INK_BAND / 2)), int(math.ceil(rows * (0.5 + S.INK_BAND / 2)))
-        # ink level of the strokes on the central band (a ruled or printed line below the words is darker)
         if reference is not None:
-            inside = a[top:bottom, max(0, int((reference[0] - a0) * per)):max(1, int(math.ceil((reference[1] - a0) * per)))]
+            c0, c1 = max(0, int((reference[0] - a0) * per)), max(1, int(math.ceil((reference[1] - a0) * per)))
         else:
-            inside = a[top:bottom]
-        background = float(percentile(a, 90))
-        ink = float(percentile(inside, 3)) if inside.size else background
-        if background - ink < S.INK_CONTRAST:
+            c0, c1 = 0, width
+        settings = native.InkSettings(int(NUMPY_2), S.INK_LEVEL, S.INK_CONTRAST, S.INK_RULE, S.INK_DARK, S.INK_THICK,
+                                      S.INK_EDGE)
+        strip = np.ascontiguousarray(a, np.uint8)
+        lib = native.load()
+        size = lib.hw_ink_work_size(rows, width)
+        work = np.empty(size, np.uint8)
+        inked, dark, middle = np.empty(width, np.uint8), np.empty(width, np.uint8), np.empty(width, np.float64)
+        found = lib.hw_ink_columns(strip.ctypes.data, rows, width, top, bottom, c0, c1, settings, work.ctypes.data, size,
+                                   inked.ctypes.data, dark.ctypes.data, middle.ctypes.data)
+        if found < 0:
+            raise RuntimeError("hw_ink_columns failed")
+        if found == 0:
             return None
-        mask = a < background - S.INK_LEVEL * (background - ink)
-        dark = mask.mean(0) >= S.INK_DARK
-        mask = remove_long_runs(mask, max(3, int(S.INK_RULE * rows / 2)))
-        # isolated pixels (grain of the paper) are no strokes
-        mask &= box_mean(mask.astype(np.float32), 1) >= 2.5 / 9
-        # a stroke crosses at least INK_THICK heights of the band (a ruled line slanted across the strip, cut into short
-        # runs, does not); a column next to a dark one (the edge of the sheet) is no stroke either
-        inked = mask[top:bottom].sum(0) >= max(2, S.INK_THICK * rows / 2)
-        near = max(1, int(S.INK_EDGE * rows / 2))
-        # full convolution cut to the band: "same" returns max(len(dark), kernel) values, longer than a band narrower
-        # than the kernel; on a wider band both give the same values
-        dark = np.convolve(dark, np.ones(2 * near + 1))[near:near + len(dark)] > 0
-        # height of the strokes of each column (mean row of its ink, in heights from the center line)
-        counts = mask.sum(0)
-        middle = np.where(counts > 0, (mask * np.arange(rows)[:, None]).sum(0) / np.maximum(counts, 1), np.nan)
-        self.middle = (middle - rows / 2) / (rows / 2)
-        return inked & ~dark, dark, per
+        self.middle = middle
+        return inked.view(np.bool_), dark.view(np.bool_), per
 
 
     def reach(self, box: Box, before: float, after: float, gap: float | None = None) -> tuple[float, float]:

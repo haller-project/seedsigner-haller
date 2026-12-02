@@ -2,7 +2,8 @@
     C library of the handwriting reader (handwriting.c): word network,
     dictionary decoding, word detector, and the flood fill and connected
     components used to find the card and the words. It is the only
-    implementation of these steps. SeedSigner OS cross-compiles it with
+    implementation of these steps. harness.c holds the parts of the harness
+    ported to C, their reference since 02/12/2026. SeedSigner OS cross-compiles it with
     the image; elsewhere, run `make` in this directory.
 
     This module does not use numpy: the reference vectors are checked with it
@@ -33,6 +34,7 @@ MAX_CLASSES = NUM_CLASSES + 1
 LAYERS = ("b1", "b2", "b3", "b4", "t1", "t2")
 
 _library = []
+
 
 
 
@@ -83,6 +85,22 @@ class Trie(ctypes.Structure):
         ("nodes", ctypes.c_int), ("words", ctypes.c_int),
         ("parent", ctypes.c_void_p), ("letter", ctypes.c_void_p), ("word_end", ctypes.c_void_p),
     ]
+
+
+
+class WordSettings(ctypes.Structure):
+    """ hw_word_settings of harness.h: the constants of preprocess.py. """
+    _fields_ = [
+        ("numpy2", ctypes.c_int), ("input_height", ctypes.c_int), ("max_input_width", ctypes.c_int),
+        ("working_height", ctypes.c_int), ("rule_text_heights", ctypes.c_double), ("rule_crop_heights", ctypes.c_double),
+    ]
+
+
+
+class InkSettings(ctypes.Structure):
+    """ hw_ink_settings of harness.h: the settings of ink.InkReach.columns. """
+    _fields_ = [("numpy2", ctypes.c_int)] + [(n, ctypes.c_double) for n in
+                                             ("level", "contrast", "rule", "dark", "thick", "edge")]
 
 
 
@@ -157,11 +175,158 @@ def load() -> ctypes.CDLL:
             lib.hw_order_pair.restype = ctypes.c_int
             lib.hw_order_pair.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                           ctypes.c_void_p]
+        if hasattr(lib, "hw_locate_word"):   # (absent from older libraries: preprocess keeps its Python code)
+            lib.hw_reduce_l.restype = None
+            lib.hw_reduce_l.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_word_work_size.restype = ctypes.c_size_t
+            lib.hw_word_work_size.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(WordSettings)]
+            lib.hw_locate_word.restype = ctypes.c_int
+            lib.hw_locate_word.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(WordSettings),
+                                           ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_unread_ink.restype = ctypes.c_int
+            lib.hw_unread_ink.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double,
+                                          ctypes.POINTER(WordSettings), ctypes.c_void_p, ctypes.c_size_t,
+                                          ctypes.c_void_p]
+        if hasattr(lib, "hw_digit_posteriors"):   # (absent from older libraries: Python code)
+            lib.hw_merge_space.restype = None
+            lib.hw_merge_space.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_combine_forms.restype = None
+            lib.hw_combine_forms.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_float,
+                                             ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_number_work_size.restype = ctypes.c_size_t
+            lib.hw_number_work_size.argtypes = [ctypes.c_int, ctypes.c_int]
+            lib.hw_number_probabilities.restype = None
+            lib.hw_number_probabilities.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 3 + [ctypes.c_void_p] * 2
+            lib.hw_digit_posteriors_work_size.restype = ctypes.c_size_t
+            lib.hw_digit_posteriors_work_size.argtypes = [ctypes.c_int] * 4
+            lib.hw_digit_posteriors.restype = ctypes.c_int
+            lib.hw_digit_posteriors.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 5 + [ctypes.c_void_p] * 9
+        if hasattr(lib, "hw_rectified_crop"):   # (absent from older libraries: Python code)
+            lib.hw_crop_size.restype = None
+            lib.hw_crop_size.argtypes = [ctypes.c_void_p] * 3
+            lib.hw_homography.restype = ctypes.c_int
+            lib.hw_homography.argtypes = [ctypes.c_void_p] * 3
+            lib.hw_transform_perspective.restype = None
+            lib.hw_transform_perspective.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                                     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_rectified_crop.restype = ctypes.c_int
+            lib.hw_rectified_crop.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                              ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+        if hasattr(lib, "hw_fp_forward"):   # (absent from older libraries: Python code)
+            lib.hw_fp_forward_work_size.restype = ctypes.c_size_t
+            lib.hw_fp_forward_work_size.argtypes = [ctypes.c_int] * 5
+            lib.hw_fp_forward.restype = None
+            lib.hw_fp_forward.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p] + \
+                [ctypes.c_int] * 4 + [ctypes.c_void_p] * 8
+        if hasattr(lib, "hw_number_ctc"):   # (absent from older libraries: Python code)
+            lib.hw_text_log_likelihood.restype = ctypes.c_double
+            lib.hw_text_log_likelihood.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                                   ctypes.c_void_p]
+            lib.hw_number_ctc.restype = None
+            lib.hw_number_ctc.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 3 + \
+                [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+        if hasattr(lib, "hw_ink_columns"):   # (absent from older libraries: Python code)
+            lib.hw_ink_work_size.restype = ctypes.c_size_t
+            lib.hw_ink_work_size.argtypes = [ctypes.c_int, ctypes.c_int]
+            lib.hw_ink_columns.restype = ctypes.c_int
+            lib.hw_ink_columns.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 6 + [ctypes.POINTER(InkSettings),
+                                                                                    ctypes.c_void_p, ctypes.c_size_t] \
+                + [ctypes.c_void_p] * 3
+        if hasattr(lib, "hw_trace_begin"):   # trace of the intermediate state of the harness in C
+            lib.hw_trace_begin.restype = None
+            lib.hw_trace_begin.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_trace_end.restype = ctypes.c_size_t
+            lib.hw_trace_end.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        if hasattr(lib, "hw_test_argsort"):   # tests of the base library of the harness (hw_base.h)
+            lib.hw_test_median.restype = ctypes.c_int
+            lib.hw_test_median.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_test_median_f.restype = ctypes.c_int
+            lib.hw_test_median_f.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_test_mean.restype = ctypes.c_double
+            lib.hw_test_mean.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_sum_f.restype = ctypes.c_float
+            lib.hw_test_sum_f.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_argsort.restype = None
+            lib.hw_test_argsort.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
         lib.hw_border_connected.restype = None
         lib.hw_border_connected.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                             ctypes.c_void_p]
         _library.append(lib)
     return _library[0]
+
+
+
+class TraceRecord:
+    """ An intermediate array recorded by the harness in C: name, element type (struct code), shape, raw bytes. """
+    TYPES = {1: "B", 2: "i", 3: "f", 4: "d"}
+
+    def __init__(self, name: str, code: str, shape: tuple, data: bytes):
+        self.name, self.code, self.shape, self.data = name, code, shape, data
+
+    def array(self):
+        """ The record as a numpy array (numpy imported here only: this module does not need it). """
+        import numpy as np
+        return np.frombuffer(self.data, np.dtype(self.code)).reshape(self.shape).copy()
+
+    def __repr__(self):
+        return f"TraceRecord({self.name!r}, {self.code!r}, {self.shape})"
+
+
+
+class trace:
+    """
+        Context in which the functions of the harness in C record their
+        intermediate arrays (HW_TRACE in native/hw_base.h), for the diagnostic
+        tools:
+
+            with native.trace() as t:
+                preprocess.locate_word(line)
+            t.records        # [TraceRecord('locate_word.line', 'B', (h, w)), ...]
+            t.arrays()       # {name: [numpy arrays, in the order of the calls]}
+
+        `dropped`: records that did not fit in the buffer (`size` bytes).
+    """
+    def __init__(self, size: int = 64 << 20):
+        self.size = size
+        self.records = []
+        self.dropped = 0
+
+    def __enter__(self):
+        self.buffer = ctypes.create_string_buffer(self.size)
+        load().hw_trace_begin(ctypes.addressof(self.buffer), self.size)
+        return self
+
+    def __exit__(self, *exc):
+        import struct
+        dropped = ctypes.c_int()
+        used = load().hw_trace_end(ctypes.byref(dropped))
+        self.dropped = dropped.value
+        raw = self.buffer.raw[:used]
+        at = 0
+        while at < used:
+            magic, length = struct.unpack_from("<II", raw, at)
+            if magic != 0x52545748:
+                raise ValueError(f"trace damaged at byte {at}")
+            padded = (length + 7) & ~7
+            name = raw[at + 8:at + 8 + length].decode()
+            kind, ndim, d0, d1, d2, _ = struct.unpack_from("<6i", raw, at + 8 + padded)
+            shape = tuple(d for d in (d0, d1, d2)[:ndim])
+            code = TraceRecord.TYPES[kind]
+            count = 1
+            for d in shape:
+                count *= d
+            nbytes = count * struct.calcsize(code)
+            start = at + 8 + padded + 24
+            self.records.append(TraceRecord(name, code, shape, raw[start:start + nbytes]))
+            at = start + ((nbytes + 7) & ~7)
+        self.buffer = None
+        return False
+
+    def arrays(self) -> dict:
+        out = {}
+        for r in self.records:
+            out.setdefault(r.name, []).append(r.array())
+        return out
 
 
 

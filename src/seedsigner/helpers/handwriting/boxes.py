@@ -5,12 +5,14 @@
 """
 from __future__ import annotations
 
+import ctypes
 import math
+import weakref
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import page
+from . import native
 from . import settings as S
 
 Point = tuple  # (x, y) in output pixels or photo pixels
@@ -200,15 +202,44 @@ def column_at_edge(lines: list[Box], size: tuple[int, int]) -> bool:
 
 
 
+_pixels = []   # (weak reference to an image, its pixels): the images cropped by the harness in C, never modified
+
+
+def pixels(image: Image.Image) -> np.ndarray:
+    """ Pixels of a grayscale image, converted once while the image lives. """
+    _pixels[:] = [(ref, a) for ref, a in _pixels if ref() is not None]
+    for ref, a in _pixels:
+        if ref() is image:
+            return a
+    a = np.ascontiguousarray(np.asarray(image, np.uint8))
+    _pixels.insert(0, (weakref.ref(image), a))
+    return a
+
+
+
 def rectified_crop(photo: Image.Image, quad: list[Point], fill: int) -> Image.Image:
     """
-        Quad (clockwise from the top left) cut out and straightened.
+        Quad (clockwise from the top left) of a grayscale photo cut out and
+        straightened, by the handwriting library (native/harness.c,
+        hw_rectified_crop): size from the mean lengths of opposite sides (at
+        least 4 pixels), coefficients of page.homography (LU with partial
+        pivoting of reference LAPACK, the bits of numpy on the Raspberry Pi),
+        Image.transform(PERSPECTIVE, BILINEAR) of Pillow, pixels outside the
+        photo of the gray level `fill`.
     """
-    q = np.array(quad)
-    w = max(4, int(round((np.linalg.norm(q[1] - q[0]) + np.linalg.norm(q[2] - q[3])) / 2)))
-    h = max(4, int(round((np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[2] - q[1])) / 2)))
-    coefficients = page.homography([tuple(p) for p in q], [(0, 0), (w, 0), (w, h), (0, h)])
-    return photo.transform((w, h), Image.PERSPECTIVE, coefficients, Image.BILINEAR, fillcolor=fill)
+    if photo.mode != "L" or len(quad) != 4 or not 0 <= fill <= 255 or fill != int(fill):
+        raise ValueError(f"rectified_crop of a {photo.mode} photo, {len(quad)} corners, fill {fill}")
+    lib = native.load()
+    q = np.ascontiguousarray(quad, np.float64)
+    w, h = ctypes.c_int(), ctypes.c_int()
+    lib.hw_crop_size(q.ctypes.data, ctypes.byref(w), ctypes.byref(h))
+    out = np.empty((h.value, w.value), np.uint8)
+    size = (ctypes.c_int * 2)()
+    a = pixels(photo)
+    if lib.hw_rectified_crop(a.ctypes.data, photo.width, photo.height, q.ctypes.data, int(fill), out.size,
+                             out.ctypes.data, size):
+        raise np.linalg.LinAlgError("Singular matrix")
+    return Image.fromarray(out)
 
 
 

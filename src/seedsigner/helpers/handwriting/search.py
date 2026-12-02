@@ -82,6 +82,7 @@ class Layout:
     anchored: AnchoredSlots | None = None
     bridged_rows: list[list[Box]] = field(default_factory=list)
     in_rows: bool = False
+    leaves_out: bool = False   # slots of the numbers kept while they leave word boxes out (choose_layout)
 
 
 
@@ -302,6 +303,8 @@ def choose_layout(det: detector.Detection, reach: InkReach, boxes: list[Box], nu
                 if valid_count(n_other) and n_other > layout.count:
                     layout = Layout(other, n_other)
                     break
+            else:
+                layout.leaves_out = True
     if layout.anchored is None:
         grid = grid_columns(boxes)
         if grid is not None and valid_count(word_count(grid)) \
@@ -490,6 +493,34 @@ def arrange(det: detector.Detection, stats: InkStats, reach: InkReach, merged: b
 
 
 
+def with_optional_words(det: detector.Detection, optional: list[Box], arranged):
+    """
+        The detection read and its arrangement (`arranged(det)`, see arrange)
+        when the word boxes `optional` are seen by the fingerprint, check code
+        or other-text channels (channel_words): without them if that gives a
+        valid count, unless that layout is made of the slots of the numbers
+        that leave word boxes out (Layout.leaves_out) while the layout with
+        them has a larger valid count (numbers of the list partly missed, a
+        word of the list under a check code line: b-check-code-under-2-columns).
+    """
+    kept = without_words(det, optional)
+    try:
+        without = arranged(kept)
+    except WordsNotFound:
+        return det, arranged(det)
+    if not valid_count(without[3].count):
+        return det, arranged(det)
+    if without[3].leaves_out:
+        try:
+            other = arranged(det)
+        except WordsNotFound:
+            return kept, without
+        if valid_count(other[3].count) and other[3].count > without[3].count:
+            return det, other
+    return kept, without
+
+
+
 def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJudge | None = None,
                crossed: bool = False, extra: bool = False, merged: bool = False) -> WordLayout:
     """
@@ -521,15 +552,8 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     fill = int(np.median(np.asarray(image.reduce(16))))
     reach = InkReach(image, det, fill)
     if optional:
-        # words on the other-text or crossed-out channels: left out if the layout without them has a valid count
-        try:
-            kept = without_words(det, optional)
-            docs, chosen, ambiguous, layout = arrange(kept, stats, reach, merged, crossed, image.size)
-            if not valid_count(layout.count):
-                raise WordsNotFound("count")
-            det = kept
-        except WordsNotFound:
-            docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
+        det, (docs, chosen, ambiguous, layout) = with_optional_words(
+            det, optional, lambda d: arrange(d, stats, reach, merged, crossed, image.size))
     else:
         docs, chosen, ambiguous, layout = arrange(det, stats, reach, merged, crossed, image.size)
     if det.channels.reassigned and not valid_count(layout.count):

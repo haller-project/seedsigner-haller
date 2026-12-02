@@ -289,36 +289,26 @@ def anchored_slots(det, words: list[Box], numbers: list[Box], reach=None, fill_s
 
 # ---------- reading of a number
 
-def ctc_log_probs(log_probs: np.ndarray, labels: list[list[int]]) -> np.ndarray:
-    """
-        log P(label | frames) of labels of one or two classes, by the CTC
-        forward algorithm run on all labels at once; log_probs (frames,
-        classes), blank = class 0.
-    """
-    n = len(labels)
-    ext = np.zeros((n, 5), int)                         # blank, c1, blank, c2, blank
-    ext[:, 1] = [label[0] for label in labels]
-    ext[:, 3] = [label[-1] for label in labels]
-    two = np.array([len(label) == 2 for label in labels])
-    length = np.where(two, 5, 3)
-    skip = np.zeros((n, 5), bool)                       # transition s - 2 -> s allowed
-    skip[:, 3] = two & (ext[:, 3] != ext[:, 1])
-    valid = np.arange(5)[None, :] < length[:, None]
-    a = np.full((n, 5), -np.inf)
-    a[:, 0], a[:, 1] = log_probs[0, 0], log_probs[0, ext[:, 1]]
-    for t in range(1, log_probs.shape[0]):
-        previous = a
-        a = previous.copy()
-        a[:, 1:] = np.logaddexp(a[:, 1:], previous[:, :-1])
-        a[:, 2:] = np.where(skip[:, 2:], np.logaddexp(a[:, 2:], previous[:, :-2]), a[:, 2:])
-        a = np.where(valid, a + log_probs[t][ext], -np.inf)
-    last = np.take_along_axis(a, (length - 1)[:, None], 1)[:, 0]
-    before = np.take_along_axis(a, (length - 2)[:, None], 1)[:, 0]
-    return np.logaddexp(last, before)
-
-
-
 _number_labels = []
+
+
+def native_number_probabilities(lib, log_probs: np.ndarray, labels: list, values: list) -> np.ndarray:
+    """
+        The end of number_probabilities by the handwriting library
+        (native/harness.c, hw_number_ctc): CTC probability of each digit
+        string (log P(label | frames), blank = class 0, float64, numpy's
+        logaddexp), summed per value in the order of the labels, normalized
+        over the values.
+    """
+    lp = np.ascontiguousarray(log_probs)
+    packed = np.array([label + label[-1:] * (2 - len(label)) for label in labels], np.int32)
+    lengths = np.array([len(label) for label in labels], np.int32)
+    vals = np.array(values, np.int32)
+    work = np.empty(S.MAX_NUMBER + 10, np.float64)
+    out = np.empty(S.MAX_NUMBER, np.float64)
+    lib.hw_number_ctc(lp.ctypes.data, lp.shape[1], len(labels), packed.ctypes.data, lengths.ctypes.data,
+                      vals.ctypes.data, S.MAX_NUMBER, work.ctypes.data, out.ctypes.data)
+    return out
 
 
 
@@ -342,10 +332,8 @@ def number_probabilities(photo: Image.Image, quad: list, fill: int) -> np.ndarra
                 values.append(v - 1)
         _number_labels.extend((labels, values))
     labels, values = _number_labels
-    scores = np.full(S.MAX_NUMBER, -np.inf)
     log_probs = merge_space(load_engine()[0].log_probs(ink))
-    np.logaddexp.at(scores, values, ctc_log_probs(log_probs.T.astype(np.float64), labels))
-    return np.exp(scores - np.logaddexp.reduce(scores))
+    return native_number_probabilities(native.load(), log_probs, labels, values)
 
 
 

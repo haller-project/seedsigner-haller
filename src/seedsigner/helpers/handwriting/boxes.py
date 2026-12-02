@@ -14,9 +14,22 @@ from PIL import Image, ImageDraw
 
 from . import native
 from . import settings as S
+from .preprocess import NUMPY_2   # numpy 1 and 2 do not reduce long arrays in the same order (hw_sum_np_v)
 
 Point = tuple  # (x, y) in output pixels or photo pixels
 Margins = tuple  # (horizontal, top, bottom), in box heights
+
+
+
+_box_work = [np.empty(0, np.float64)]
+_box_out = np.empty(5, np.float64)
+
+
+def _map(a: np.ndarray) -> np.ndarray:
+    """ A map of the detector as C-contiguous float32 or float64 (other types: float64, as numpy computes them). """
+    if a.dtype != np.float32:
+        a = a.astype(np.float64, copy=False)
+    return np.ascontiguousarray(a)
 
 
 
@@ -32,14 +45,31 @@ class Box:
     cover: dict = {}   # share of the kernel under the other channels of a reassigned detector (detector.Detection)
 
     def __init__(self, pixels: np.ndarray, probability: np.ndarray, height: np.ndarray, angle: float):
-        y, x = pixels[:, 0].astype(float) + 0.5, pixels[:, 1].astype(float) + 0.5
+        """
+            Box of the kernel `pixels` ((y, x) pairs) of the maps `probability`
+            and `height` (float32 or float64), in the direction `angle`, by the
+            handwriting library (native/harness.c, hw_box_init): h = median
+            height under the kernel times HEIGHT_SCALE (at least 1), extent
+            along the text of the pixel centers widened by half a pixel and a
+            quarter height, c = mean position across, score = mean probability.
+        """
         self.ux, self.uy = math.cos(angle), math.sin(angle)
-        along, across = x * self.ux + y * self.uy, -x * self.uy + y * self.ux
-        self.h = max(1.0, float(np.median(height[pixels[:, 0], pixels[:, 1]])) * S.HEIGHT_SCALE)
-        self.a0, self.a1 = along.min() - 0.5 - 0.25 * self.h, along.max() + 0.5 + 0.25 * self.h
-        self.c = float(across.mean())
-        self.score = float(probability[pixels[:, 0], pixels[:, 1]].mean())
-        self.pixels = len(pixels)
+        p = np.ascontiguousarray(pixels, np.int64)
+        prob, hm = _map(probability), _map(height)
+        if p.ndim != 2 or p.shape[1] != 2 or prob.shape != hm.shape:
+            raise ValueError(f"Box of pixels {p.shape} on maps {prob.shape} and {hm.shape}")
+        lib = native.load()
+        n = len(p)
+        size = lib.hw_box_work_size(n)
+        if len(_box_work[0]) < size:
+            _box_work[0] = np.empty(-(-size // 8), np.float64)
+        out = _box_out
+        if lib.hw_box_init(p.ctypes.data, n, prob.ctypes.data, prob.dtype == np.float64, hm.ctypes.data,
+                           hm.dtype == np.float64, prob.shape[0], prob.shape[1], self.ux, self.uy, S.HEIGHT_SCALE,
+                           NUMPY_2, _box_work[0].ctypes.data, _box_work[0].nbytes, out.ctypes.data):
+            raise ValueError(f"Box of {n} pixels outside maps of {prob.shape}")
+        self.h, self.a0, self.a1, self.c, self.score = out.tolist()
+        self.pixels = n
 
 
     @property
@@ -125,7 +155,10 @@ def copies(boxes: list[Box]) -> list[Box]:
 
 
 def median_height(boxes: list[Box]) -> float:
-    return float(np.median([b.h for b in boxes]))
+    """ np.median of the heights of the boxes (NaN for none), by the handwriting library (hw_median). """
+    h = np.array([b.h for b in boxes], np.float64)
+    work = np.empty(2 * len(h) + 1, np.float64)
+    return float(native.load().hw_median(h.ctypes.data, len(h), work.ctypes.data))
 
 
 def merged_line(row: list[Box]) -> Box:
@@ -217,7 +250,7 @@ def pixels(image: Image.Image) -> np.ndarray:
 
 
 
-def rectified_crop(photo: Image.Image, quad: list[Point], fill: int) -> Image.Image:
+def rectified_array(photo: Image.Image, quad: list[Point], fill: int) -> np.ndarray:
     """
         Quad (clockwise from the top left) of a grayscale photo cut out and
         straightened, by the handwriting library (native/harness.c,
@@ -225,7 +258,8 @@ def rectified_crop(photo: Image.Image, quad: list[Point], fill: int) -> Image.Im
         least 4 pixels), coefficients of page.homography (LU with partial
         pivoting of reference LAPACK, the bits of numpy on the Raspberry Pi),
         Image.transform(PERSPECTIVE, BILINEAR) of Pillow, pixels outside the
-        photo of the gray level `fill`.
+        photo of the gray level `fill`. As an array of bytes (rows x columns);
+        rectified_crop: the same as an image.
     """
     if photo.mode != "L" or len(quad) != 4 or not 0 <= fill <= 255 or fill != int(fill):
         raise ValueError(f"rectified_crop of a {photo.mode} photo, {len(quad)} corners, fill {fill}")
@@ -239,12 +273,88 @@ def rectified_crop(photo: Image.Image, quad: list[Point], fill: int) -> Image.Im
     if lib.hw_rectified_crop(a.ctypes.data, photo.width, photo.height, q.ctypes.data, int(fill), out.size,
                              out.ctypes.data, size):
         raise np.linalg.LinAlgError("Singular matrix")
-    return Image.fromarray(out)
+    return out
+
+
+
+class ReducedPhoto:
+    """
+        photo.reduce(factor) of a grayscale photo, never built whole: crop()
+        cuts a quad of it (rectified_array) and computes only the reduced
+        pixels the crop reads (hw_rectified_crop_reduced: the arithmetic of
+        Image.reduce), kept for the next crops.
+    """
+    def __init__(self, photo: Image.Image, factor: int):
+        if photo.mode != "L" or factor < 1:
+            raise ValueError(f"ReducedPhoto of a {photo.mode} photo by {factor}")
+        self.photo, self.factor = photo, factor
+        self.width, self.height = (photo.width - 1) // factor + 1, (photo.height - 1) // factor + 1
+        self.cache = np.empty((self.height, self.width), np.uint8)
+        self.known = np.zeros((self.height, self.width), np.uint8)
+
+
+    def crop(self, quad: list[Point], fill: int) -> np.ndarray:
+        """ rectified_array(photo.reduce(factor), quad, fill), quad in reduced pixels. """
+        if self.factor == 1:
+            return rectified_array(self.photo, quad, fill)
+        if len(quad) != 4 or not 0 <= fill <= 255 or fill != int(fill):
+            raise ValueError(f"rectified crop of {len(quad)} corners, fill {fill}")
+        lib = native.load()
+        q = np.ascontiguousarray(quad, np.float64)
+        w, h = ctypes.c_int(), ctypes.c_int()
+        lib.hw_crop_size(q.ctypes.data, ctypes.byref(w), ctypes.byref(h))
+        out = np.empty((h.value, w.value), np.uint8)
+        size = (ctypes.c_int * 2)()
+        a = pixels(self.photo)
+        done = lib.hw_rectified_crop_reduced(a.ctypes.data, self.photo.width, self.photo.height, self.factor,
+                                             q.ctypes.data, int(fill), out.size, out.ctypes.data, size,
+                                             self.cache.ctypes.data, self.known.ctypes.data)
+        if done == 1:
+            raise np.linalg.LinAlgError("Singular matrix")
+        if done:
+            raise RuntimeError("hw_rectified_crop_reduced failed")
+        return out
+
+
+
+def rectified_crop(photo: Image.Image, quad: list[Point], fill: int) -> Image.Image:
+    """
+        rectified_array as a grayscale image, which keeps the array (read
+        only) for gray(): the crops are never modified.
+    """
+    a = rectified_array(photo, quad, fill)
+    a.flags.writeable = False
+    image = Image.fromarray(a)
+    image.hw_gray = a
+    return image
+
+
+
+def gray(image: Image.Image) -> np.ndarray:
+    """
+        Pixels of a grayscale image as a C-contiguous array of bytes: the array
+        kept by rectified_crop, without a copy, or a conversion by Pillow.
+    """
+    a = getattr(image, "hw_gray", None)
+    if a is not None and image.mode == "L" and a.shape == (image.height, image.width):
+        return a
+    return np.ascontiguousarray(np.asarray(image if image.mode == "L" else image.convert("L"), np.uint8))
 
 
 
 def sigmoid(z: np.ndarray) -> np.ndarray:
-    return 1 / (1 + np.exp(-np.clip(z, -50, 50)))
+    """
+        1 / (1 + exp(-z)), z clipped to [-50, 50], in float32 for a float32
+        array (else float64), by the handwriting library (hw_sigmoid_f,
+        hw_sigmoid: exp of hw_math.h, the expf and exp of numpy on the Pi).
+    """
+    z = np.asarray(z)
+    single = z.dtype == np.float32
+    a = np.ascontiguousarray(z, np.float32 if single else np.float64)
+    out = np.empty(a.shape, a.dtype)
+    lib = native.load()
+    (lib.hw_sigmoid_f if single else lib.hw_sigmoid)(a.ctypes.data, a.size, out.ctypes.data)
+    return out
 
 
 

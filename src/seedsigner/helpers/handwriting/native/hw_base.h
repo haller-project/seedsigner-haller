@@ -197,6 +197,37 @@ static inline double hw_mean_np(const double *a, size_t n)
     return hw_sum_np(a, n) / (double)n;
 }
 
+/* numpy 1 reduces a contiguous array through buffers of HW_NP1_BUFFER values: the pairwise sum of each buffer, added
+   in turn to 0; numpy 2 in one pairwise sum (verified with numpy 1.25.2 and 2.5.5) */
+#define HW_NP1_BUFFER 8192
+
+/* a.sum() of a contiguous float64 array, under numpy 2 (numpy2 = 1) or numpy 1 */
+static inline double hw_sum_np_v(const double *a, size_t n, int numpy2)
+{
+    if (numpy2 || n <= HW_NP1_BUFFER)
+        return hw_sum_np(a, n);
+    double acc = 0.0;
+    for (size_t i = 0; i < n; i += HW_NP1_BUFFER)
+        acc += hw_pairwise(a + i, n - i < HW_NP1_BUFFER ? n - i : HW_NP1_BUFFER);
+    return acc;
+}
+
+static inline double hw_mean_np_v(const double *a, size_t n, int numpy2)
+{
+    return hw_sum_np_v(a, n, numpy2) / (double)n;
+}
+
+/* the same in float32 (float accumulator) */
+static inline float hw_sum_f_np_v(const float *a, size_t n, int numpy2)
+{
+    if (numpy2 || n <= HW_NP1_BUFFER)
+        return 0.0f + hw_pairwise_f(a, n);
+    float acc = 0.0f;
+    for (size_t i = 0; i < n; i += HW_NP1_BUFFER)
+        acc += hw_pairwise_f(a + i, n - i < HW_NP1_BUFFER ? n - i : HW_NP1_BUFFER);
+    return acc;
+}
+
 /* ---------- order statistics of numpy ---------- */
 
 /*

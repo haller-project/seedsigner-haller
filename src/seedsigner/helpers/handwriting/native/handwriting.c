@@ -5,6 +5,7 @@
  * *-vectors.json, written by haller.vectors).
  */
 #include "handwriting.h"
+#include "hw_math.h"
 
 #include <math.h>
 #include <string.h>
@@ -1337,6 +1338,14 @@ static int checksum_ok(const int32_t *index, int n)
     return written == sha256_first_byte(bytes, entropy) >> (8 - cs);
 }
 
+/* BIP39 checksum of n word indices (below 2048), n = 3 to 24 by 3: 1 if valid, 0 if not, -1 for another n */
+int hw_bip39_checksum_ok(const int32_t *index, int n)
+{
+    if (n < 3 || n > 24 || n % 3)
+        return -1;
+    return checksum_ok(index, n);
+}
+
 typedef struct {
     double logp;
     int32_t parent, option;
@@ -1406,7 +1415,7 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
             seed[k] = words[(size_t)k * stride + e->option];
             at = e->parent;
         }
-        const double p = exp(beam[i].logp);
+        const double p = hw_exp(beam[i].logp);   /* correctly rounded, as math.exp of the reference */
         out_logp[i] = beam[i].logp;
         out_p[i] = p;
         out_valid[i] = (uint8_t)checksum_ok(seed, positions);

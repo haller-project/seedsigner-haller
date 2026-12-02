@@ -15,8 +15,9 @@ from PIL import Image
 
 from . import engine, native
 from . import settings as S
+from .boxes import gray
 from .checksum import Analysis, MIN_PLAUSIBLE_SEED, MIN_SEED_PROBABILITY
-from .decoder import number_probabilities
+from .decoder import free_reading, number_probabilities
 from .page import WordLayout, WordsNotFound
 from .preprocess import normalize_word
 from .progress import Progress
@@ -255,6 +256,9 @@ def ink_digest(ink: np.ndarray):
 
 
 def crop_key(crop: Image.Image):
+    """ Key of the caches of a crop: its mode, size and pixels (the array kept by boxes.rectified_crop if any). """
+    if crop.mode == "L":
+        return crop.mode, crop.size, gray(crop).tobytes()
     return crop.mode, crop.size, crop.tobytes()
 
 
@@ -392,7 +396,7 @@ class LayoutReader:
         if log_probs.shape[0] > native.SPACE_CLASS:
             from .decoder import merge_space
             log_probs = merge_space(log_probs)
-        fit = float(model[best[0]]) - float(log_probs.max(0).sum())
+        fit = float(model[best[0]]) - free_reading(log_probs)
         return WordReading(crop, [(words[i], float(scores[i])) for i in best],
                            frozenset(words[i] for i in best if lead[i] > 0), fit)
 

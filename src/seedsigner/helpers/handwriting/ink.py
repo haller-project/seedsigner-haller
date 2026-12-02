@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import math
 
 import numpy as np
@@ -16,7 +17,7 @@ from PIL import Image
 
 from . import native
 from . import settings as S
-from .boxes import Box, rectified_crop, row_bounds
+from .boxes import Box, ReducedPhoto, row_bounds
 from .preprocess import NUMPY_2, percentile
 
 
@@ -29,7 +30,7 @@ class InkStats:
         pixels (box with a margin of STATS_MARGIN heights above and below).
     """
     def __init__(self, image: Image.Image, det):
-        self.small = image.reduce(S.STATS_REDUCE)
+        self.small = ReducedPhoto(image, S.STATS_REDUCE)   # (reduced only where crops read it)
         self.det = det
         self.cache = {}
 
@@ -38,7 +39,7 @@ class InkStats:
         if id(box) not in self.cache:
             quad = [(x / S.STATS_REDUCE, y / S.STATS_REDUCE)
                     for x, y in self.det.to_photo(box.quad((0.0, S.STATS_MARGIN, S.STATS_MARGIN)))]
-            self.cache[id(box)] = np.asarray(rectified_crop(self.small, quad, 0), dtype=float)
+            self.cache[id(box)] = self.small.crop(quad, 0).astype(float)
         return self.cache[id(box)]
 
 
@@ -107,8 +108,8 @@ class InkReach:
         height = (np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[2] - q[1])) / 2
         r = max(1, int(height / (2 * span * S.INK_STRIP)))
         if r not in self.reduced:
-            self.reduced[r] = self.image.reduce(r) if r > 1 else self.image
-        return np.asarray(rectified_crop(self.reduced[r], [(x / r, y / r) for x, y in quad], self.fill), np.float32)
+            self.reduced[r] = ReducedPhoto(self.image, r)   # (reduced only where the strips read it)
+        return self.reduced[r].crop([(x / r, y / r) for x, y in quad], self.fill).astype(np.float32)
 
 
     def columns(self, box: Box, a0: float, a1: float, reference: tuple[float, float] | None) \
@@ -212,19 +213,15 @@ def follow_strokes(inked: np.ndarray, dark: np.ndarray, first: int, last: int, g
     """
         (first, last) inked columns reached from [first, last] going outward
         while inked columns follow one another at most `gap` columns apart,
-        never across a dark column.
+        never across a dark column. By the handwriting library
+        (hw_follow_strokes).
     """
-    j = last + 1
-    while j < len(inked) and j - last <= gap and not dark[j]:
-        if inked[j]:
-            last = j
-        j += 1
-    j = first - 1
-    while j >= 0 and first - j <= gap and not dark[j]:
-        if inked[j]:
-            first = j
-        j -= 1
-    return first, last
+    a, d = np.ascontiguousarray(inked, np.uint8), np.ascontiguousarray(dark, np.uint8)
+    if a.shape != d.shape or a.ndim != 1:
+        raise ValueError(f"follow_strokes of columns {a.shape} and {d.shape}")
+    out = (ctypes.c_int * 2)()
+    native.load().hw_follow_strokes(a.ctypes.data, d.ctypes.data, len(a), int(first), int(last), float(gap), out)
+    return out[0], out[1]
 
 
 

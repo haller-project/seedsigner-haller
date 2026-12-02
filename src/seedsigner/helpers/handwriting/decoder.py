@@ -186,3 +186,19 @@ def number_probabilities(log_probs: np.ndarray, count: int) -> np.ndarray:
     out = np.empty(count, np.float64)
     lib.hw_number_probabilities(lp.ctypes.data, lp.shape[0], lp.shape[1], count, work.ctypes.data, out.ctypes.data)
     return out
+
+
+
+def free_reading(log_probs: np.ndarray) -> float:
+    """
+        Log-likelihood of the free reading of reader outputs (classes,
+        frames): the best class at each frame, summed (log_probs.max(0).sum(),
+        in the type of the outputs). By the handwriting library for float32
+        outputs (hw_free_reading), numpy for others (tests).
+    """
+    if log_probs.dtype != np.float32:
+        return float(log_probs.max(0).sum())
+    from .preprocess import NUMPY_2
+    lp = np.ascontiguousarray(log_probs)
+    work = np.empty(lp.shape[1] + 1, np.float32)
+    return float(native.load().hw_free_reading(lp.ctypes.data, lp.shape[0], lp.shape[1], NUMPY_2, work.ctypes.data))

@@ -1,9 +1,7 @@
 """
     The C ports of the harness give the results of the Python or numpy code
-    they replace, bit for bit: seed analysis (checksum.NATIVE_BEAM), word
-    normalization and percentiles (preprocess.NATIVE_PREPROCESS), on random
-    inputs that cover their branches (ties, confirmed words, 12 to 24 words,
-    ruled lines, faint ink, constant arrays). Pages read whole with both
+    they replace, bit for bit: word normalization and percentiles (preprocess.NATIVE_PREPROCESS), on random
+    inputs that cover their branches (ruled lines, faint ink, constant arrays). Pages read whole with both
     settings: test_handwriting_regression.py (cases with same_without_native).
 """
 import random
@@ -21,39 +19,6 @@ def library_has(name):
         return hasattr(native.load(), name)
     except native.LibraryNotBuilt:
         return False
-
-
-def analysis_signature(a, readings):
-    return (a.mnemonic, a.status, a.confidence, a.uncertain, a._valid, getattr(a, "_beam_p", None),
-            getattr(a, "_total", None), [a.word_probability(k, w) for k, r in enumerate(readings) for w, _ in r],
-            [a.options(k, 4) for k in range(len(readings))])
-
-
-def test_seed_analysis_same_as_python():
-    if not library_has("hw_seed_beam"):
-        pytest.skip("library without hw_seed_beam")
-    from embit.bip39 import WORDLIST
-    from seedsigner.helpers.handwriting import checksum
-    rng = random.Random(1)
-    for _ in range(300):
-        n = rng.choice([12, 12, 15, 18, 21, 24])
-        readings = []
-        for k in range(n):
-            words = rng.sample(WORDLIST, 30)
-            sharp = rng.choice([0.3, 1, 3, 10, 30])
-            scores = sorted([rng.gauss(0, sharp) for _ in words], reverse=True)
-            if rng.random() < 0.1:
-                scores = [0.0] * 30
-            if rng.random() < 0.05:
-                words, scores = words[:1], [0.0]
-            readings.append(list(zip(words, scores)))
-        try:
-            checksum.NATIVE_BEAM = False
-            expected = analysis_signature(checksum.Analysis(readings), readings)
-            checksum.NATIVE_BEAM = True
-            assert analysis_signature(checksum.Analysis(readings), readings) == expected
-        finally:
-            checksum.NATIVE_BEAM = True
 
 
 def lines(count, seed=1):

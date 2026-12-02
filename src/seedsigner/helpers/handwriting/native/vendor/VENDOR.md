@@ -1,0 +1,102 @@
+# Third-party sources of the reader library (BIP32 fingerprint), copied without change
+
+No cryptographic primitive is written by hand.
+
+| Library | Origin | Version | Commit | License |
+|---|---|---|---|---|
+| libsecp256k1 | https://github.com/bitcoin-core/secp256k1 | v0.8.0 | 6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d | MIT (secp256k1/COPYING) |
+| trezor-crypto | https://github.com/trezor/trezor-firmware, folder crypto/ | core/v2.13.1 | 4289e23b317e98ab6a5e8237723e0cd57f44934c | MIT (trezor-crypto/LICENSE) |
+
+Build (compiler options only): libsecp256k1 with ECMULT_WINDOW_SIZE=2 (smallest table for the verification
+of signatures: only the multiplication by the generator is used) and without optional module.
+
+## SHA-256 of the files
+
+```
+a735999c7e5649df6fcda6fb06ab97435851c392b1b93494ae8725f37441632f  ./secp256k1/COPYING
+ad314d14cb79a79d4113862f21e0deccf37962db7811c801dab2899f91dd8222  ./secp256k1/include/secp256k1_ecdh.h
+620db468b1c13968946e9f404ceb59a3f11c895603bf1dcd3399567d7bf10e99  ./secp256k1/include/secp256k1_ellswift.h
+7c3468c9fd192ad152c5cf042cb44938961d752fcf19966123ce6a5e3fd31637  ./secp256k1/include/secp256k1_extrakeys.h
+b20af3448985fa64e61b07cc9937f23f873e40e38a6cde169ad4ee4af55cd830  ./secp256k1/include/secp256k1.h
+b7e7772dfc78585dac1d7c2921a44dc62b3aec92df50818fdf985eaeb88139ae  ./secp256k1/include/secp256k1_musig.h
+b7283d4cc9c13bb2572dc92e69cea76f3270403baf5748ea4d91a1064b951b85  ./secp256k1/include/secp256k1_preallocated.h
+3b2efb3ccf53e9f1bce93a4afae31946585958d5cba3b38fdfb1eea4c6ce2622  ./secp256k1/include/secp256k1_recovery.h
+9b72c2199046d815df533d61a0287c1f4ca73cdef2195666c0c57d284e0c84cc  ./secp256k1/include/secp256k1_schnorrsig.h
+70b073de4d41c4ce33b723bd10ed46453d23ea5c41b0a4a034c0d0988a56da8c  ./secp256k1/include/secp256k1_silentpayments.h
+cc875f356cc8f7f272def71f7d7261e44cc27a18a5b668cd8192c84d238e4e68  ./secp256k1/src/assumptions.h
+575fc51f87564f46856959f88753b37b3c4c1f09c772e7f43a5d59c68f24e9c9  ./secp256k1/src/bench.h
+f367089bffa53b8998047de2f718f75d627dad549a1e5dc2a9ce9ab9f581ffe8  ./secp256k1/src/checkmem.h
+f97753416b0971133ad9d8acf9af02259931d0285a0333a9753201a353070ef6  ./secp256k1/src/ecdsa.h
+883ad9ac4dfa224a1cc97bc2a4cc09b1078545a1632917dac2524a18ba4e53ee  ./secp256k1/src/ecdsa_impl.h
+cf511599285faecd27ace6191eca3945d85bc852b11076a1b1727759a6b03056  ./secp256k1/src/eckey.h
+4d327c593520c3f60f7b86d407df0870c26cf58037e4156ba8f92258304fd6b6  ./secp256k1/src/eckey_impl.h
+5a8ce69b18d777c3ad608ef173fd6a47c75b9c37bc6801f19ca4c44eb4b9f8f6  ./secp256k1/src/ecmult_compute_table.h
+6082339f616cd5a628300df24e66353c1374a117e24ddd474fe6151dbc620d60  ./secp256k1/src/ecmult_compute_table_impl.h
+4705e7baabcbf8fd1853f8cef45a7f6a3075b98925d91cc209afda2c956942ba  ./secp256k1/src/ecmult_const.h
+07238bcf17c3292bb8198f7f37baf068bdc9a6a57f843c439e220eb08f400607  ./secp256k1/src/ecmult_const_impl.h
+51eb54b0cb7b49b25cf751efb2799322d73c97bc9bdd2a263feff2d2d6eeff9f  ./secp256k1/src/ecmult_gen_compute_table.h
+9ae524743bb5871bff7e41e48b61218336b1919769132aafa944283ef1bb88f2  ./secp256k1/src/ecmult_gen_compute_table_impl.h
+b15359caff9a96a348d23305b20b6b0f24d667d2614e3e078b0749e3aaedeb75  ./secp256k1/src/ecmult_gen.h
+a97fb72b41a12644520c09e9290346e7bd52c48492a74d6c90613e869163f88b  ./secp256k1/src/ecmult_gen_impl.h
+1e87f35efb7e7e5b6ea1d6ec22bbaeab33ccd4eacc41a9092ee518ece9237ced  ./secp256k1/src/ecmult.h
+ce70d26cb987c9bb2a2477389459437fc2831546c9c14404b58cf7ed07f32cc1  ./secp256k1/src/ecmult_impl.h
+ba9a43b62e7e70e6e18af2787bd01dfc3a57fea527cf8ad0333194211ac7d7de  ./secp256k1/src/field_10x26.h
+4c23a9466b333a49e2a974f3472cec8a5379fcd69fb8ff2ebc76d1aafd444784  ./secp256k1/src/field_10x26_impl.h
+cbaa91c253ba84d99efcd334c7a39906c164d5edf3cde81200a44a606205cdce  ./secp256k1/src/field_5x52.h
+2c42559c21f23ca02848b76b29c5a2aca36d2fd932b902adfc9ba755ff850f6c  ./secp256k1/src/field_5x52_impl.h
+9f3071c7da547b94e0e6eabe0dbedc42535ea7c470f1dc891d0a24aa5d19dcf7  ./secp256k1/src/field_5x52_int128_impl.h
+4a044d83637686a021448c152bcef029337af9c53ce5d70983b73fa450b58ffc  ./secp256k1/src/field.h
+a0ffc1e76ae4087ecb0a38bff62924710c5094ba9a209aeadc73a291b2f7b2af  ./secp256k1/src/field_impl.h
+f5f85b79a0c1659bf0a85ff199844b60fc2ace13d46c15fcac518e1db0ee1fb0  ./secp256k1/src/group.h
+f55f65b95486c79ab44b55a767fb0879b27983a119757f9207b3c367478ff29e  ./secp256k1/src/group_impl.h
+4a30c765a9bd49b57bba6a0879fdea66f915f606e6f9f4c92abf580668d50999  ./secp256k1/src/hash.h
+e7d20d64807cda921dbb816fdc80085287272a718cc5f97c15720449317196d2  ./secp256k1/src/hash_impl.h
+220cb669835d34c252598ecff860c93edda337a9f8c2fc07b2b6cead7d48b284  ./secp256k1/src/hsort.h
+2861489c01b927b27d99efe173799a812434748b4addd30d102187ce4f3b66a9  ./secp256k1/src/hsort_impl.h
+89ac5d91d64f857038d063dd70eec4b29b4f32aa218c790fe049137c347186cb  ./secp256k1/src/int128.h
+5683c02dfc495639da259d80624711c1c449bbaee6186729e399e713a28b4719  ./secp256k1/src/int128_impl.h
+b4c52c7ff091083f5eca9879b98641c7a38356a3c5321cbcc22ae1573e7711e1  ./secp256k1/src/int128_native.h
+ecaafefadbde3db034d4f44678096833d2d113fd21b4ff7044095b6153ec03a8  ./secp256k1/src/int128_native_impl.h
+0733b3a65719a1e9a8fb3564c71a38f2f31ca3522f40087d536dba90361b66e7  ./secp256k1/src/int128_struct.h
+0b4e2200327f5357078ba43b0e0514c58c2b1eb217b87ebc14d95efb913b5be2  ./secp256k1/src/int128_struct_impl.h
+774887ccd462b145434d1d6b9ae9455aa3618e791544a2b61267e18931d5010d  ./secp256k1/src/modinv32.h
+befe02af7099a871677c7b05a81302dff5a4dc1d59f19b20bcb58cc28e096112  ./secp256k1/src/modinv32_impl.h
+b71cf177d768beac28fcb4f0ef545aafaad16ad0f275c70ee4c60b5f7549ac41  ./secp256k1/src/modinv64.h
+1254dc7ea941fc4d4ef0a85eed80db58d9e2647a8b8d19238d6afc048d63764d  ./secp256k1/src/modinv64_impl.h
+1fba19c482de09f566ed9e7bf6a526e4edb59a1cf38218e3ab413000a0e0deda  ./secp256k1/src/precomputed_ecmult.c
+c0a7af0884b7b07962be67e9da674e0d75a8d412d116153b8eae2a9e5527d401  ./secp256k1/src/precomputed_ecmult_gen.c
+8f514bed441bccf7e34ff05ff49d3a44e9395519a8fdcf176e6aeab7b5dbd5fc  ./secp256k1/src/precomputed_ecmult_gen.h
+d792b8a49759deff5f1e4092558fa9ae11d24e02695e44bee63a8f0ba8e18503  ./secp256k1/src/precomputed_ecmult.h
+42aed583b28bda7982c54a6f63e50c0ae5f9c27d5f66d92ec6bf6c90e765735a  ./secp256k1/src/scalar_4x64.h
+92bc1023ee0e53cbd955a779b2f70d8b29bdc51ca02b61f23dda7054455264de  ./secp256k1/src/scalar_4x64_impl.h
+0614cea113aea88a47ef3b2ba8167722e850d7b2a696a4f16b03ec9a320ef1d6  ./secp256k1/src/scalar_8x32.h
+19ad58cb2a3699c979ee2baf072586302ff2b3a7cfe59c7bd91c5c01120e8727  ./secp256k1/src/scalar_8x32_impl.h
+4e9622fb9b90e971ee40f1f5b7598fc5067870512db1ace4241333d1329e856b  ./secp256k1/src/scalar.h
+6ba654bd4edc0349d1d7f1dfc25ba2d73dd9f2ecdca8078e384bf7b7837d663f  ./secp256k1/src/scalar_impl.h
+3cab20db10224ff85ee7c6d975d2968c1370ed8e96ea26b94650f6e2bac31ac4  ./secp256k1/src/scalar_low.h
+188ea86c20ada218798c558fed63f0ed6267e3cf5ee7e79be2db07cc8584c064  ./secp256k1/src/scalar_low_impl.h
+4af5e1ff665c0418bcc5b1c2de954e7b377f9bdfdd4309e0296938918fac11ef  ./secp256k1/src/scratch.h
+294a55d429fa4cc9dec46ade345bbb2bfdff4055eb1cbf1ba6168a23e5e74db6  ./secp256k1/src/scratch_impl.h
+c9eff089d8cd7c5b3a843bf5ca1cc9d3fdac3a4a84b7d446e5a53e2bbd0d712a  ./secp256k1/src/secp256k1.c
+2eda8afb246812b36e9761977c93ed75a95e1ccfbdab1c31ffba4986b937335e  ./secp256k1/src/selftest.h
+716ca2566258ae09b04e27df76d2c2c5d3c1614a891461fdf0e5aa126d0cf819  ./secp256k1/src/testrand.h
+1dda83d9d288abbd92eb04b2d7f6d7d2e0a489afda8fe2e65bffca74fdf02cc3  ./secp256k1/src/testrand_impl.h
+d7bcac998247023f3040357e701d80e1e23868714aa58a8f38b0f55596781dc3  ./secp256k1/src/tests_common.h
+5a780fc16fcd8549ea4774d15beb2d36c6ad9a2ca7180dd95f84199a2863d1ff  ./secp256k1/src/testutil.h
+650eac2b31c6eedd961023f339332136a4c1cf72e06bab05431645acdc1a1510  ./secp256k1/src/unit_test.h
+1ae020ca4feba019413b549de263e7c07c656fa1f9edd6b63cc563943ae4097b  ./secp256k1/src/util.h
+d47d4a58f40157ab2a298151f366c5ebec8f7a1e7aaba88e36b530b1c01584ca  ./secp256k1/src/util_local_visibility.h
+496a5a80346a0fb48ef3fbf53c0da2b69399e1de224d67962342657a9dfd77d1  ./trezor-crypto/byte_order.h
+ef44ae6fb924e2aa975e58789603e59399f9383887d3eda55e6920d23c627e24  ./trezor-crypto/hmac.c
+268e806610171b276d5e9bfb2fab84e825782b755eb62500c77ee812e50d4026  ./trezor-crypto/hmac.h
+7f9bd155903ca4266c19784715d1a274221fa67f268aae4d827c76491529abc0  ./trezor-crypto/LICENSE
+2f014e8d03420b42fb7b9df39f9150a33ac96d1c48a065f5a908a967561bca02  ./trezor-crypto/memzero.c
+ffec031a236dde8df1c0b95cd0c3bd28ca046f6dc62faff36be8401ba82b214a  ./trezor-crypto/memzero.h
+762e3f5cf352740183330743d52e8f7aa977797038f97a3c0d8b88ff98074b1a  ./trezor-crypto/options.h
+8482559322823c26ba3676eb281f229d4b0fc9d0cf22f9271629a1b8eef89736  ./trezor-crypto/pbkdf2.c
+8dfb7eea8ee9e0f99ff875a16d7fec538518227fbaa71fb0b9efc9a18b4e0483  ./trezor-crypto/pbkdf2.h
+819dbc7aa10c919feb7ede7aca303abd561379e5f816f680aab87a06f7181b7d  ./trezor-crypto/ripemd160.c
+1c9cafb5cb0444ae815c138801252c6f0ffe3306e85180d952ff21be943b0305  ./trezor-crypto/ripemd160.h
+4e0a22b05988882a1f857084fc6c5a0731a115f5637e9946f65ccd23f361e24a  ./trezor-crypto/sha2.c
+acc5ba73f3ca604ebbaa34651d254eee7eaab808198ce60c42c015e723d9a656  ./trezor-crypto/sha2.h
+```

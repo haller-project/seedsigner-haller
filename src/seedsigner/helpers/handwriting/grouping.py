@@ -10,13 +10,15 @@
 """
 from __future__ import annotations
 
+import ctypes
 import math
 
 import numpy as np
 
-from . import page
+from . import native, page
 from . import settings as S
 from .boxes import Box, copies, covers, median_height, stacked
+from .preprocess import NUMPY_2
 
 Columns = list  # list[list[Box]]: columns of lines, top to bottom
 
@@ -35,30 +37,32 @@ def group_lines(boxes: list[Box]) -> Columns:
     """
         Columns of lines, lines top to bottom: boxes merged (in place) when on
         the same line and not stacked; columns separated by an empty corridor
-        of COLUMN_GAP heights.
+        of COLUMN_GAP heights. By the handwriting library (hw_group_lines),
+        which replays the merges on the fields of the boxes; the merged boxes
+        get their new fields here, as Box.merge would have set them.
     """
     if not boxes:
         return []
-    h = median_height(boxes)
-    spans = sorted((b.a0, b.a1) for b in boxes)
-    columns, (s0, s1) = [], spans[0]
-    for a0, a1 in spans[1:]:
-        if a0 - s1 > S.COLUMN_GAP * h:
-            columns.append((s0, s1))
-            s0, s1 = a0, a1
-        else:
-            s1 = max(s1, a1)
-    columns.append((s0, s1))
-    out = []
-    for c0, c1 in columns:
-        lines = []
-        for b in sorted((b for b in boxes if c0 <= b.middle <= c1), key=lambda b: b.c):
-            gap = abs(b.c - lines[-1].c) if lines else math.inf
-            if gap < S.SAME_WORD * max(h, b.h) or (gap < S.SAME_LINE * max(h, b.h) and not stacked(lines[-1], b)):
-                lines[-1].merge(b)
-            else:
-                lines.append(b)
-        out.append(lines)
+    n = len(boxes)
+    f = np.array([(b.a0, b.a1, b.c, b.h) for b in boxes], np.float64).T.copy()
+    px = np.array([b.pixels for b in boxes], np.int64)
+    before = px.copy()
+    heads, lengths = np.empty(n * n + 1, np.int32), np.empty(n, np.int32)
+    work = np.empty(32 * n + 64, np.uint8)
+    lib = native.load()
+    count = lib.hw_group_lines(n, f[0].ctypes.data, f[1].ctypes.data, f[2].ctypes.data, f[3].ctypes.data,
+                               px.ctypes.data, S.COLUMN_GAP, S.SAME_WORD, S.SAME_LINE, heads.ctypes.data,
+                               lengths.ctypes.data, work.ctypes.data, work.nbytes)
+    if count < 0:
+        raise RuntimeError("hw_group_lines failed")
+    a0, a1, c, h, pixels = f[0].tolist(), f[1].tolist(), f[2].tolist(), f[3].tolist(), px.tolist()
+    for i in np.nonzero(px != before)[0].tolist():   # boxes that took others in (Box.merge)
+        b = boxes[i]
+        b.a0, b.a1, b.c, b.h, b.pixels = a0[i], a1[i], c[i], h[i], pixels[i]
+    out, at = [], 0
+    for length in lengths[:count].tolist():
+        out.append([boxes[k] for k in heads[at:at + length].tolist()])
+        at += length
     return out
 
 
@@ -69,12 +73,18 @@ def rows_across(boxes: list[Box], h: float) -> list[list[Box]]:
         the row above it if it is within SAME_LINE heights of its mean center
         line.
     """
-    rows = []
-    for b in sorted(boxes, key=lambda b: b.c):
-        if rows and abs(b.c - np.mean([x.c for x in rows[-1]])) < S.SAME_LINE * max(h, b.h):
-            rows[-1].append(b)
-        else:
-            rows.append([b])
+    ordered = sorted(boxes, key=lambda b: b.c)
+    if not ordered:
+        return []
+    # by the handwriting library (hw_rows_across): the mean of a row as numpy computes it
+    c = np.ascontiguousarray([b.c for b in ordered], np.float64)
+    bh = np.ascontiguousarray([b.h for b in ordered], np.float64)
+    row = np.empty(len(ordered), np.int32)
+    count = native.load().hw_rows_across(c.ctypes.data, bh.ctypes.data, len(ordered), float(h), S.SAME_LINE,
+                                         NUMPY_2, row.ctypes.data)
+    rows = [[] for _ in range(count)]
+    for b, r in zip(ordered, row.tolist()):
+        rows[r].append(b)
     return rows
 
 
@@ -82,16 +92,29 @@ def rows_across(boxes: list[Box], h: float) -> list[list[Box]]:
 def split_row(row: list[Box], gap: float, h: float) -> list[Box]:
     """
         Boxes of a row along the text, merged (in place) into pieces unless
-        separated by more than `gap` heights `h` or stacked.
+        separated by more than `gap` heights `h` or stacked. By the
+        handwriting library (hw_split_row), the merged boxes getting their new
+        fields here.
     """
-    row = sorted(row, key=lambda b: b.a0)
-    merged = [row[0]]
-    for b in row[1:]:
-        if b.a0 - merged[-1].a1 > gap * h or stacked(merged[-1], b):
-            merged.append(b)
-        else:
-            merged[-1].merge(b)
-    return merged
+    return _merged(row, lambda lib, n, f, px, heads, work: lib.hw_split_row(
+        n, f[0].ctypes.data, f[1].ctypes.data, f[2].ctypes.data, f[3].ctypes.data, px.ctypes.data, float(gap),
+        float(h), heads.ctypes.data, work.ctypes.data))
+
+
+
+def _merged(boxes: list[Box], run) -> list[Box]:
+    """ The boxes heading the groups of `boxes` made by `run` (a function of the library merging their fields in
+    place), the merged ones updated as Box.merge does. """
+    n = len(boxes)
+    f = np.array([(b.a0, b.a1, b.c, b.h) for b in boxes], np.float64).reshape(n, 4).T.copy()
+    px = np.array([b.pixels for b in boxes], np.int64)
+    before = px.copy()
+    heads, work = np.empty(n + 1, np.int32), np.empty(2 * n + 1, np.int32)
+    count = run(native.load(), n, f, px, heads, work)
+    for i in np.nonzero(px != before)[0].tolist():
+        boxes[i].a0, boxes[i].a1, boxes[i].c, boxes[i].h, boxes[i].pixels = \
+            float(f[0, i]), float(f[1, i]), float(f[2, i]), float(f[3, i]), int(px[i])
+    return [boxes[k] for k in heads[:count].tolist()]
 
 
 
@@ -108,22 +131,29 @@ def grid_columns(boxes: list[Box]) -> Columns | None:
         GRID_WORD_GAP heights. Every row holds the same number m >= 2 of words
         except a shorter last row, at least MIN_GRID_ROWS_SHARE of them in
         full, and the columns do not overlap along the rows. None otherwise.
+        By the handwriting library (hw_grid_columns), on copies of the boxes.
     """
     if len(boxes) < 4:
         return None
     boxes = copies(boxes)
-    h = median_height(boxes)
-    words = [split_row(row, S.GRID_WORD_GAP, h) for row in rows_across(boxes, h)]
-    m = max(len(r) for r in words)
-    if m < 2 or len(words) < 2:
+    n = len(boxes)
+    f = np.array([(b.a0, b.a1, b.c, b.h) for b in boxes], np.float64).T.copy()
+    px = np.array([b.pixels for b in boxes], np.int64)
+    before = px.copy()
+    cells, rows = np.empty(n * n + 1, np.int32), ctypes.c_int32()
+    work = np.empty(56 * n + 128, np.uint8)
+    m = native.load().hw_grid_columns(n, f[0].ctypes.data, f[1].ctypes.data, f[2].ctypes.data, f[3].ctypes.data,
+                                      px.ctypes.data, S.GRID_WORD_GAP, S.MIN_GRID_ROWS_SHARE, S.SAME_LINE, NUMPY_2,
+                                      cells.ctypes.data, ctypes.byref(rows), work.ctypes.data, work.nbytes)
+    if m < 0:
+        raise RuntimeError("hw_grid_columns failed")
+    if m == 0:
         return None
-    if any(len(r) != m for r in words[:-1]) or sum(len(r) == m for r in words) < S.MIN_GRID_ROWS_SHARE * len(words):
-        return None
-    starts = [np.median([r[j].a0 for r in words if j < len(r)]) for j in range(m)]
-    ends = [np.median([r[j].a1 for r in words if j < len(r)]) for j in range(m)]
-    if any(starts[j + 1] <= ends[j] - 0.5 * h for j in range(m - 1)):
-        return None
-    return [[r[j] for r in words if j < len(r)] for j in range(m)]
+    for k in np.nonzero(px != before)[0].tolist():
+        boxes[k].a0, boxes[k].a1, boxes[k].c, boxes[k].h, boxes[k].pixels = \
+            float(f[0, k]), float(f[1, k]), float(f[2, k]), float(f[3, k]), int(px[k])
+    grid = cells[:rows.value * m].reshape(rows.value, m).tolist()
+    return [[boxes[r[j]] for r in grid if r[j] >= 0] for j in range(m)]
 
 
 
@@ -137,85 +167,43 @@ def aligned_columns(boxes: list[Box]) -> Columns | None:
         than ALIGNMENT heights apart forming one place; every row fills the
         same number m >= 2 of columns except a shorter last row, and the words
         of each column are at least MIN_WORD_LENGTH heights long (a column of
-        numbers apart from their words is not a column of words). None
-        otherwise.
+        numbers apart from their words is not a column of words). A piece
+        running over the start of the next column is cut there (Box.part).
+        None otherwise. By the handwriting library (hw_aligned_columns), on
+        copies of the boxes.
     """
     if len(boxes) < 4:
         return None
     boxes = copies(boxes)
-    h = median_height(boxes)
-    rows = rows_across(boxes, h)
-    if len(rows) < 2:
+    n = len(boxes)
+    cap = n * (n + 2) + 8
+    f = np.zeros((4, cap), np.float64)
+    f[:, :n] = np.array([(b.a0, b.a1, b.c, b.h) for b in boxes], np.float64).T
+    px = np.zeros(cap, np.int64)
+    px[:n] = [b.pixels for b in boxes]
+    before = px[:n].copy()
+    origin = np.empty(cap, np.int32)
+    cells, rows, records = np.empty(n * cap + 1, np.int32), ctypes.c_int32(), ctypes.c_int32()
+    work = np.empty(96 * cap + 16 * n + 256, np.uint8)
+    f0, f1, f2, f3 = (np.ascontiguousarray(f[k]) for k in range(4))
+    m = native.load().hw_aligned_columns(n, cap, f0.ctypes.data, f1.ctypes.data, f2.ctypes.data, f3.ctypes.data,
+                                         px.ctypes.data, origin.ctypes.data, S.PIECE_GAP, S.ALIGNMENT,
+                                         S.MIN_GRID_ROWS_SHARE, S.MIN_CUT_LENGTH, S.MIN_WORD_LENGTH, S.SAME_LINE,
+                                         NUMPY_2, cells.ctypes.data, ctypes.byref(rows), ctypes.byref(records),
+                                         work.ctypes.data, work.nbytes)
+    if m < 0:
+        raise RuntimeError("hw_aligned_columns failed")
+    if m == 0:
         return None
-    pieces = [split_row(row, S.PIECE_GAP, h) for row in rows]
-    starts = sorted((p.a0, i) for i, row in enumerate(pieces) for p in row)
-    clusters, current = [], [starts[0]]
-    for a, i in starts[1:]:
-        if a - current[-1][0] <= S.ALIGNMENT * h:
-            current.append((a, i))
-        else:
-            clusters.append(current)
-            current = [(a, i)]
-    clusters.append(current)
-    columns = [min(a for a, _ in c) for c in clusters if len({i for _, i in c}) >= S.MIN_GRID_ROWS_SHARE * len(rows)]
-    if len(columns) < 2:
-        return None
-    # a piece running over the start of the next column (a word of the left column merged with the number and the
-    # word written against it) is cut there: the left part ends halfway between the usual end of the words of its
-    # column and the start of the next one, the right part starts with the words of the next column
-    for j in range(1, len(columns)):
-        ends = [p.a1 for row in pieces for p in row
-                if columns[j - 1] - S.ALIGNMENT * h <= p.a0 <= columns[j - 1] + S.ALIGNMENT * h and p.a1 < columns[j]]
-        if not ends:
-            continue
-        cut = (float(np.median(ends)) + columns[j]) / 2
-        for r, row in enumerate(pieces):
-            out = []
-            for p in row:
-                if p.a0 < cut - S.MIN_CUT_LENGTH * h and p.a1 > columns[j] + S.MIN_CUT_LENGTH * h:
-                    out += [p.part(p.a0, cut), p.part(columns[j], p.a1)]
-                else:
-                    out.append(p)
-            pieces[r] = out
-    grid = []
-    for row in pieces:
-        cells = {}
-        for p in row:
-            j = max([j for j, a in enumerate(columns) if a <= p.a0 + S.ALIGNMENT * h], default=0)
-            if j in cells:
-                cells[j].merge(p)
-            else:
-                cells[j] = p
-        grid.append(cells)
-    m = len(columns)
-    full = [sorted(cells) == list(range(m)) for cells in grid]
-    last = grid[-1]
-    if not all(full[:-1]) or not (full[-1] or sorted(last) == list(range(len(last)))):
-        return None
-    out = [[cells[j] for cells in grid if j in cells] for j in range(m)]
-    if any(np.median([b.a1 - b.a0 for b in column]) < S.MIN_WORD_LENGTH * h for column in out):
-        return None
-    return out
-
-
-
-def chained_rows(boxes: list[Box], h: float) -> list[list[Box]]:
-    """
-        Rows of boxes followed from one box to the next along the text: each
-        box, from the start of the rows, joins the row whose last box is
-        nearest across the text, within SAME_LINE heights (a slanted row
-        drifts across the text more than SAME_LINE heights from start to end,
-        never between two neighbouring words). Rows top to bottom.
-    """
-    rows = []
-    for b in sorted(boxes, key=lambda b: b.a0):
-        near = [(abs(b.c - row[-1].c), k) for k, row in enumerate(rows)
-                if abs(b.c - row[-1].c) < S.SAME_LINE * max(h, b.h) and not stacked(row[-1], b)]
-        if near:
-            rows[min(near)[1]].append(b)
-        else:
-            rows.append([b])
-    return sorted(rows, key=lambda row: float(np.mean([b.c for b in row])))
+    objects = list(boxes)
+    for r in range(n, records.value):   # pieces cut (Box.part: copies of the box they come from)
+        objects.append(boxes[int(origin[r])].copy())
+    changed = set(np.nonzero(px[:n] != before)[0].tolist()) | set(range(n, records.value))
+    for r in changed:
+        o = objects[r]
+        o.a0, o.a1, o.c, o.h, o.pixels = float(f0[r]), float(f1[r]), float(f2[r]), float(f3[r]), int(px[r])
+    grid = cells[:rows.value * m].reshape(rows.value, m).tolist()
+    return [[objects[row[j]] for row in grid if row[j] >= 0] for j in range(m)]
 
 
 
@@ -227,22 +215,37 @@ def row_words(boxes: list[Box], chained: bool = False) -> list[list[Box]] | None
         heights, read left to right, row after row. Every row but the last
         holds at least MIN_ROW_WORDS words and every word is at least
         MIN_ROW_WORD_LENGTH heights long. The rows, as lists of words, or None.
-        With `chained`, the rows are followed from box to box (chained_rows,
-        slanted rows close to each other) and every box is a word.
+        With `chained`, the rows are followed from box to box (each box, from
+        the start of the rows, joins the row whose last box is nearest across
+        the text, within SAME_LINE heights and not stacked: slanted rows close
+        to each other; rows top to bottom) and every box is a word. By the
+        handwriting library (hw_row_words), on copies of the boxes.
     """
     if len(boxes) < S.MIN_ROW_WORDS:
         return None
     boxes = copies(boxes)
-    h = median_height(boxes)
-    if chained:
-        words = [sorted(row, key=lambda b: b.a0) for row in chained_rows(boxes, h)]
-    else:
-        words = [split_row(row, S.GRID_WORD_GAP, h) for row in rows_across(boxes, h)]
-    if any(len(r) < S.MIN_ROW_WORDS for r in words[:-1]):
+    n = len(boxes)
+    f = np.array([(b.a0, b.a1, b.c, b.h) for b in boxes], np.float64).T.copy()
+    px = np.array([b.pixels for b in boxes], np.int64)
+    before = px.copy()
+    words, lengths = np.empty(n + 1, np.int32), np.empty(n + 1, np.int32)
+    work = np.empty(4 * n * n + 64 * n + 256, np.uint8)
+    rows = native.load().hw_row_words(n, f[0].ctypes.data, f[1].ctypes.data, f[2].ctypes.data, f[3].ctypes.data,
+                                      px.ctypes.data, bool(chained), S.MIN_ROW_WORDS, S.MIN_ROW_WORD_LENGTH,
+                                      S.GRID_WORD_GAP, S.SAME_LINE, NUMPY_2, words.ctypes.data, lengths.ctypes.data,
+                                      work.ctypes.data, work.nbytes)
+    if rows < 0:
+        raise RuntimeError("hw_row_words failed")
+    if rows == 0:
         return None
-    if any(b.a1 - b.a0 < S.MIN_ROW_WORD_LENGTH * h for r in words for b in r):
-        return None
-    return words
+    for k in np.nonzero(px != before)[0].tolist():
+        boxes[k].a0, boxes[k].a1, boxes[k].c, boxes[k].h, boxes[k].pixels = \
+            float(f[0, k]), float(f[1, k]), float(f[2, k]), float(f[3, k]), int(px[k])
+    out, at = [], 0
+    for length in lengths[:rows].tolist():
+        out.append([boxes[k] for k in words[at:at + length].tolist()])
+        at += length
+    return out
 
 
 

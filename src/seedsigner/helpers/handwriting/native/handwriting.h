@@ -203,6 +203,9 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
  * positions x stride, added in the order of the combinations.
  * work: hw_seed_beam_work_size(positions, stride, width) bytes.
  */
+/* BIP39 checksum of n word indices (below 2048), n = 3 to 24 by 3: 1 if valid, 0 if not, -1 for another n */
+int hw_bip39_checksum_ok(const int32_t *index, int n);
+
 size_t hw_seed_beam_work_size(int positions, int stride, int width);
 int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t *words, const double *logq,
                  int width, double max_log_ratio, double *out_logp, double *out_p, int32_t *out_options,

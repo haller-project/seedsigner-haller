@@ -97,6 +97,14 @@ class WordSettings(ctypes.Structure):
 
 
 
+class AnalysisSettings(ctypes.Structure):
+    """ hw_analysis_settings of harness.h: the constants of checksum.py. """
+    _fields_ = [("max_readings", ctypes.c_int), ("width", ctypes.c_int), ("compensated", ctypes.c_int)] + \
+        [(n, ctypes.c_double) for n in ("min_alternative", "max_log_ratio", "min_confident_word",
+                                        "min_seed_probability", "min_plausible_seed")]
+
+
+
 class InkSettings(ctypes.Structure):
     """ hw_ink_settings of harness.h: the settings of ink.InkReach.columns. """
     _fields_ = [("numpy2", ctypes.c_int)] + [(n, ctypes.c_double) for n in
@@ -232,6 +240,136 @@ def load() -> ctypes.CDLL:
             lib.hw_ink_columns.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 6 + [ctypes.POINTER(InkSettings),
                                                                                     ctypes.c_void_p, ctypes.c_size_t] \
                 + [ctypes.c_void_p] * 3
+        if hasattr(lib, "hw_component_pixels"):   # detector.components, boxes.sigmoid
+            lib.hw_component_pixels.restype = ctypes.c_int
+            lib.hw_component_pixels.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 4
+            lib.hw_principal_moments.restype = ctypes.c_int
+            lib.hw_principal_moments.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                                 ctypes.c_void_p]
+            for name in ("hw_sigmoid_f", "hw_sigmoid"):
+                getattr(lib, name).restype = None
+                getattr(lib, name).argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        if hasattr(lib, "hw_rectified_crop_reduced"):   # boxes.rectified_reduced
+            lib.hw_rectified_crop_reduced.restype = ctypes.c_int
+            lib.hw_rectified_crop_reduced.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 3 + [ctypes.c_void_p] + \
+                [ctypes.c_int] * 2 + [ctypes.c_void_p] * 4
+        if hasattr(lib, "hw_atan2"):   # mathematical functions of hw_math.h (tests)
+            for name, count in (("hw_atan2", 2), ("hw_hypot", 2), ("hw_sin", 1), ("hw_cos", 1), ("hw_exp", 1),
+                                ("hw_log", 1)):
+                getattr(lib, name).restype = ctypes.c_double
+                getattr(lib, name).argtypes = [ctypes.c_double] * count
+        if hasattr(lib, "hw_fp_mixture"):   # fingerprint.FingerprintReading.probabilities
+            lib.hw_fp_mixture.restype = None
+            lib.hw_fp_mixture.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_int] \
+                + [ctypes.c_void_p] * 4 + [ctypes.c_double, ctypes.c_int, ctypes.c_void_p]
+        if hasattr(lib, "hw_follow_strokes"):   # ink.follow_strokes, code_lines.below_last_word
+            lib.hw_follow_strokes.restype = None
+            lib.hw_follow_strokes.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                              ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
+            lib.hw_reduced_median.restype = ctypes.c_int
+            lib.hw_reduced_median.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 3 + [ctypes.c_void_p]
+        if hasattr(lib, "hw_card_of"):   # detector.Detection
+            lib.hw_kernel_cover.restype = None
+            lib.hw_kernel_cover.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                            ctypes.c_int, ctypes.c_void_p]
+            lib.hw_card_centers.restype = None
+            lib.hw_card_centers.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_card_of.restype = ctypes.c_int
+            lib.hw_card_of.argtypes = [ctypes.c_double, ctypes.c_double, ctypes.c_int] + [ctypes.c_void_p] * 3 + \
+                [ctypes.c_int, ctypes.c_int, ctypes.c_double]
+            lib.hw_link_score.restype = ctypes.c_double
+            lib.hw_link_score.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int] + [ctypes.c_double] * 4 + \
+                [ctypes.c_int, ctypes.c_void_p]
+        if hasattr(lib, "hw_link_numbers"):   # numbers.py
+            lib.hw_numbers_before.restype = ctypes.c_int
+            lib.hw_numbers_before.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                              ctypes.c_double]
+            lib.hw_link_numbers.restype = ctypes.c_int
+            lib.hw_link_numbers.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int] + \
+                [ctypes.c_double] * 3 + [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_split_at_numbers.restype = ctypes.c_int
+            lib.hw_split_at_numbers.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                                ctypes.c_int, ctypes.c_double] + [ctypes.c_void_p] * 4
+        if hasattr(lib, "hw_cc_decode"):   # checkcode.py
+            lib.hw_bip39_checksum_ok.restype = ctypes.c_int
+            lib.hw_bip39_checksum_ok.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_cc_parity.restype = ctypes.c_int
+            lib.hw_cc_parity.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_cc_syndromes.restype = ctypes.c_int
+            lib.hw_cc_syndromes.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                            ctypes.c_void_p]
+            lib.hw_free_reading.restype = ctypes.c_double
+            lib.hw_free_reading.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_cc_top_beam.restype = ctypes.c_int
+            lib.hw_cc_top_beam.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_cc_decode.restype = ctypes.c_int
+            lib.hw_cc_decode.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                         ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int] + \
+                [ctypes.c_void_p] * 4
+        if hasattr(lib, "hw_bip32_fingerprint"):   # fingerprint.seed_fingerprint
+            lib.hw_bip32_fingerprint.restype = ctypes.c_int
+            lib.hw_bip32_fingerprint.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                                                 ctypes.c_char_p, ctypes.c_char_p]
+            lib.hw_bip32_seed_fingerprint.restype = ctypes.c_int
+            lib.hw_bip32_seed_fingerprint.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                                                      ctypes.c_char_p]
+        if hasattr(lib, "hw_median"):   # boxes.median_height
+            lib.hw_median.restype = ctypes.c_double
+            lib.hw_median.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        if hasattr(lib, "hw_group_lines"):   # grouping.group_lines
+            lib.hw_group_lines.restype = ctypes.c_int
+            lib.hw_group_lines.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_double] * 3 + \
+                [ctypes.c_void_p] * 3 + [ctypes.c_size_t]
+            lib.hw_grid_columns.restype = ctypes.c_int
+            lib.hw_grid_columns.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_double] * 3 + \
+                [ctypes.c_int] + [ctypes.c_void_p] * 3 + [ctypes.c_size_t]
+            lib.hw_aligned_columns.restype = ctypes.c_int
+            lib.hw_aligned_columns.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 6 + \
+                [ctypes.c_double] * 6 + [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_size_t]
+            lib.hw_row_words.restype = ctypes.c_int
+            lib.hw_row_words.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 2 + \
+                [ctypes.c_double] * 3 + [ctypes.c_int] + [ctypes.c_void_p] * 3 + [ctypes.c_size_t]
+            lib.hw_split_row.restype = ctypes.c_int
+            lib.hw_split_row.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_double] * 2 + \
+                [ctypes.c_void_p] * 2
+        if hasattr(lib, "hw_rows_across"):   # grouping.rows_across
+            lib.hw_rows_across.restype = ctypes.c_int
+            lib.hw_rows_across.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_double,
+                                           ctypes.c_double, ctypes.c_int, ctypes.c_void_p]
+        if hasattr(lib, "hw_line_matrix"):   # numbers.anchored_slots
+            lib.hw_line_matrix.restype = None
+            lib.hw_line_matrix.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                           ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_void_p,
+                                           ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+        if hasattr(lib, "hw_box_init"):   # boxes.Box
+            lib.hw_box_work_size.restype = ctypes.c_size_t
+            lib.hw_box_work_size.argtypes = [ctypes.c_int]
+            lib.hw_box_init.restype = ctypes.c_int
+            lib.hw_box_init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double,
+                                        ctypes.c_double, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t,
+                                        ctypes.c_void_p]
+        if hasattr(lib, "hw_analysis_run"):   # checksum.Analysis
+            lib.hw_analysis_size.restype = ctypes.c_size_t
+            lib.hw_analysis_size.argtypes = [ctypes.c_int] * 4
+            lib.hw_analysis_run.restype = ctypes.c_int
+            lib.hw_analysis_run.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int] + \
+                [ctypes.c_void_p] * 3 + [ctypes.POINTER(AnalysisSettings), ctypes.c_void_p, ctypes.c_int]
+            lib.hw_analysis_result.restype = ctypes.c_int
+            lib.hw_analysis_result.argtypes = [ctypes.c_void_p] * 4
+            lib.hw_analysis_uncertain.restype = ctypes.c_int
+            lib.hw_analysis_uncertain.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_analysis_readings.restype = ctypes.c_int
+            lib.hw_analysis_readings.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_analysis_valid.restype = ctypes.c_int
+            lib.hw_analysis_valid.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_analysis_word_probability.restype = ctypes.c_double
+            lib.hw_analysis_word_probability.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int32]
+            lib.hw_analysis_options.restype = ctypes.c_int
+            lib.hw_analysis_options.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                                ctypes.c_void_p]
         if hasattr(lib, "hw_trace_begin"):   # trace of the intermediate state of the harness in C
             lib.hw_trace_begin.restype = None
             lib.hw_trace_begin.argtypes = [ctypes.c_void_p, ctypes.c_size_t]

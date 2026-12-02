@@ -30,8 +30,8 @@ import math
 import numpy as np
 from PIL import Image
 
-from . import checkcode, fingerprint
-from .boxes import rectified_crop
+from . import checkcode, fingerprint, native
+from .boxes import pixels, rectified_crop
 from .grouping import Columns, valid_count
 from .preprocess import normalize_word
 from .reading import SeedReading, line_outputs
@@ -119,6 +119,19 @@ def set_aside_code_lines(reading: SeedReading):
 
 
 
+def paper_gray(gray: Image.Image, factor: int = 16) -> int:
+    """
+        int(np.median(np.asarray(gray.reduce(factor)))): the gray level of the
+        paper, by the handwriting library (hw_reduced_median).
+    """
+    if gray.mode != "L":
+        return int(np.median(np.asarray(gray.reduce(factor))))
+    a = pixels(gray)
+    work = np.empty(((gray.width - 1) // factor + 1) * ((gray.height - 1) // factor + 1), np.uint8)
+    return int(native.load().hw_reduced_median(a.ctypes.data, gray.width, gray.height, factor, work.ctypes.data))
+
+
+
 def below_last_word(reading: SeedReading, gray: Image.Image) -> list[Image.Image]:
     """
         Crops of the line below the last word of `reading` (in the order
@@ -144,7 +157,7 @@ def below_last_word(reading: SeedReading, gray: Image.Image) -> list[Image.Image
     top_left = last[0] - 0.3 * height * along
     quad = np.array([top_left, top_left + (width + 0.6 * height) * along,
                      top_left + (width + 0.6 * height) * along + (last[3] - last[0]), last[3]])
-    fill = int(np.median(np.asarray(gray.reduce(16))))
+    fill = paper_gray(gray)
     crops = []
     for step in CODE_LINE_STEPS:
         q = quad + step * pitch

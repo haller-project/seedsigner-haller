@@ -6,7 +6,7 @@
  *   libFuzzer (clang):  make -C .. fuzz       then  ./fuzz_<target> [-max_total_time=N] [corpus]
  *   without libFuzzer:  make -C .. fuzz-gcc   then  ./fuzz_<target>_run N   (N pseudo-random inputs, seed fixed)
  *
- * Target chosen at compile time: -DHW_FUZZ_WORD, -DHW_FUZZ_READER, -DHW_FUZZ_CROP, -DHW_FUZZ_INK.
+ * Target chosen at compile time: -DHW_FUZZ_WORD, -DHW_FUZZ_READER, -DHW_FUZZ_CROP, -DHW_FUZZ_INK, -DHW_FUZZ_ANALYSIS, -DHW_FUZZ_BOX, -DHW_FUZZ_DETECTOR.
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -14,6 +14,7 @@
 
 #include "../handwriting.h"
 #include "../harness.h"
+#include "../hw_math.h"
 
 /* ---------- reading of the input bytes ---------- */
 
@@ -186,6 +187,12 @@ static void run(input *in)
     if ((long long)cw * ch <= 4 * 1024 * 1024) {
         uint8_t *out = malloc((size_t)cw * ch);
         hw_rectified_crop(photo, w, h, quad, take_int(in, 0, 255), cw * ch, out, size);
+        /* the same crop on the photo reduced lazily by a factor of 1 to 9 */
+        const int f = take_int(in, 1, 9), rw = (w - 1) / f + 1, rh = (h - 1) / f + 1;
+        uint8_t *cache = malloc((size_t)rw * rh), *known = calloc((size_t)rw * rh, 1);
+        hw_rectified_crop_reduced(photo, w, h, f, quad, take_int(in, 0, 255), cw * ch, out, size, cache, known);
+        free(known);
+        free(cache);
         free(out);
     }
     free(photo);
@@ -208,11 +215,237 @@ static void run(input *in)
     const int top = take_int(in, -5, rows + 5), bottom = take_int(in, -5, rows + 5);
     const int c0 = take_int(in, -5, width + 5), c1 = take_int(in, -5, width + 5);
     hw_ink_columns(strip, rows, width, top, bottom, c0, c1, &s, work, size, inked, dark, middle);
+    int reach[2];
+    const int first = take_int(in, 0, width - 1);
+    hw_follow_strokes(inked, dark, width, first, take_int(in, first, width - 1), take_real(in, -1, 50), reach);
+    uint8_t *reduced = malloc((size_t)rows * width);
+    hw_reduced_median(strip, width, rows, take_int(in, 1, 20), reduced);
+    free(reduced);
     free(middle);
     free(dark);
     free(inked);
     free(work);
     free(strip);
+}
+#endif
+
+#ifdef HW_FUZZ_ANALYSIS
+/* checksum.Analysis: 1 to 27 positions (valid: 3 to 24 by 3), 1 to 40 readings each, words of the list or not, any
+   scores (infinities and NaN included), any settings; then every accessor of the state */
+static void run(input *in)
+{
+    const int n = take_int(in, 0, 9) ? 3 * take_int(in, 1, 8) : take_int(in, 1, 27), stride = take_int(in, 1, 40);
+    int32_t *counts = malloc(sizeof(int32_t) * n), *ids = malloc(sizeof(int32_t) * n * stride);
+    double *scores = malloc(sizeof(double) * n * stride);
+    for (int k = 0; k < n; k++)
+        counts[k] = take_int(in, take_int(in, 0, 30) ? 1 : 0, stride);
+    for (int i = 0; i < n * stride; i++) {
+        ids[i] = take_int(in, 0, 15) ? take_int(in, 0, 2047) : take_int(in, 0, 15) ? take_int(in, 0, 40) : 2048 + take_int(in, 0, 5);
+        const int kind = take_int(in, 0, 63);
+        scores[i] = kind == 0 ? 1.0 / 0.0 : kind == 1 ? -1.0 / 0.0 : kind == 2 ? 0.0 / 0.0 : kind < 10 ? 0.0
+                  : take_real(in, -60, 20);
+    }
+    hw_analysis_settings s = {take_int(in, 1, 16), take_int(in, 1, 600), take_int(in, 0, 1), take_real(in, 0, 0.2),
+                              take_real(in, 0, 30), take_real(in, 0, 1), take_real(in, 0, 1), take_real(in, 0, 1)};
+    const int nd = take_int(in, 0, n);
+    int32_t *doubtful = malloc(sizeof(int32_t) * (nd + 1));
+    for (int i = 0; i < nd; i++)
+        doubtful[i] = take_int(in, 0, n - 1);
+    const size_t size = hw_analysis_size(n, stride, s.max_readings, s.width) - (take_int(in, 0, 20) ? 0 : 8);
+    void *state = malloc(size + 1);
+    if (hw_analysis_run(state, size, n, stride, counts, ids, scores, &s, doubtful, nd) == 0) {
+        int32_t *mnemonic = malloc(sizeof(int32_t) * n), position, others[8], marked;
+        double confidence, *q = malloc(sizeof(double) * (stride + 1)), *logp = malloc(sizeof(double) * 8);
+        int32_t *out = malloc(sizeof(int32_t) * (stride + 1)), *seeds = malloc(sizeof(int32_t) * 8 * n);
+        hw_analysis_result(state, mnemonic, &confidence, &marked);
+        for (int i = -1; i <= marked; i++)
+            hw_analysis_uncertain(state, i, &position, others);
+        hw_analysis_valid(state, take_int(in, -2, 8), logp, seeds);
+        for (int k = -1; k <= n; k++) {
+            hw_analysis_readings(state, k, out, q);
+            hw_analysis_word_probability(state, k, take_int(in, -1, 2060));
+            hw_analysis_options(state, k, take_int(in, -3, 50), out, q);
+        }
+        free(seeds);
+        free(out);
+        free(logp);
+        free(q);
+        free(mnemonic);
+    }
+    free(state);
+    free(doubtful);
+    free(scores);
+    free(ids);
+    free(counts);
+}
+#endif
+
+#ifdef HW_FUZZ_BOX
+/* boxes.Box: kernels of 0 to 3 000 pixels, some outside the maps, on float32 or float64 maps of any values */
+static void run(input *in)
+{
+    const int h = take_int(in, 1, 200), w = take_int(in, 1, 300), n = take_int(in, 0, 3000);
+    const int pd = take_int(in, 0, 1), hd = take_int(in, 0, 1);
+    double *prob = malloc(sizeof(double) * h * w), *height = malloc(sizeof(double) * h * w);
+    for (int i = 0; i < h * w; i++) {
+        const int kind = in->n ? take_int(in, 0, 63) : 10;
+        const double v = kind == 0 ? 0.0 / 0.0 : kind == 1 ? 1.0 / 0.0 : take_real(in, -1e6, 1e6);
+        if (pd)
+            prob[i] = v;
+        else
+            ((float *)prob)[i] = (float)take_real(in, -10, 10);
+        if (hd)
+            height[i] = v;
+        else
+            ((float *)height)[i] = (float)take_real(in, -10, 100);
+    }
+    int64_t *pixels = malloc(sizeof(int64_t) * 2 * (n + 1));
+    for (int i = 0; i < n; i++) {
+        pixels[2 * i] = take_int(in, take_int(in, 0, 500) ? 0 : -2, take_int(in, 0, 500) ? h - 1 : h + 2);
+        pixels[2 * i + 1] = take_int(in, 0, w - 1);
+    }
+    const double angle = take_real(in, -4, 4);
+    const size_t size = hw_box_work_size(n);
+    void *work = malloc(size + 8);
+    double out[5];
+    hw_box_init(pixels, n, prob, pd, height, hd, h, w, 1.0 - angle * angle / 2, angle, take_real(in, 0, 16),
+                take_int(in, 0, 1), work,
+                size, out);
+    free(work);
+    free(pixels);
+    free(height);
+    free(prob);
+}
+#endif
+
+#ifdef HW_FUZZ_DETECTOR
+/* detector.components, principal_angle (moments) and boxes.sigmoid on masks and maps of 1 to 200 x 200 */
+static void run(input *in)
+{
+    const int h = take_int(in, 1, 200), w = take_int(in, 1, 200), share = take_int(in, 0, 255);
+    const size_t n = (size_t)h * w;
+    uint8_t *mask = malloc(n);
+    float *z = malloc(sizeof(float) * n), *zo = malloc(sizeof(float) * n);
+    double *d = malloc(sizeof(double) * n), *dout = malloc(sizeof(double) * n);
+    for (size_t i = 0; i < n; i++) {
+        mask[i] = in->n ? take_byte(in) < share : (uint8_t)(i % 3 == 0);
+        const int kind = take_int(in, 0, 63);
+        d[i] = kind == 0 ? 0.0 / 0.0 : kind == 1 ? 1.0 / 0.0 : kind == 2 ? -1.0 / 0.0 : take_real(in, -1e4, 1e4);
+        z[i] = (float)d[i];
+    }
+    int32_t *labels = malloc(sizeof(int32_t) * n), *work = malloc(sizeof(int32_t) * (n + 1));
+    int32_t *ends = malloc(sizeof(int32_t) * (n + 2));
+    intptr_t *pixels = malloc(sizeof(intptr_t) * 2 * n);
+    const int count = hw_component_pixels(mask, h, w, labels, work, pixels, ends);
+    double *mwork = malloc(sizeof(double) * 3 * (n + 1)), moments[3];
+    for (int k = 1; k <= count; k++)
+        hw_principal_moments(pixels + 2 * (size_t)ends[k - 1], ends[k] - ends[k - 1], take_int(in, 0, 1), mwork,
+                             moments);
+    hw_sigmoid_f(z, n, zo);
+    hw_sigmoid(d, n, dout);
+    /* detection: shares of the kernels on the mask, card centers and cards of points, link scores, median */
+    if (count > 0) {
+        double *cover = malloc(sizeof(double) * count), *centers = malloc(sizeof(double) * 2 * count);
+        hw_kernel_cover(pixels, ends + 1, count, mask, w, cover);
+        hw_card_centers(pixels, ends + 1, count, centers);
+        for (int i = 0; i < 20; i++)
+            hw_card_of(take_real(in, -1e4, 1e4), take_real(in, -50, 250), count, centers, labels, mask, h, w,
+                       take_real(in, 0, 1));
+        free(centers);
+        free(cover);
+    }
+    float *lwork = malloc(sizeof(float) * 2000);
+    for (int i = 0; i < 10; i++) {
+        const double ax = take_real(in, -300, 300), ay = take_real(in, -300, 300);
+        const double bx = ax + take_real(in, -700, 700), by = ay + take_real(in, -700, 700);
+        hw_link_score(z, h, w, ax, ay, bx, by, take_int(in, 0, 1), lwork);
+    }
+    free(lwork);
+    double *mwork2 = malloc(sizeof(double) * 1000);   /* hw_median: 2 * n doubles of work */
+    hw_median(d, (int)(n < 500 ? n : 500), mwork2);
+    /* checkcode: parity, syndromes, decoding with erasures on any indices; free reading; beam of top */
+    {
+        int32_t idx[64], sym[8], er[4], pe[2], oi[64], os_[8], op[8], npos;
+        const int nw = take_int(in, 1, 64), r = take_int(in, 1, 8);
+        for (int i = 0; i < nw; i++) idx[i] = take_int(in, 0, take_int(in, 0, 9) ? 2047 : 4095);
+        for (int j = 0; j < r; j++) sym[j] = take_int(in, 0, 4095);
+        const int ne = take_int(in, 0, 4), npe = take_int(in, 0, 2);
+        for (int i = 0; i < ne; i++) er[i] = take_int(in, 0, nw - 1);
+        for (int i = 0; i < npe; i++) pe[i] = take_int(in, 0, r - 1);
+        hw_cc_parity(idx, nw, r, sym);
+        hw_cc_syndromes(idx, nw, sym, r, os_);
+        for (int j = 0; j < r; j++) sym[j] ^= take_int(in, 0, 3) ? 0 : take_int(in, 1, 4095);
+        hw_cc_decode(idx, nw, sym, r, er, ne, pe, npe, oi, os_, op, &npos);
+        float *fw = malloc(sizeof(float) * (n + 1));
+        if (n >= 38)
+            hw_free_reading(z, 38, (int)(n / 38), take_int(in, 0, 1), fw);
+        free(fw);
+        double letters[6 * 16];
+        for (int i = 0; i < 96; i++) letters[i] = i < (int)n ? d[i] : 0.5;
+        const int width = take_int(in, 1, 40);
+        int32_t *codes = malloc(sizeof(int32_t) * 6 * width);
+        const size_t ws2 = (size_t)6 * width * 16 * 32 + 64;
+        void *bw = malloc(ws2);
+        hw_cc_top_beam(letters, 6, width, codes, bw, ws2);
+        free(bw);
+        free(codes);
+    }
+    /* numbers.py: boxes as rows of 6 doubles taken from the values */
+    {
+        const int nb = (int)(n / 6 < 60 ? n / 6 : 60), nl = nb / 2, nn = nb - nl;
+        if (nl > 0 && nn > 0) {
+            double *lb = malloc(sizeof(double) * 6 * nl), *nbx = malloc(sizeof(double) * 6 * nn);
+            for (int i = 0; i < 6 * nl; i++) lb[i] = take_real(in, -50, 250);
+            for (int i = 0; i < 6 * nn; i++) nbx[i] = take_real(in, -50, 250);
+            for (int i = 0; i < nl; i++) lb[6 * i + 4] = 1.0, lb[6 * i + 5] = 0.0;
+            for (int i = 0; i < nn; i++) nbx[6 * i + 4] = 1.0, nbx[6 * i + 5] = 0.0;
+            hw_numbers_before(lb, nl, nbx, nn, 0.55);
+            const size_t ws = (size_t)48 * nl * nn + nl + nn + 16448 + 64;
+            void *lw = malloc(ws);
+            int32_t *pairs = malloc(sizeof(int32_t) * 2 * (nl * nn + 1));
+            hw_link_numbers(lb, nl, nbx, nn, z, h, w, take_int(in, 0, 1), 0.3, 3.0, 0.55, 1, pairs, lw, ws);
+            int64_t *pxs = malloc(sizeof(int64_t) * nl), *opx = malloc(sizeof(int64_t) * nl * (nn + 1));
+            for (int i = 0; i < nl; i++) pxs[i] = take_int(in, 1, 500);
+            int32_t *src = malloc(sizeof(int32_t) * nl * (nn + 1)), *tmp2 = malloc(sizeof(int32_t) * (nn + 1));
+            double *spans = malloc(sizeof(double) * 2 * nl * (nn + 1));
+            hw_split_at_numbers(lb, pxs, nl, nbx, nn, 0.55, src, spans, opx, tmp2);
+            free(spans); free(tmp2); free(src); free(opx); free(pxs); free(pairs); free(lw); free(nbx); free(lb);
+        }
+    }
+    free(mwork2);
+    /* numbers.anchored_slots: up to 60 words and 40 numbers taken from the values above */
+    const int nw = (int)(n < 240 ? n / 4 : 60), nn = (int)(n < 160 ? n / 4 : 40);
+    double tol[2] = {take_real(in, 0, 2), take_real(in, 0, 4)};
+    double *gap = malloc(sizeof(double) * (nw * nn + 1));
+    uint8_t *on = malloc(2 * (size_t)nw * nn + 1);
+    hw_line_matrix(d, nw, d + 4 * nw, nn < (int)((n - 4 * nw) / 4) ? nn : (int)((n - 4 * nw) / 4), d, take_real(in, -1, 1),
+                   take_real(in, -50, 50), tol, 2, gap, on);
+    free(on);
+    free(gap);
+    /* hw_atan2 and hw_hypot on the values of the maps and on any bits (subnormals, NaN, infinities) */
+    volatile double sink = 0;
+    for (size_t i = 0; i + 1 < n && i < 2000; i += 2) {
+        uint64_t u = take_u32(in);
+        u = u << 32 | take_u32(in);
+        double any;
+        memcpy(&any, &u, sizeof any);
+        sink += hw_atan2(d[i], d[i + 1]) + hw_hypot(d[i], d[i + 1]) + hw_atan2(any, d[i]) + hw_hypot(any, d[i + 1])
+            + hw_sin(any) + hw_cos(any) + hw_sin(d[i]) + hw_cos(d[i + 1]);
+    }
+    (void)sink;
+    int32_t *row = malloc(sizeof(int32_t) * (n + 1));
+    hw_rows_across(d, d + n / 2, (int)(n / 2), take_real(in, 0, 20), take_real(in, 0, 2), take_int(in, 0, 1), row);
+    free(row);
+    free(mwork);
+    free(pixels);
+    free(ends);
+    free(work);
+    free(labels);
+    free(dout);
+    free(d);
+    free(zo);
+    free(z);
+    free(mask);
 }
 #endif
 

@@ -37,7 +37,7 @@ from PIL import Image
 from . import native
 from . import page
 from . import settings as S
-from .boxes import Box, sigmoid
+from .boxes import NUMPY_2, Box, sigmoid
 from .channels import HALLER_1, Channels, read_channels
 from .preprocess import resize
 
@@ -106,17 +106,31 @@ def reduce_photo(photo: Image.Image) -> tuple[np.ndarray, float, tuple[int, int]
 
 def components(mask: np.ndarray) -> list[np.ndarray]:
     """
-        (y, x) pixels of the 8-connected components of a boolean mask, in
-        raster order of their first pixel.
+        (y, x) pixels (numpy intp) of the 8-connected components of a boolean
+        mask, in raster order of their first pixel, each in raster order: by
+        the handwriting library (hw_component_pixels).
     """
     m = np.ascontiguousarray(mask, np.uint8)
+    h, w = m.shape
     labels = np.empty(m.shape, np.int32)
-    work = np.empty(m.size, np.int32)
-    n = native.load().hw_components(m.ctypes.data, m.shape[0], m.shape[1], labels.ctypes.data, work.ctypes.data)
-    order = np.argsort(labels.ravel(), kind="stable")
-    ends = np.cumsum(np.bincount(labels.ravel(), minlength=n + 1))
-    ys, xs = np.unravel_index(order, mask.shape)
-    return [np.stack([ys[ends[k - 1]:ends[k]], xs[ends[k - 1]:ends[k]]], 1) for k in range(1, n + 1)]
+    work = np.empty(m.size + 1, np.int32)
+    pixels = np.empty((m.size, 2), np.intp)
+    ends = np.empty(m.size + 2, np.int32)
+    n = native.load().hw_component_pixels(m.ctypes.data, h, w, labels.ctypes.data, work.ctypes.data,
+                                          pixels.ctypes.data, ends.ctypes.data)
+    bounds = ends[:n + 1].tolist()
+    pixels = pixels[:bounds[n]].copy()   # (not the buffer of the whole map)
+    return [pixels[bounds[k]:bounds[k + 1]] for k in range(n)]
+
+
+
+def _stacked(kernels: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """ The pixels of the kernels one after the other (intp) and the end of each (int32), for the library. """
+    if not kernels:
+        return np.zeros((1, 2), np.intp), np.zeros(1, np.int32)
+    return (np.ascontiguousarray(np.concatenate(kernels), np.intp),
+            np.cumsum([len(p) for p in kernels]).astype(np.int32))
+
 
 
 def principal_angle(pixels: np.ndarray) -> tuple[float, float]:
@@ -124,8 +138,12 @@ def principal_angle(pixels: np.ndarray) -> tuple[float, float]:
         Angle of the main axis of a set of pixels, and the ratio of its two
         variances (elongation).
     """
-    y, x = pixels[:, 0].astype(float), pixels[:, 1].astype(float)
-    cxx, cyy, cxy = x.var(), y.var(), ((x - x.mean()) * (y - y.mean())).mean()
+    p = np.ascontiguousarray(pixels, np.intp)
+    if p.ndim != 2 or p.shape[1] != 2 or not len(p):
+        raise ValueError(f"principal_angle of pixels {p.shape}")
+    work, moments = np.empty(3 * len(p), np.float64), np.empty(3, np.float64)
+    native.load().hw_principal_moments(p.ctypes.data, len(p), NUMPY_2, work.ctypes.data, moments.ctypes.data)
+    cxx, cyy, cxy = moments.tolist()   # (x.var(), y.var(), covariance, by the handwriting library)
     angle = 0.5 * math.atan2(2 * cxy, cxx - cyy)
     trace, det = cxx + cyy, cxx * cyy - cxy * cxy
     d = math.sqrt(max(0.0, trace * trace / 4 - det))
@@ -205,8 +223,17 @@ class Detection:
                     self.lines[role] = [Box(p, sigmoid(maps[k]), maps[ch.height], angle) for p in kernels]
             positive = {role: maps[getattr(ch, role)] > 0 for role in ("fingerprint", "code", "other_text")
                         if getattr(ch, role) is not None}
-            for b, p in zip(self.words, word_kernels):
-                b.cover = {role: float(m[p[:, 0], p[:, 1]].mean()) for role, m in positive.items()}
+            # share of each word kernel on each of those channels (the mean of a boolean mask, by the library)
+            pixels, ends = _stacked(word_kernels)
+            shares = {}
+            for role, m in positive.items():
+                mask = np.ascontiguousarray(m, np.uint8)
+                shares[role] = np.empty(len(word_kernels), np.float64)
+                native.load().hw_kernel_cover(pixels.ctypes.data, ends.ctypes.data, len(word_kernels),
+                                              mask.ctypes.data, mask.shape[1], shares[role].ctypes.data)
+            shares = {role: v.tolist() for role, v in shares.items()}
+            for k, b in enumerate(self.words):
+                b.cover = {role: v[k] for role, v in shares.items()}
 
 
     def found_words(self) -> list[Box]:
@@ -218,19 +245,20 @@ class Detection:
         """
             Index of the card holding the point (output pixels): the card whose
             kernel holds it once brought KERNEL_SHRINK closer to the card center,
-            or the nearest card if it lies on the card area; -1 if none.
+            or the nearest card if it lies on the card area; -1 if none. By the
+            handwriting library (hw_card_of; card centers computed once).
         """
-        x, y = point
-        h, w = self.labels.shape
-        for i, pixels in enumerate(self.cards):
-            cx, cy = pixels[:, 1].mean() + 0.5, pixels[:, 0].mean() + 0.5
-            u, v = cx + S.KERNEL_SHRINK * (x - cx), cy + S.KERNEL_SHRINK * (y - cy)
-            if 0 <= int(v) < h and 0 <= int(u) < w and self.labels[int(v), int(u)] == i + 1:
-                return i
-        if self.cards and 0 <= int(y) < h and 0 <= int(x) < w and self.card_area[int(y), int(x)]:
-            return int(np.argmin([math.hypot(x - p[:, 1].mean() - 0.5, y - p[:, 0].mean() - 0.5)
-                                  for p in self.cards]))
-        return -1
+        key = (self.cards, self.labels, self.card_area)   # (the same objects: never modified after __init__)
+        if getattr(self, "_centers", None) is None or any(a is not b for a, b in zip(self._centers[0], key)):
+            pixels, ends = _stacked(self.cards)
+            centers = np.empty(2 * len(self.cards) + 1, np.float64)
+            native.load().hw_card_centers(pixels.ctypes.data, ends.ctypes.data, len(self.cards), centers.ctypes.data)
+            self._centers = (key, centers, np.ascontiguousarray(self.labels, np.int32),
+                             np.ascontiguousarray(self.card_area, np.uint8))
+        _, centers, labels, area = self._centers
+        h, w = labels.shape
+        return native.load().hw_card_of(float(point[0]), float(point[1]), len(self.cards), centers.ctypes.data,
+                                        labels.ctypes.data, area.ctypes.data, h, w, S.KERNEL_SHRINK)
 
 
     def in_document(self, point: tuple[float, float], g: int) -> bool:
@@ -273,12 +301,16 @@ class Detection:
 
     def link_score(self, a: tuple[float, float], b: tuple[float, float]) -> float:
         """
-            Mean link probability along the segment from a to b (output pixels).
+            Mean link probability along the segment from a to b (output pixels):
+            np.linspace of max(2, int(hypot)) points, truncated and clipped to
+            the map, sigmoid in float32, by the handwriting library
+            (hw_link_score).
         """
+        link = np.ascontiguousarray(self.maps[self.channels.link], np.float32)
         n = max(2, int(math.hypot(b[0] - a[0], b[1] - a[1])))
-        xs = np.clip(np.linspace(a[0], b[0], n).astype(int), 0, self.maps.shape[2] - 1)
-        ys = np.clip(np.linspace(a[1], b[1], n).astype(int), 0, self.maps.shape[1] - 1)
-        return float(sigmoid(self.maps[self.channels.link][ys, xs]).mean())
+        work = np.empty(n + 2, np.float32)
+        return native.load().hw_link_score(link.ctypes.data, link.shape[0], link.shape[1], float(a[0]), float(a[1]),
+                                           float(b[0]), float(b[1]), NUMPY_2, work.ctypes.data)
 
 
     def first_pass_words(self) -> list[Box]:

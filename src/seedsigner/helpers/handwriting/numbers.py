@@ -16,52 +16,49 @@ from . import native
 from . import settings as S
 from .boxes import Box, band_max, copies, rectified_crop
 from .grouping import group_lines, valid_count
-from .preprocess import normalize_word
+from .preprocess import NUMPY_2, normalize_word
 
 Order = list  # list[int]: word indices (columns read one after the other) in reading order
+
+
+
+def _rows(boxes: list[Box]) -> np.ndarray:
+    """ Boxes as rows of (a0, a1, c, h, ux, uy) for the library. """
+    return np.ascontiguousarray([(b.a0, b.a1, b.c, b.h, b.ux, b.uy) for b in boxes], np.float64).reshape(len(boxes), 6)
 
 
 
 def numbers_before(lines: list[Box], numbers: list[Box]) -> bool:
     """
         True if at least three numbers lie just before a word along the text
-        (upright page).
+        (upright page). By the handwriting library (hw_numbers_before).
     """
-    count = 0
-    for n in numbers:
-        for b in lines:
-            if abs(b.c - n.c) < S.SAME_LINE * max(b.h, n.h) and n.middle < b.a0 + 0.5 * b.h \
-                    and b.a0 - n.middle < 3 * max(b.h, n.h):
-                count += 1
-                break
-    return count >= 3
+    a, b = _rows(lines), _rows(numbers)
+    return bool(native.load().hw_numbers_before(a.ctypes.data, len(lines), b.ctypes.data, len(numbers), S.SAME_LINE))
 
 
 
 def link_numbers(det, lines: list[Box], numbers: list[Box]) -> dict[int, Box]:
     """
         {line index: number}: each number linked to the word line that follows
-        it on its line (or precedes it), by the link map, or else to the
-        nearest line within NUMBER_GAP heights.
+        it on its line (or precedes it), by the link map (mean link
+        probability of at least LINK_THRESHOLD along the segment from the
+        number to the start of the word, Detection.link_score), or else to the
+        nearest line within NUMBER_GAP heights; the strongest links first. By
+        the handwriting library (hw_link_numbers).
     """
-    pairs = []
-    for j, n in enumerate(numbers):
-        for i, b in enumerate(lines):
-            if abs(b.c - n.c) > S.SAME_LINE * max(b.h, n.h) * 1.6:
-                continue
-            gap = max(b.a0 - n.middle, n.middle - b.a1)
-            if gap < -0.3 * b.h:
-                continue  # inside the word
-            s = det.link_score(n.center, b.start if n.middle < b.a0 else b.center) if S.LINK_CHANNEL else 0.0
-            near = gap <= S.NUMBER_GAP * max(b.h, n.h)
-            if s >= S.LINK_THRESHOLD or near:
-                pairs.append((-(s + (0.5 if near else 0)), gap, i, j))
-    linked, used = {}, set()
-    for _, _, i, j in sorted(pairs):
-        if i not in linked and j not in used:
-            linked[i] = numbers[j]
-            used.add(j)
-    return linked
+    a, b = _rows(lines), _rows(numbers)
+    link = np.ascontiguousarray(det.maps[det.channels.link], np.float32)
+    out = np.empty(2 * (len(lines) * len(numbers) + 1), np.int32)
+    work = np.empty(48 * len(lines) * len(numbers) + len(lines) + len(numbers) + 16448 + 64, np.uint8)
+    count = native.load().hw_link_numbers(a.ctypes.data, len(lines), b.ctypes.data, len(numbers), link.ctypes.data,
+                                          link.shape[0], link.shape[1], bool(S.LINK_CHANNEL), S.LINK_THRESHOLD,
+                                          S.NUMBER_GAP, S.SAME_LINE, NUMPY_2, out.ctypes.data, work.ctypes.data,
+                                          work.nbytes)
+    if count < 0:
+        raise RuntimeError("hw_link_numbers failed")
+    pairs = out[:2 * count].tolist()
+    return {pairs[2 * k]: numbers[pairs[2 * k + 1]] for k in range(count)}
 
 
 
@@ -69,19 +66,27 @@ def split_at_numbers(words: list[Box], numbers: list[Box]) -> list[Box]:
     """
         Word boxes cut where a number lies inside them on their line (tight
         columns: the number of the next column written against the word of the
-        previous one); pieces shorter than half a height are dropped.
+        previous one); pieces shorter than half a height are dropped. The
+        pieces by the handwriting library (hw_split_at_numbers), made by
+        Box.part (copies, kernel pixels in proportion); an uncut word is kept
+        itself.
     """
+    a, b = _rows(words), _rows(numbers)
+    pixels = np.array([w.pixels for w in words], np.int64)
+    most = len(words) * (len(numbers) + 1) + 1
+    src, spans, px = np.empty(most, np.int32), np.empty(2 * most, np.float64), np.empty(most, np.int64)
+    tmp = np.empty(len(numbers) + 1, np.int32)
+    count = native.load().hw_split_at_numbers(a.ctypes.data, pixels.ctypes.data, len(words), b.ctypes.data,
+                                              len(numbers), S.SAME_LINE, src.ctypes.data, spans.ctypes.data,
+                                              px.ctypes.data, tmp.ctypes.data)
     out = []
-    for b in words:
-        cuts = sorted((n for n in numbers if abs(n.c - b.c) < S.SAME_LINE * max(b.h, n.h)
-                       and b.a0 + 0.5 * n.h < n.middle < b.a1 - 0.5 * n.h), key=lambda n: n.a0)
-        if not cuts:
-            out.append(b)
-            continue
-        bounds = [b.a0] + [x for n in cuts for x in (n.a0, n.a1)] + [b.a1]
-        for a0, a1 in zip(bounds[::2], bounds[1::2]):
-            if a1 - a0 > 0.5 * b.h:
-                out.append(b.part(a0, a1))
+    for k, (a0, a1), p in zip(src[:count].tolist(), spans[:2 * count].reshape(-1, 2).tolist(), px[:count].tolist()):
+        if p < 0:
+            out.append(words[k])
+        else:
+            piece = words[k].copy()
+            piece.a0, piece.a1, piece.pixels = a0, a1, p
+            out.append(piece)
     return out
 
 
@@ -156,23 +161,38 @@ def anchored_slots(det, words: list[Box], numbers: list[Box], reach=None, fill_s
     number_columns.sort(key=lambda c: min(n.a0 for n in c))
     starts = [min(n.a0 for n in c) for c in number_columns]
     drift = [0.0, 0.0]
-
-    def gap(b, n):
-        # distance across the text from a word to the line of a number, once the drift is taken out
-        return abs(b.c - n.c - drift[0] * (b.middle - n.middle) - drift[1])
-
-    def on_line(b, n, following, tolerance):
-        return gap(b, n) < tolerance * max(b.h, n.h) and b.a1 > n.a1 and b.middle < following - 0.3 * n.h
-
     followings = [starts[ci + 1] if ci + 1 < len(number_columns) else math.inf for ci in range(len(number_columns))]
+    flat_numbers = [n for column in number_columns for n in column]
+    number_following = [followings[ci] for ci, column in enumerate(number_columns) for _ in column]
+    nw, nn = len(words), len(flat_numbers)
+    # gap(b, n): distance across the text from a word to the line of a number, once the drift is taken out;
+    # on_line(b, n, tolerance): gap below tolerance heights, b ending after n, b before the next column. Computed for
+    # every pair by the handwriting library (hw_line_matrix), word k by row, number j (column after column) by column
+    lib = native.load()
+    w4 = np.ascontiguousarray([(b.a0, b.a1, b.c, b.h) for b in words], np.float64).reshape(nw, 4)
+    n4 = np.ascontiguousarray([(n.a0, n.a1, n.c, n.h) for n in flat_numbers], np.float64).reshape(nn, 4)
+    fol = np.ascontiguousarray(number_following, np.float64)
+
+    def lines(tolerances):
+        t = np.ascontiguousarray(tolerances, np.float64)
+        gap, on = np.empty((nw, nn), np.float64), np.empty((len(t), nw, nn), np.uint8)
+        lib.hw_line_matrix(w4.ctypes.data, nw, n4.ctypes.data, nn, fol.ctypes.data, drift[0], drift[1], t.ctypes.data,
+                           len(t), gap.ctypes.data, on.ctypes.data)
+        return gap, on.astype(bool)
+
     # drift of the words from the lines of their numbers: slope of the lines on the photo (perspective) and
-    # height of the writing above them, fitted on the words nearest to a number on its line
+    # height of the writing above them, fitted on the words nearest to a number on its line (for each word, the
+    # first number of least gap; entries in the order a word is first found on the line of a number)
+    gap, on = lines([S.SAME_LINE])
+    on = on[0]
     nearest = {}
-    for ci, column in enumerate(number_columns):
-        for n in column:
-            for k, b in enumerate(words):
-                if on_line(b, n, followings[ci], S.SAME_LINE) and gap(b, n) < nearest.get(k, (math.inf,))[0]:
-                    nearest[k] = (gap(b, n), b.middle - n.middle, b.c - n.c, max(b.h, n.h))
+    if nw and nn:
+        masked = np.where(on, gap, np.inf)
+        best = np.argmin(masked, axis=1)
+        first = np.argmax(on, axis=1)
+        for k in sorted((k for k in range(nw) if on[k].any()), key=lambda k: (first[k], k)):
+            b, n = words[k], flat_numbers[best[k]]
+            nearest[k] = (float(gap[k, best[k]]), b.middle - n.middle, b.c - n.c, max(b.h, n.h))
     if len(nearest) >= S.MIN_DRIFT_WORDS:
         x, y, h = (np.array(v) for v in zip(*[(a, c, hh) for _, a, c, hh in nearest.values()]))
         keep = np.ones(len(x), bool)
@@ -183,15 +203,14 @@ def anchored_slots(det, words: list[Box], numbers: list[Box], reach=None, fill_s
                 break
         limit = S.SAME_LINE * float(np.median(h))
         drift[:] = float(np.clip(slope, -S.MAX_DRIFT, S.MAX_DRIFT)), float(np.clip(offset, -limit, limit))
+    gap, (on, slack) = lines([S.SAME_LINE, S.SLOT_SLACK * S.SAME_LINE])
     # words on the line of their number; a word left over goes to the nearest number with no word on its line
     # within SLOT_SLACK times that distance (words written above or below the printed line)
-    taken = {id(b) for ci, column in enumerate(number_columns) for n in column for b in words
-             if on_line(b, n, followings[ci], S.SAME_LINE)}
+    taken = {id(words[k]) for k in range(nw) if on[k].any()}
     # words left over are placed nearest first; a number takes several of them only if they are on one line
-    pairs = sorted((gap(b, n), k, id(n), b) for k, b in enumerate(words) if id(b) not in taken
-                   for ci, column in enumerate(number_columns) for n in column
-                   if on_line(b, n, followings[ci], S.SLOT_SLACK * S.SAME_LINE)
-                   and not any(on_line(w, n, followings[ci], S.SAME_LINE) for w in words))
+    free = ~on.any(axis=0) if nw else np.ones(nn, bool)
+    pairs = sorted((float(gap[k, j]), k, id(flat_numbers[j]), words[k]) for k in range(nw)
+                   if id(words[k]) not in taken for j in range(nn) if slack[k, j] and free[j])
     extra, placed = {}, set()
     for _, k, n_id, b in pairs:
         if k not in placed and all(abs(w.c - b.c) < S.SAME_LINE * max(w.h, b.h) for w in extra.get(n_id, [])):
@@ -199,8 +218,8 @@ def anchored_slots(det, words: list[Box], numbers: list[Box], reach=None, fill_s
             placed.add(k)
     # a word box on the lines of several numbers holds the words of all of them (words touching across lines): each
     # number takes the part of it on its own line, of the height of the words on one line
-    found_of = {id(n): [b for b in words if on_line(b, n, followings[ci], S.SAME_LINE)] or extra.get(id(n), [])
-                for ci, column in enumerate(number_columns) for n in column}
+    found_of = {id(n): [words[k] for k in range(nw) if on[k, j]] or extra.get(id(n), [])
+                for j, n in enumerate(flat_numbers)}
     users = {}
     for n_id, found in found_of.items():
         for b in found:

@@ -12,7 +12,7 @@ import pytest
 
 NATIVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "seedsigner", "helpers",
                       "handwriting", "native")
-TARGETS = ("word", "reader", "crop", "ink")
+TARGETS = ("word", "reader", "crop", "ink", "analysis", "box", "detector")
 
 
 def build(target: str, clang: str = None):

@@ -245,16 +245,17 @@ def test_chance_match_bound():
 
 
 def test_shifted_probabilities_sum_to_one(monkeypatch):
-    """ The probabilities of a fingerprint read with one digit missed, or one too many, sum to 1 over every string
-    (checked on strings of 3 digits, every one of them). """
+    """ The probabilities of a fingerprint read with one digit missed, or one too many, sum to 1 over every string,
+    and so does their mixture (the weights of the readings sum to 1); checked on strings of 3 digits, every one of
+    them, the line read as exactly 3 digits being impossible (log-likelihood -inf). """
     monkeypatch.setattr(fingerprint, "LENGTH", 3)
     rng = np.random.default_rng(5)
-    reading = fingerprint.FingerprintReading.__new__(fingerprint.FingerprintReading)
-    reading.lengths = {n: (0.0, rng.dirichlet(np.ones(16) * 0.3, n)) for n in (2, 4)}
     strings = ["".join(s) for s in itertools.product(fingerprint.HEX, repeat=3)]
-    shifted = reading.shifted_probabilities(strings)
-    for n in (2, 4):
-        assert sum(shifted[n]) == pytest.approx(1.0)
+    for finite in ((2,), (4,), (2, 4)):
+        reading = fingerprint.FingerprintReading.__new__(fingerprint.FingerprintReading)
+        reading.log_probs, reading.log_likelihood, reading.shifts = None, -np.inf, True
+        reading.lengths = {n: (0.0 if n in finite else -np.inf, rng.dirichlet(np.ones(16) * 0.3, n)) for n in (2, 4)}
+        assert sum(reading.probabilities(strings)) == pytest.approx(1.0)
 
 
 
@@ -274,10 +275,10 @@ def frames_of(text: str, repeat: int = 3) -> np.ndarray:
 
 def test_fingerprint_read_one_digit_short_or_long():
     """ A line read with its first digit missed, or with a digit too many, still gives its fingerprint a probability
-    of at least 1e-3 (1 / 128 at most for a digit missed: 8 positions, 16 values), never a wrong one; the weights of the readings depend on the line only and sum to 1. """
+    of at least 1e-3 (1 / 128 at most for a digit missed: 8 positions, 16 values), never a wrong one (the weights of the
+    readings sum to 1: test_shifted_probabilities_sum_to_one). """
     for text in ("da096c9", "5da0966c9"):
         shifted = fingerprint.FingerprintReading(frames_of(text), shifts=True)
-        assert sum(shifted.shift_weights().values()) == pytest.approx(1.0)
         right, wrong = shifted.probabilities(["5da096c9", "1b2c3d4e"])
         assert right >= 1e-3 and wrong < 1e-9
     # a line of 8 digits read right keeps nearly all its probability

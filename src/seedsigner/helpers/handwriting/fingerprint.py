@@ -23,12 +23,14 @@
     reading (SHIFTS) is taken into account by a mixture of distributions over
     the same strings, which keeps that bound.
 """
+import ctypes
 import math
+import sys
 
 import numpy as np
 
 from . import native
-from .decoder import _float32, merge_space
+from .decoder import _float32, free_reading, merge_space
 from .native import ALPHABET
 
 HEX = "0123456789abcdef"
@@ -202,6 +204,11 @@ def string_masks(strings: list[str]) -> np.ndarray:
 
 
 
+# Python's sum() of floats is compensated (Neumaier) from 3.12 (see checksum.COMPENSATED_SUM)
+COMPENSATED_SUM = sys.version_info >= (3, 12)
+
+
+
 class FingerprintReading:
     """
         Reading of a line as a fingerprint.
@@ -227,81 +234,40 @@ class FingerprintReading:
                 self.lengths[n] = digit_posteriors(log_probs, length=n)
 
 
-    def exact_probabilities(self, fingerprints: list[str]) -> list[float]:
-        """
-            Probability of each fingerprint given the line read as exactly
-            LENGTH digits.
-        """
-        if not fingerprints or not np.isfinite(self.log_likelihood):
-            return [0.0] * len(fingerprints)
-        scores = forward(self.log_probs, string_masks(fingerprints))
-        return [float(np.exp(s - self.log_likelihood)) for s in scores]
-
-
-    def shift_weights(self) -> dict[int, float]:
-        """
-            Weight of each number of digits read (LENGTH, LENGTH - 1, LENGTH +
-            1): its prior (SHIFT_PRIOR for each shift) times the likelihood of
-            the line read with that number of digits, normalized. They depend
-            on the line only, never on the fingerprint checked.
-        """
-        logs = {LENGTH: math.log(1 - 2 * SHIFT_PRIOR) + self.log_likelihood}
-        for n, (log_likelihood, _) in self.lengths.items():
-            logs[n] = math.log(SHIFT_PRIOR) + log_likelihood
-        finite = [v for v in logs.values() if np.isfinite(v)]
-        if not finite:
-            return {n: 0.0 for n in logs}
-        top = max(finite)
-        weights = {n: math.exp(v - top) if np.isfinite(v) else 0.0 for n, v in logs.items()}
-        total = sum(weights.values())
-        return {n: w / total for n, w in weights.items()}
-
-
-    def shifted_probabilities(self, fingerprints: list[str]) -> dict[int, list[float]]:
-        """
-            {LENGTH - 1: P, LENGTH + 1: P}: probability of each fingerprint
-            given the line read with one digit missed (any position, the
-            missed digit any of 16), or with one digit too many (any position,
-            any digit), from the product of the probabilities of the digits at
-            each position of that reading. Each is a distribution over the
-            strings of LENGTH digits (it sums to 1 over them).
-        """
-        out = {}
-        for n, (log_likelihood, digits) in self.lengths.items():
-            values = []
-            for fp in fingerprints:
-                d = [HEX.index(c) for c in fp.lower()]
-                if not np.isfinite(log_likelihood):
-                    values.append(0.0)
-                elif n < LENGTH:
-                    # digit i missed: the line holds fp without it
-                    values.append(sum(np.prod([digits[j, x] for j, x in enumerate(d[:i] + d[i + 1:])])
-                                      for i in range(LENGTH)) / (LENGTH * 16))
-                else:
-                    # a digit too many before position i (any value)
-                    values.append(sum(np.prod([digits[j, x] for j, x in enumerate(d[:i])])
-                                      * np.prod([digits[j + 1, x] for j, x in enumerate(d[i:], i)])
-                                      for i in range(LENGTH + 1)) / (LENGTH + 1))
-            out[n] = values
-        return out
-
-
     def probabilities(self, fingerprints: list[str]) -> list[float]:
         """
             Probability of each fingerprint given the line: read as exactly
-            LENGTH digits, or with SHIFTS as a mixture of that and of the line
-            read with one digit missed or one too many (shift_weights,
-            shifted_probabilities). Each part sums to 1 over the strings of
-            LENGTH digits and the weights do not depend on the string, so the
-            mixture does too: the bound of MIN_MATCH_PROBABILITY holds.
+            LENGTH digits (exp of its log-likelihood under the reading,
+            forward, less that of the line), or with SHIFTS as a mixture of
+            that and of the line read with one digit missed or one too many:
+            weights of the three numbers of digits from their priors
+            (SHIFT_PRIOR per shift) and likelihoods, normalized; probability of
+            a fingerprint read with one digit missed (any position, any of 16)
+            or one too many (any position, any digit) from the product of the
+            probabilities of its digits at each position of that reading. Each
+            part sums to 1 over the strings of LENGTH digits and the weights do
+            not depend on the string, so the mixture does too: the bound of
+            MIN_MATCH_PROBABILITY holds. Computed by the handwriting library
+            (hw_fp_mixture; Python implementation in the history of the
+            package, before the port).
         """
-        exact = self.exact_probabilities(fingerprints)
-        if not self.shifts:
-            return exact
-        weights = self.shift_weights()
-        shifted = self.shifted_probabilities(fingerprints)
-        return [weights[LENGTH] * p + sum(weights[n] * shifted[n][i] for n in shifted)
-                for i, p in enumerate(exact)]
+        if not fingerprints:
+            return []
+        count = len(fingerprints)
+        fps = np.ascontiguousarray([[HEX.index(c) for c in fp.lower()] for fp in fingerprints], np.int32)
+        if fps.shape != (count, LENGTH):
+            raise ValueError(f"fingerprints of {fps.shape[1:]} digits, {LENGTH} expected")
+        scores = np.ascontiguousarray(forward(self.log_probs, string_masks(fingerprints))
+                                      if np.isfinite(self.log_likelihood) else np.zeros(count), np.float64)
+        minus = self.lengths.get(LENGTH - 1, (-math.inf, np.zeros((LENGTH - 1, 16))))
+        plus = self.lengths.get(LENGTH + 1, (-math.inf, np.zeros((LENGTH + 1, 16))))
+        shift_ll = np.array([minus[0], plus[0]], np.float64)
+        dm, dp = np.ascontiguousarray(minus[1], np.float64), np.ascontiguousarray(plus[1], np.float64)
+        out = np.empty(count, np.float64)
+        native.load().hw_fp_mixture(scores.ctypes.data, count, LENGTH, float(self.log_likelihood), bool(self.shifts),
+                                    shift_ll.ctypes.data, dm.ctypes.data, dp.ctypes.data, fps.ctypes.data,
+                                    SHIFT_PRIOR, COMPENSATED_SUM, out.ctypes.data)
+        return out.tolist()
 
 
 
@@ -318,7 +284,7 @@ def margins(log_probs: np.ndarray, word_scores: np.ndarray) -> tuple[float, floa
     """
     every = np.ones((1, LENGTH, 16), bool)
     hexadecimal = float(forward(log_probs, every)[0])
-    free = float(merge_space(log_probs).max(0).sum())
+    free = free_reading(merge_space(log_probs))
     return hexadecimal - float(np.max(word_scores)), hexadecimal - free
 
 
@@ -351,20 +317,30 @@ def label_margins(log_probs: np.ndarray, word_scores: np.ndarray) -> tuple[float
         * word fit: that of its best BIP39 word minus that of the free reading.
     """
     label = max(text_log_likelihood(log_probs, text) for text in LABELS)
-    free = float(merge_space(log_probs).max(0).sum())
+    free = free_reading(merge_space(log_probs))
     word = float(np.max(word_scores))
     return label - word, label - free, word - free
 
 
 
-def seed_fingerprint(words: list[str]) -> str:
+def seed_fingerprint(words: list[str], passphrase: str = "") -> str:
     """
-        Fingerprint of the BIP32 master key of the seed `words` alone (BIP39),
-        as 8 hexadecimal digits.
+        Fingerprint of the BIP32 master key of the seed `words` (BIP39, with
+        the passphrase `passphrase`, empty for the fingerprint written on the
+        page), as 8 hexadecimal digits. By the handwriting library
+        (hw_bip32_fingerprint): PBKDF2-HMAC-SHA512, HMAC-SHA512, SHA-256 and
+        RIPEMD-160 of trezor-crypto, the public key of libsecp256k1, both
+        unchanged (native/vendor/VENDOR.md).
     """
-    from embit import bip32, bip39
-    root = bip32.HDKey.from_seed(bip39.mnemonic_to_seed(" ".join(words)))
-    return root.my_fingerprint.hex()
+    import os
+    import unicodedata
+    mnemonic = unicodedata.normalize("NFKD", " ".join(words)).encode()
+    salt = unicodedata.normalize("NFKD", passphrase).encode()
+    out = ctypes.create_string_buffer(4)
+    status = native.load().hw_bip32_fingerprint(mnemonic, len(mnemonic), salt, len(salt), os.urandom(32), out)
+    if status:
+        raise ValueError("no BIP32 master key for this seed" if status == -2 else "invalid seed for a fingerprint")
+    return out.raw.hex()
 
 
 

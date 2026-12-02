@@ -23,10 +23,12 @@
     if its probability given the line is at least CODE_MATCH_PROBABILITY.
     Correction (`decode`): a suggestion only, never a verification.
 """
+import ctypes
 import math
 
 import numpy as np
 
+from . import native
 from .native import ALPHABET as NETWORK_ALPHABET
 
 M = 12
@@ -53,56 +55,22 @@ CODE_PREFIXES = ("", "code", "checkcode", "check", "cc", "mcc")
 CODE_LLR = 10.0
 CODE_OTHER_TEXT_PENALTY = 25.0
 
-EXP = [0] * (2 * Q)
-LOG = [0] * Q
-_x = 1
-for _i in range(Q - 1):
-    EXP[_i] = _x
-    LOG[_x] = _i
-    _x <<= 1
-    if _x & Q:
-        _x ^= POLY
-for _i in range(Q - 1, 2 * Q):
-    EXP[_i] = EXP[_i - (Q - 1)]
-
-
-def mul(a: int, b: int) -> int:
-    return 0 if a == 0 or b == 0 else EXP[LOG[a] + LOG[b]]
-
-
-def power(a: int, k: int) -> int:
-    return 0 if a == 0 else EXP[(LOG[a] * k) % (Q - 1)]
-
-
-def _div(a: int, b: int) -> int:
-    return 0 if a == 0 else EXP[(LOG[a] - LOG[b]) % (Q - 1)]
-
-
-def _generator(r: int) -> list[int]:
-    g = [1]
-    for j in range(1, r + 1):
-        root = EXP[j]
-        g = [a ^ mul(root, b) for a, b in zip(g + [0], [0] + g)]
-    return g
-
-
-def _message(indices: list[int]) -> list[int]:
-    return [VERSION_TAG, len(indices)] + list(indices)
+def _ints(values) -> np.ndarray:
+    return np.ascontiguousarray(list(values), np.int32)
 
 
 def parity(indices: list[int], r: int = PARITY) -> list[int]:
     """
         The r parity symbols of the word indices: remainder of m(x)·x^r by
-        g(x) = (x - α)…(x - α^r).
+        g(x) = (x - α)…(x - α^r), in GF(2^12) of POLY; m: VERSION_TAG, the
+        number of words, the word indices. By the handwriting library
+        (hw_cc_parity).
     """
-    g = _generator(r)
-    rem = _message(indices) + [0] * r
-    for i in range(len(rem) - r):
-        c = rem[i]
-        if c:
-            for j in range(1, r + 1):
-                rem[i + j] ^= mul(g[j], c)
-    return rem[-r:]
+    idx, out = _ints(indices), np.empty(max(r, 1), np.int32)
+    if native.load().hw_cc_parity(idx.ctypes.data, len(idx), r, out.ctypes.data):
+        raise ValueError(f"parity of {len(idx)} words and {r} symbols")
+    return out[:r].tolist()
+
 
 
 def to_letters(symbols: list[int]) -> str:
@@ -156,14 +124,11 @@ def display(code: str) -> str:
 
 
 def syndromes(indices: list[int], symbols: list[int]) -> list[int]:
-    c = _message(indices) + list(symbols)
-    out = []
-    for j in range(1, len(symbols) + 1):
-        a, s = EXP[j], 0
-        for v in c:
-            s = mul(s, a) ^ v
-        out.append(s)
-    return out
+    idx, sym, out = _ints(indices), _ints(symbols), np.empty(max(len(symbols), 1), np.int32)
+    if native.load().hw_cc_syndromes(idx.ctypes.data, len(idx), sym.ctypes.data, len(sym), out.ctypes.data):
+        raise ValueError(f"syndromes of {len(idx)} words and {len(sym)} symbols")
+    return out[:len(symbols)].tolist()
+
 
 
 def agrees(words: list[str], code: str) -> bool:
@@ -176,31 +141,13 @@ def agrees(words: list[str], code: str) -> bool:
 
 
 def checksum_ok(indices: list[int]) -> bool:
-    import hashlib
-    n = len(indices)
-    cs = n // 3
-    v = 0
-    for x in indices:
-        v = v << 11 | x
-    entropy = (v >> cs).to_bytes(n * 11 // 33 * 4, "big")
-    return v & ((1 << cs) - 1) == hashlib.sha256(entropy).digest()[0] >> (8 - cs)
+    """ BIP39 checksum of word indices (12 to 24 words, by 3), by the handwriting library. """
+    idx = _ints(indices)
+    ok = native.load().hw_bip39_checksum_ok(idx.ctypes.data, len(idx))
+    if ok < 0:
+        raise ValueError(f"a BIP39 checksum of {len(idx)} words")
+    return bool(ok)
 
-
-def _solve(rows, rhs):
-    n = len(rhs)
-    a = [list(row) + [v] for row, v in zip(rows, rhs)]
-    for col in range(n):
-        piv = next((i for i in range(col, n) if a[i][col]), None)
-        if piv is None:
-            return None
-        a[col], a[piv] = a[piv], a[col]
-        inv = _div(1, a[col][col])
-        a[col] = [mul(x, inv) for x in a[col]]
-        for i in range(n):
-            if i != col and a[i][col]:
-                f = a[i][col]
-                a[i] = [x ^ mul(f, y) for x, y in zip(a[i], a[col])]
-    return [a[i][n] for i in range(n)]
 
 
 def decode(indices: list[int], symbols: list[int], erasures=(), parity_erasures=()):
@@ -210,58 +157,22 @@ def decode(indices: list[int], symbols: list[int], erasures=(), parity_erasures=
         letter groups `parity_erasures`, and at most (2 - f) // 2 other
         symbols (f erasures), whose words are below 2048 and pass the BIP39
         checksum. Returns (indices, parity symbols, word positions changed),
-        or None if there is none or more than one.
+        or None if there is none or more than one. By the handwriting library
+        (hw_cc_decode).
     """
-    r = len(symbols)
-    n = len(indices)
-    N = 2 + n + r
-    symbols = [0 if j in parity_erasures else v for j, v in enumerate(symbols)]
-    s = syndromes(indices, symbols)
-    erasures = sorted(set(erasures))
-    f = len(erasures) + len(set(parity_erasures))
-    if f > r:
+    idx, sym, er, pe = _ints(indices), _ints(symbols), _ints(erasures), _ints(parity_erasures)
+    n, r = len(idx), len(sym)
+    out_idx, out_sym, out_pos = np.empty(max(n, 1), np.int32), np.empty(max(r, 1), np.int32), np.empty(8, np.int32)
+    npos = ctypes.c_int()
+    found = native.load().hw_cc_decode(idx.ctypes.data, n, sym.ctypes.data, r, er.ctypes.data, len(er),
+                                       pe.ctypes.data, len(pe), out_idx.ctypes.data, out_sym.ctypes.data,
+                                       out_pos.ctypes.data, ctypes.byref(npos))
+    if found < 0:
+        raise ValueError(f"decode of {n} words and {r} symbols")
+    if not found:
         return None
-    max_errors = (r - f) // 2
-    erased_pos = [2 + k for k in erasures] + [2 + n + j for j in sorted(set(parity_erasures))]
-    candidates = [()]
-    if max_errors >= 1:
-        free = [p for p in range(2, N) if p not in erased_pos]
-        candidates += [(p,) for p in free]
-    best = None
-    for extra in candidates:
-        pos = erased_pos + list(extra)
-        if not pos:
-            if not any(s) and checksum_ok(indices):
-                return list(indices), list(symbols), []
-            continue
-        X = [EXP[N - 1 - p] for p in pos]
-        k = len(pos)
-        e = _solve([[power(x, j) for x in X] for j in range(1, k + 1)], s[:k])
-        if e is None:
-            continue
-        if any(s[j - 1] != _sum_pow(X, e, j) for j in range(k + 1, r + 1)):
-            continue
-        if any(v == 0 for v, p in zip(e, pos) if p not in erased_pos):
-            continue
-        c = _message(indices) + list(symbols)
-        for v, p in zip(e, pos):
-            c[p] ^= v
-        if any(x >= 2048 for x in c[2:2 + n]) or not checksum_ok(c[2:2 + n]):
-            continue
-        solution = (c[2:2 + n], c[2 + n:], sorted(p - 2 for p, v in zip(pos, e) if v and p < 2 + n))
-        if best is not None:
-            return None
-        best = solution
-        if extra == ():
-            break
-    return best
+    return out_idx[:n].tolist(), out_sym[:r].tolist(), out_pos[:npos.value].tolist()
 
-
-def _sum_pow(X, e, j):
-    s = 0
-    for x, v in zip(X, e):
-        s ^= mul(v, power(x, j))
-    return s
 
 
 def suggest(words: list[str], code: str) -> tuple[list[str], list[int]] | None:
@@ -325,28 +236,41 @@ class CodeReading:
     def probabilities(self, codes: list[str]) -> list[float]:
         """
             Probability of each code given the line, among the 2^24 codes
-            (they sum to 1 over them).
+            (they sum to 1 over them): exp of its log-likelihood under the
+            reading (fingerprint.forward) less that of the line, by the
+            handwriting library (hw_fp_mixture without shifts).
         """
         from .fingerprint import forward
-        if not codes or not np.isfinite(self.log_likelihood):
-            return [0.0] * len(codes)
-        scores = forward(self.log_probs, code_masks(codes), prefixes=CODE_PREFIXES, classes=CODE_CLASSES)
-        return [float(np.exp(s - self.log_likelihood)) for s in scores]
+        if not codes:
+            return []
+        finite = bool(np.isfinite(self.log_likelihood))
+        scores = np.ascontiguousarray(forward(self.log_probs, code_masks(codes), prefixes=CODE_PREFIXES,
+                                              classes=CODE_CLASSES) if finite else np.zeros(len(codes)), np.float64)
+        out, none = np.empty(len(codes), np.float64), np.zeros(1, np.float64)
+        native.load().hw_fp_mixture(scores.ctypes.data, len(codes), LENGTH, float(self.log_likelihood), False,
+                                    none.ctypes.data, none.ctypes.data, none.ctypes.data, none.ctypes.data, 0.0, 0,
+                                    out.ctypes.data)
+        return out.tolist()
 
 
     def top(self, k: int = 5) -> list[tuple[str, float]]:
         """
             The k most probable codes given the line and their probabilities
-            (beam over the positions on the letter posteriors, then exact
-            probabilities by the lattice).
+            (beam of 4k codes over the positions on the letter posteriors, by
+            the handwriting library (hw_cc_top_beam), then exact probabilities
+            by the lattice).
         """
-        beam = [("", 0.0)]
-        for j in range(LENGTH):
-            p = np.log(np.maximum(self.letters[j], 1e-30))
-            beam = sorted(((t + ALPHABET[c], s + p[c]) for t, s in beam for c in range(16)), key=lambda x: -x[1])[:4 * k]
-        codes = [t for t, _ in beam]
-        probs = self.probabilities(codes)
-        return sorted(zip(codes, probs), key=lambda x: -x[1])[:k]
+        letters = np.ascontiguousarray(self.letters, np.float64)
+        width = 4 * k
+        codes = np.empty((width, LENGTH), np.int32)
+        work = np.empty(LENGTH * width * 16 * 32 + 64, np.uint8)
+        count = native.load().hw_cc_top_beam(letters.ctypes.data, LENGTH, width, codes.ctypes.data,
+                                             work.ctypes.data, work.nbytes)
+        if count < 0:
+            raise RuntimeError("hw_cc_top_beam failed")
+        texts = ["".join(ALPHABET[i] for i in row) for row in codes[:count].tolist()]
+        probs = self.probabilities(texts)
+        return sorted(zip(texts, probs), key=lambda x: -x[1])[:k]
 
 
     def margins(self, word_scores: np.ndarray) -> tuple[float, float]:
@@ -355,8 +279,8 @@ class CodeReading:
             minus that of its best BIP39 word, and minus that of the free
             reading of the reader (space merged into the blank).
         """
-        from .decoder import merge_space
-        free = float(merge_space(self.log_probs).max(0).sum())
+        from .decoder import free_reading, merge_space
+        free = free_reading(merge_space(self.log_probs))
         return self.log_likelihood - float(np.max(word_scores)), self.log_likelihood - free
 
 

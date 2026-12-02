@@ -64,7 +64,8 @@ def _native_line(line: Image.Image):
     """ (library, gray pixels, settings, work buffer, its size) of a line for hw_locate_word and hw_unread_ink. """
     from . import native
     lib = native.load()
-    gray = np.ascontiguousarray(np.asarray(line, np.uint8))
+    from .boxes import gray as gray_pixels
+    gray = gray_pixels(line)
     settings = native.WordSettings(int(NUMPY_2), INPUT_HEIGHT, MAX_INPUT_WIDTH, WORKING_HEIGHT,
                                    -1.0 if RULE_TEXT_HEIGHTS is None else float(RULE_TEXT_HEIGHTS),
                                    float(RULE_CROP_HEIGHTS))
@@ -247,7 +248,7 @@ def locate_word(line: Image.Image) -> tuple[np.ndarray, tuple[int, int, int, int
         as the Python code they replace did.
     """
     import ctypes
-    line = line.convert("L")
+    line = line if line.mode == "L" else line.convert("L")
     lib, gray, settings, work, size = _native_line(line)
     out = np.empty(INPUT_HEIGHT * MAX_INPUT_WIDTH, np.uint8)
     box = (ctypes.c_int * 4)()
@@ -269,7 +270,7 @@ def unread_ink(line: Image.Image, share: float = 0.14) -> float:
         word is found. Computed by the handwriting library (hw_unread_ink).
     """
     import ctypes
-    line = line.convert("L")
+    line = line if line.mode == "L" else line.convert("L")
     lib, gray, settings, work, size = _native_line(line)
     out = ctypes.c_double()
     if lib.hw_unread_ink(gray.ctypes.data, line.width, line.height, float(share), settings, work.ctypes.data, size,

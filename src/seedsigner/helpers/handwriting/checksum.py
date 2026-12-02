@@ -12,9 +12,10 @@
     when the probability of its word given the checksum is low; every word is
     uncertain when the seed is invalid or itself improbable.
 """
+import ctypes
 import hashlib
 import math
-from operator import itemgetter
+import sys
 
 import numpy as np
 from embit import bip39
@@ -45,13 +46,11 @@ MIN_CONFIDENT_WORD = 0.95
 MIN_SEED_PROBABILITY = 0.5
 MIN_PLAUSIBLE_SEED = 0.1
 
-WORD_INDEX = {w: i for i, w in enumerate(bip39.WORDLIST)}
+WORDS = tuple(bip39.WORDLIST)
+WORD_INDEX = {w: i for i, w in enumerate(WORDS)}
 
-# Beam, checksums and word marginals computed by the handwriting library (native.hw_seed_beam, the same operations
-# in the same order, bit-identical results); False, a seed length other than 12 to 24 words by 3, or an older
-# library: the Python code below
-NATIVE_BEAM = True
-SEED_LENGTHS = (12, 15, 18, 21, 24)
+# Python's sum() of floats is compensated (Neumaier) from 3.12: the C follows the sum of the running interpreter
+COMPENSATED_SUM = sys.version_info >= (3, 12)
 
 
 
@@ -68,20 +67,12 @@ def checksum_ok(words: list[str]) -> bool:
 
 
 
-def probabilities(scores: list[float]) -> list[float]:
-    """
-        Softmax of calibrated scores.
-    """
-    top = max(scores)
-    e = [math.exp(s - top) for s in scores]
-    total = sum(e)
-    return [v / total for v in e]
-
-
-
 class Analysis:
     """
-        Result of the analysis of the readings of a seed.
+        Result of the analysis of the readings of a seed, computed by the
+        handwriting library (hw_analysis_run, harness.c: the C is the
+        reference; Python implementation in the history of the package, before
+        the port).
 
         mnemonic: most probable valid seed, or the best reading of each word if
             no plausible combination is valid
@@ -89,100 +80,94 @@ class Analysis:
         confidence: probability of the chosen seed given the readings and the
             checksum (0 if invalid)
         uncertain: {position: [other possible words]}
+
+        Readings of a word followed: probability at least MIN_ALTERNATIVE, at
+        most MAX_READINGS, the most probable first; the beam keeps at most
+        BEAM_WIDTH combinations, none less probable than the best one by a
+        factor of MAX_LOG_RATIO, and the share of the combinations left out
+        counts as passing the checksum by chance (probability 2^-(words / 3)).
+        A word is uncertain when it is not the best reading of its position or
+        when its probability given the checksum (word_probability) is below
+        MIN_CONFIDENT_WORD; every word is uncertain when no combination is valid
+        or when the seed is less probable than MIN_PLAUSIBLE_SEED.
     """
     def __init__(self, readings: list[list[tuple[str, float]]], min_seed_probability: float = MIN_SEED_PROBABILITY,
                  doubtful=()):
         """
             readings: for each position, (word, score) pairs, scores being
             calibrated log-likelihoods; a single pair for a word confirmed by
-            the user.
+            the user. 12 to 24 positions, by 3.
             min_seed_probability: minimum probability of a seed declared valid
             without uncertain word.
             doubtful: positions whose crop may miss part of the word; they are
             uncertain unless confirmed.
         """
-        self.readings = [dict(zip([w for w, _ in r], probabilities([s for _, s in r]))) for r in readings]
-        best = [max(p, key=p.get) for p in self.readings]
-        self._marginals = {}
-        options = self._options()
-        found = native_beam(options) if NATIVE_BEAM else None
-        if found is None:
-            beam = self._beam(options)
-            self._valid = [b for b in beam if checksum_ok(b[1])]
-        else:
-            beam, self._valid, self._marginals, _ = found
-        self.mnemonic = self._valid[0][1] if self._valid else best
+        lib = native.load()
+        n = len(readings)
+        stride = max(len(r) for r in readings) if readings else 0
+        # word ids: index in the BIP39 list, from 2048 for other words (never part of a valid seed)
+        self._names, self._ids = WORDS, WORD_INDEX
+        counts = np.array([len(r) for r in readings], np.int32)
+        ids = np.zeros((n, max(stride, 1)), np.int32)
+        scores = np.zeros((n, max(stride, 1)), np.float64)
+        for k, r in enumerate(readings):
+            for j, (w, s) in enumerate(r):
+                if w not in self._ids:
+                    if self._ids is WORD_INDEX:
+                        self._names, self._ids = list(WORDS), dict(WORD_INDEX)
+                    self._ids[w] = len(self._names)
+                    self._names.append(w)
+                ids[k, j] = self._ids[w]
+                scores[k, j] = s
+        settings = native.AnalysisSettings(MAX_READINGS, BEAM_WIDTH, COMPENSATED_SUM, MIN_ALTERNATIVE, MAX_LOG_RATIO,
+                                           MIN_CONFIDENT_WORD, min_seed_probability, MIN_PLAUSIBLE_SEED)
+        size = lib.hw_analysis_size(n, stride, MAX_READINGS, BEAM_WIDTH)
+        self._state = np.zeros(-(-size // 8) if size else 1, np.float64)
+        doubtful = np.array(list(doubtful), np.int32)
+        a = native.address
+        done = lib.hw_analysis_run(a(self._state), self._state.nbytes, n, stride, a(counts), a(ids), a(scores),
+                                   ctypes.byref(settings), a(doubtful), len(doubtful))
+        if done == -2:
+            raise KeyError("a word followed by the beam is not a BIP39 word")
+        if done:
+            raise ValueError(f"invalid readings for a seed analysis: {n} positions")
+        self._lib, self._n, self._stride = lib, n, stride
+        mnemonic = np.empty(n, np.int32)
+        confidence, marked = ctypes.c_double(), ctypes.c_int32()
+        status = lib.hw_analysis_result(a(self._state), a(mnemonic), ctypes.byref(confidence), ctypes.byref(marked))
+        self.status = ("invalid", "uncertain", "valid")[status]
+        self.confidence = confidence.value
+        self.mnemonic = [self._names[i] for i in mnemonic.tolist()]
         self.uncertain = {}
-        if not self._valid:
-            self.status, self.confidence = "invalid", 0.0
-            self._mark_all()
-            return
-
-        # Probability of the valid seeds: the enumerated ones, and the share of
-        # the combinations left out that passes the checksum by chance
-        self._beam_words = [words for _, words in beam] if found is None else None
-        self._beam_p = [math.exp(log_p) for log_p, _ in beam] if found is None else found[3]
-        self._chance = 2.0 ** -(len(readings) // 3)
-        self._total = sum(math.exp(log_p) for log_p, _ in self._valid) \
-            + self._chance * max(0.0, 1.0 - sum(self._beam_p))
-        self.confidence = math.exp(self._valid[0][0]) / self._total
-        if self.confidence < MIN_PLAUSIBLE_SEED:
-            self._mark_all()
-        else:
-            word_p = [self.word_probability(k, w) for k, w in enumerate(self.mnemonic)]
-            for k, q in enumerate(word_p):
-                if self.mnemonic[k] != best[k] or q < MIN_CONFIDENT_WORD:
-                    self._mark(k)
-            if not self.uncertain and self.confidence < min_seed_probability:
-                self._mark(word_p.index(min(word_p)))
-        for k in doubtful:
-            if len(self.readings[k]) > 1:
-                self._mark(k)
-        self.status = "uncertain" if self.uncertain else "valid"
+        position, others = ctypes.c_int32(), np.empty(8, np.int32)
+        for i in range(marked.value):
+            m = lib.hw_analysis_uncertain(a(self._state), i, ctypes.byref(position), a(others))
+            self.uncertain[position.value] = [self._names[w] for w in others[:m].tolist()]
+        self._readings = None
 
 
-    def _options(self) -> list[list[tuple[str, float]]]:
+    @property
+    def readings(self) -> list[dict[str, float]]:
         """
-            Readings of each position followed by the beam: (word,
-            log-probability), most probable first.
+            {word: reading probability} of each position (softmax of its
+            calibrated scores).
         """
-        out = []
-        for p in self.readings:
-            options = sorted(p.items(), key=lambda item: -item[1])[:MAX_READINGS]
-            out.append([(w, math.log(q)) for w, q in options if q >= MIN_ALTERNATIVE] or [(options[0][0], math.log(options[0][1]))])
-        return out
-
-
-    def _beam(self, readings: list[list[tuple[str, float]]]) -> list[tuple[float, list[str]]]:
-        """
-            (log-probability, words) of the most probable combinations of the
-            plausible readings (_options), most probable first.
-        """
-        # Each level keeps (log-probability, index of the parent in the previous
-        # level, word); the words are gathered once, at the end
-        levels = []
-        beam = [(0.0, -1, None)]
-        for options in readings:
-            floor = beam[0][0] + options[0][1] - MAX_LOG_RATIO
-            beam = [(log_p + v, i, w) for i, (log_p, _, _) in enumerate(beam) for w, v in options if log_p + v >= floor]
-            beam.sort(key=itemgetter(0), reverse=True)  # stable: equal ones keep their order
-            del beam[BEAM_WIDTH:]
-            levels.append(beam)
-        out = []
-        for i, (log_p, _, _) in enumerate(levels[-1]):
-            words = []
-            for level in reversed(levels):
-                _, i, w = level[i]
-                words.append(w)
-            out.append((log_p, words[::-1]))
-        return out
+        if self._readings is None:
+            out = []
+            ids, probs = np.empty(self._stride, np.int32), np.empty(self._stride, np.float64)
+            for k in range(self._n):
+                m = self._lib.hw_analysis_readings(native.address(self._state), k, native.address(ids),
+                                                   native.address(probs))
+                out.append({self._names[i]: p for i, p in zip(ids[:m].tolist(), probs[:m].tolist())})
+            self._readings = out
+        return self._readings
 
 
     def valid_seeds(self, n: int) -> list[list[str]]:
         """
             The n most probable valid seeds of the readings (chosen seed first).
         """
-        return [list(words) for _, words in self._valid[:n]]
+        return [words for _, words in self._valid(n)]
 
 
     def valid_seed_log_probabilities(self, n: int) -> list[float]:
@@ -191,7 +176,14 @@ class Analysis:
             product of the probabilities of its words as read (checksum left
             out): comparable between readings of the same photo.
         """
-        return [log_p for log_p, _ in self._valid[:n]]
+        return [log_p for log_p, _ in self._valid(n)]
+
+
+    def _valid(self, n: int) -> list[tuple[float, list[str]]]:
+        n = max(0, min(n, BEAM_WIDTH))
+        log_p, ids = np.empty(max(n, 1), np.float64), np.empty((max(n, 1), self._n), np.int32)
+        m = self._lib.hw_analysis_valid(native.address(self._state), n, native.address(log_p), native.address(ids))
+        return [(lp, [self._names[i] for i in row]) for lp, row in zip(log_p[:m].tolist(), ids[:m].tolist())]
 
 
     def word_probability(self, k: int, word: str) -> float:
@@ -199,36 +191,7 @@ class Analysis:
             Probability that `word` is at position k, given the readings and the
             checksum (its reading probability if no plausible seed is valid).
         """
-        p = self.readings[k].get(word, 0.0)
-        if not self._valid:
-            return p
-        if k not in self._marginals:   # (computed by native_beam otherwise)
-            valid, enumerated = {}, {}
-            for log_p, words in self._valid:
-                valid[words[k]] = valid.get(words[k], 0.0) + math.exp(log_p)
-            for q, words in zip(self._beam_p, self._beam_words):
-                enumerated[words[k]] = enumerated.get(words[k], 0.0) + q
-            self._marginals[k] = (valid, enumerated)
-        valid, enumerated = self._marginals[k]
-        return min(1.0, (valid.get(word, 0.0) + self._chance * max(0.0, p - enumerated.get(word, 0.0))) / self._total)
-
-
-    def _mark_all(self):
-        """
-            Marks as uncertain every position with more than one reading (the
-            words confirmed by the user have a single one).
-        """
-        for k, p in enumerate(self.readings):
-            if len(p) > 1:
-                self._mark(k)
-
-
-    def _mark(self, k: int):
-        """
-            Marks position k as uncertain, with its other likely readings.
-        """
-        others = self.uncertain.setdefault(k, [])
-        others += [w for w, _ in self.options(k, 4) if w != self.mnemonic[k] and w not in others]
+        return self._lib.hw_analysis_word_probability(native.address(self._state), k, self._ids.get(word, -1))
 
 
     def options(self, k: int, n: int = 3) -> list[tuple[str, float]]:
@@ -238,64 +201,7 @@ class Analysis:
             most probable of its other readings of reading probability at least
             MIN_ALTERNATIVE; at most n.
         """
-        p = self.readings[k]
-        chosen = self.mnemonic[k]
-        others = [w for w in p if w != chosen and p[w] >= MIN_ALTERNATIVE]
-        q = {w: self.word_probability(k, w) for w in [chosen] + others}
-        others = sorted(others, key=lambda w: (-q[w], -p[w]))[:n - 1]
-        return sorted(((w, q[w]) for w in [chosen] + others), key=lambda item: -item[1])
-
-
-
-_beam_work = []
-
-
-def native_beam(options: list[list[tuple[str, float]]]):
-    """
-        Analysis._beam, the checksums of its combinations and the word
-        marginals of word_probability, by the handwriting library: (None,
-        valid combinations, marginals {position: (valid, enumerated)},
-        probability of each combination), or None (see NATIVE_BEAM). The
-        words of the combinations are only gathered for the valid ones: the
-        marginals are all that word_probability needs of the others.
-    """
-    n = len(options)
-    if n not in SEED_LENGTHS:
-        return None
-    try:
-        lib = native.load()
-        run = lib.hw_seed_beam
-    except (native.LibraryNotBuilt, AttributeError):
-        return None
-    stride = max(len(o) for o in options)
-    try:
-        index = [[WORD_INDEX[w] for w, _ in o] for o in options]
-    except KeyError:
-        return None
-    counts = np.array([len(o) for o in options], np.int32)
-    words = np.zeros((n, stride), np.int32)
-    logq = np.zeros((n, stride), np.float64)
-    for k, o in enumerate(options):
-        words[k, :len(o)] = index[k]
-        logq[k, :len(o)] = [v for _, v in o]
-    size = lib.hw_seed_beam_work_size(n, stride, BEAM_WIDTH)
-    if not _beam_work or _beam_work[0].nbytes < size:
-        _beam_work[:] = [np.zeros(-(-size // 8), np.float64)]
-    out_logp = np.empty(BEAM_WIDTH, np.float64)
-    out_p = np.empty(BEAM_WIDTH, np.float64)
-    out_options = np.empty((BEAM_WIDTH, n), np.int32)
-    out_valid = np.empty(BEAM_WIDTH, np.uint8)
-    valid_sums = np.empty((n, stride), np.float64)
-    beam_sums = np.empty((n, stride), np.float64)
-    a = native.address
-    m = run(n, stride, a(counts), a(words), a(logq), BEAM_WIDTH, MAX_LOG_RATIO, a(out_logp), a(out_p), a(out_options),
-            a(out_valid), a(valid_sums), a(beam_sums), a(_beam_work[0]))
-    names = [[w for w, _ in o] for o in options]
-    logps, ps, chosen, valid = out_logp[:m].tolist(), out_p[:m].tolist(), out_options[:m].tolist(), out_valid[:m].tolist()
-    valid_beam = [(lp, [names[k][j] for k, j in enumerate(c)]) for lp, c, ok in zip(logps, chosen, valid) if ok]
-    marginals = {}
-    vs, bs = valid_sums.tolist(), beam_sums.tolist()
-    for k in range(n):
-        marginals[k] = ({w: vs[k][j] for j, w in enumerate(names[k]) if vs[k][j]},
-                        {w: bs[k][j] for j, w in enumerate(names[k]) if bs[k][j]})
-    return None, valid_beam, marginals, ps
+        size = len(self.readings[k]) + 1
+        ids, q = np.empty(size, np.int32), np.empty(size, np.float64)
+        m = self._lib.hw_analysis_options(native.address(self._state), k, n, native.address(ids), native.address(q))
+        return [(self._names[i], p) for i, p in zip(ids[:m].tolist(), q[:m].tolist())]

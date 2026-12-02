@@ -542,6 +542,11 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
         (a list whose numbers contradict its order, read again with the words
         of another document).
     """
+    if not extra and detector.channels().reassigned:
+        # with a detector of reassigned channels, the search runs in the handwriting library (native/hw_words.c,
+        # ); the code below serves the detector of Haller-1
+        from .context import find_words as find_words_c
+        return find_words_c(image, step, fingerprint, crossed, merged)
     det = detector.detections(image, step)
     page.stage(step, "lines")
     size = det.maps.shape[2], det.maps.shape[1]

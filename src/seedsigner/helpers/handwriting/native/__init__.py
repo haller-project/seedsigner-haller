@@ -97,6 +97,23 @@ class WordSettings(ctypes.Structure):
 
 
 
+class Engine(ctypes.Structure):
+    """ hw_engine of hw_read.h: the reader and the decoder of engine.load_engine. """
+    _fields_ = [("net", ctypes.c_void_p), ("classes", ctypes.c_int), ("trie", ctypes.c_void_p), ("words", ctypes.c_int),
+                ("abbreviable", ctypes.c_void_p), ("abbreviated", ctypes.c_int), ("beam", ctypes.c_float),
+                ("word", WordSettings), ("detector", ctypes.c_void_p), ("channels", ctypes.c_int * 9)]
+
+
+
+class LineMemo(ctypes.Structure):
+    """ hw_line_memo of hw_read.h: outputs of the networks on one crop. """
+    _fields_ = [("hash", ctypes.c_uint64), ("w", ctypes.c_int), ("h", ctypes.c_int), ("pixels", ctypes.c_void_p),
+                ("ink_width", ctypes.c_int), ("ink", ctypes.c_void_p), ("frames", ctypes.c_int),
+                ("log_probs", ctypes.c_void_p), ("scores", ctypes.c_void_p), ("raw_full", ctypes.c_void_p),
+                ("raw_short", ctypes.c_void_p)]
+
+
+
 class AnalysisSettings(ctypes.Structure):
     """ hw_analysis_settings of harness.h: the constants of checksum.py. """
     _fields_ = [("max_readings", ctypes.c_int), ("width", ctypes.c_int), ("compensated", ctypes.c_int)] + \
@@ -389,6 +406,66 @@ def load() -> ctypes.CDLL:
         lib.hw_border_connected.restype = None
         lib.hw_border_connected.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
                                             ctypes.c_void_p]
+        if hasattr(lib, "hw_ctx_init"):   # reading in C (hw_read.c)
+            for name in ("hw_ctx_sizeof", "hw_engine_sizeof", "hw_settings_sizeof", "hw_line_memo_sizeof"):
+                getattr(lib, name).restype = ctypes.c_size_t
+                getattr(lib, name).argtypes = []
+            lib.hw_ctx_init.restype = ctypes.c_int
+            lib.hw_ctx_init.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                                                 ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_ctx_callbacks.restype = None
+            lib.hw_ctx_callbacks.argtypes = [ctypes.c_void_p] * 5
+            lib.hw_ctx_search_memory.restype = None
+            lib.hw_ctx_search_memory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_ctx_expect.restype = None
+            lib.hw_ctx_expect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_ctx_random.restype = None
+            lib.hw_ctx_random.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            lib.hw_test_peaks.restype = None
+            lib.hw_test_peaks.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_ctx_photo.restype = ctypes.c_int
+            lib.hw_ctx_photo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+            lib.hw_ctx_clear.restype = None
+            lib.hw_ctx_clear.argtypes = [ctypes.c_void_p]
+            lib.hw_line_outputs.restype = ctypes.c_int
+            lib.hw_line_outputs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_void_p]
+            lib.hw_line_llr.restype = ctypes.c_int
+            lib.hw_line_llr.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.hw_test_box.restype = ctypes.c_int
+            lib.hw_test_box.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_test_ink.restype = ctypes.c_int
+            lib.hw_test_ink.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+                                        ctypes.c_void_p, ctypes.c_void_p]
+            lib.hw_test_layout.restype = ctypes.c_int
+            lib.hw_test_layout.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                                           ctypes.c_void_p, ctypes.c_int]
+            lib.hw_find_export.restype = ctypes.c_int
+            lib.hw_find_export.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                           ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+            lib.hw_fingerprints_computed.restype = ctypes.c_long
+            lib.hw_fingerprints_computed.argtypes = [ctypes.c_int]
+            lib.hw_seed_export.restype = ctypes.c_int
+            lib.hw_seed_export.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+                                           ctypes.c_size_t]
+            lib.hw_test_seed.restype = ctypes.c_int
+            lib.hw_test_seed.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_read.restype = ctypes.c_int
+            lib.hw_test_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_find.restype = ctypes.c_int
+            lib.hw_test_find.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_failure.restype = ctypes.c_char_p
+            lib.hw_test_failure.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_mark.restype = ctypes.c_int
+            lib.hw_test_mark.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_fill.restype = None
+            lib.hw_test_fill.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.hw_test_detection.restype = ctypes.c_int
+            lib.hw_test_detection.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+            lib.hw_read_code_line.restype = ctypes.c_int
+            lib.hw_read_code_line.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int] + \
+                [ctypes.c_void_p] * 3
         _library.append(lib)
     return _library[0]
 

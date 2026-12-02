@@ -848,7 +848,7 @@ static const float lut[LUT_SIZE + 1] = {
 static inline float logadd(float a, float b)
 {
     float m = a > b ? a : b, d = a > b ? a - b : b - a;
-    if (d >= 16.0f)
+    if (!(d < 16.0f))   /* (also NaN: both -inf, the sum is -inf) */
         return m;
     float f = d * 64.0f;
     int i = (int)f;

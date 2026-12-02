@@ -232,16 +232,17 @@ def top_probability(candidates: list[tuple[str, float]]) -> float:
 # on the crop alone. Emptied at the start and the end of read_seed (clear_caches).
 _crop_cache = {}   # key of a crop: ink map or None
 _score_cache = {}  # key: (outputs of the network, of the decoder (decoder.Decoder.raw), combined scores)
-_line_cache = {}   # key of a crop: [outputs of the network, scores of the decoder or None] on a line outside the words
 _ink_cache = {}    # digest of an ink map: outputs of the network (two crops of a word may give the same ink map)
 
 
 
 def clear_caches():
+    from .context import clear, forget_photo
     _crop_cache.clear()
     _ink_cache.clear()
     _score_cache.clear()
-    _line_cache.clear()
+    clear()          # outputs of the networks on the lines outside the words (hw_read.c)
+    forget_photo()   # the detection of the photo, made again by the next search (hw_words.c)
 
 
 
@@ -265,17 +266,16 @@ def crop_key(crop: Image.Image):
 
 def line_outputs(crop: Image.Image, ink: np.ndarray, scores: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
     """
-        Outputs of the reader on `ink`, the ink map of `crop`, and with
-        `scores` the scores of the BIP39 words on them (decoder.Decoder.scores,
-        else None), computed once per crop during a reading.
+        Outputs of the reader on the ink map of `crop` (`ink`, found by the
+        caller), and with `scores` the scores of the BIP39 words on them
+        (decoder.Decoder.scores, else None), computed once per crop during a
+        reading by the handwriting library (context.line_outputs, hw_read.c).
     """
-    key = crop_key(crop)
-    found = _line_cache.get(key)
+    from .context import line_outputs as outputs
+    found = outputs(crop, scores)
     if found is None:
-        found = _line_cache[key] = [engine.load_engine()[0].log_probs(ink), None]
-    if scores and found[1] is None:
-        found[1] = engine.load_engine()[1].scores(found[0])
-    return found[0], found[1]
+        raise ValueError("line_outputs of a crop without ink")
+    return found
 
 
 

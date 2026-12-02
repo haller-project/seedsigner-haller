@@ -169,6 +169,19 @@ def read_seed(image: Image.Image, progress=None, on_word=None, on_stage=None) ->
     gray = image.convert("L")
     detector._detections.clear()
     clear_caches()
+    if detector.channels().reassigned:
+        # with a detector of reassigned channels, the whole reading runs in the handwriting library (native/hw_seed.c,
+        # ); the code below serves the detector of Haller-1
+        from .context import read_seed as read_seed_c
+        try:
+            reading = read_seed_c(gray, progress)
+        finally:
+            clear_caches()
+        if on_word:
+            for k in range(len(reading.words)):
+                on_word(reading.layout, reading.order[k], reading.words[k])
+        progress.report(1.0)
+        return reading
     judge = Judge(progress)
     budget = FingerprintBudget()
     # the first search compares its FIRST_SEARCH_CHECKS most probable seeds at once (a match spares the second

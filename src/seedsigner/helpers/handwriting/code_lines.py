@@ -25,16 +25,14 @@
 """
 from __future__ import annotations
 
-import math
 
 import numpy as np
 from PIL import Image
 
-from . import checkcode, fingerprint, native
+from . import checkcode, native
 from .boxes import pixels, rectified_crop
 from .grouping import Columns, valid_count
-from .preprocess import normalize_word
-from .reading import SeedReading, line_outputs
+from .reading import SeedReading
 
 # Read the check code written below the words: False leaves every reading as it was
 CHECK_CODE = True
@@ -55,22 +53,11 @@ def read_code_line(crop: Image.Image) -> tuple[checkcode.CodeReading | None, flo
         (checkcode.code_llr): the reading if llr reaches checkcode.CODE_LLR,
         else None; (None, -inf) if no ink is found or the ink is shorter
         than CODE_MIN_LENGTH heights (not read). Below CODE_LLR without
-        the fingerprint term, that bound is returned as llr.
+        the fingerprint term, that bound is returned as llr. By the
+        handwriting library (hw_read.c, hw_read_code_line).
     """
-    ink = normalize_word(crop)
-    if ink is None or ink.shape[1] < CODE_MIN_LENGTH * ink.shape[0]:
-        return None, -math.inf
-    log_probs, word_scores = line_outputs(crop, ink)
-    reading = checkcode.CodeReading(log_probs)
-    margin, fit = reading.margins(word_scores)
-    bound = min(margin, fit + checkcode.CODE_OTHER_TEXT_PENALTY)
-    if bound < checkcode.CODE_LLR:
-        # not a code whatever its fingerprint reading: the fingerprint lattice is not run (bound of the llr returned)
-        return None, bound
-    every = np.ones((1, fingerprint.LENGTH, 16), bool)
-    hexadecimal = float(fingerprint.forward(log_probs, every)[0])
-    llr = checkcode.code_llr(reading, word_scores, hexadecimal)
-    return (reading if llr >= checkcode.CODE_LLR else None), llr
+    from .context import read_code_line as read
+    return read(crop)
 
 
 

@@ -1,0 +1,1650 @@
+/*
+ * Search of the words in C (stage O2): search.find_words with a detector of reassigned
+ * channels: documents, layout, lines of the fingerprint and the code, numbers read, the WordLayout.
+ */
+#include "hw_read.h"
+
+/* ---------- helpers ---------- */
+
+static void step(hw_ctx *ctx, double cost)
+{
+    if (ctx->step)
+        ctx->step(ctx->user, cost);
+}
+
+static void stage(hw_ctx *ctx, const char *name, int done, int total)
+{
+    if (ctx->stage)
+        ctx->stage(ctx->user, name, done, total);
+}
+
+static void not_found(hw_not_found *nf, const char *message, int at_edge, int line_count, int card, int small)
+{
+    memset(nf, 0, sizeof *nf);
+    size_t n = strlen(message);
+    if (n > sizeof nf->message - 1)
+        n = sizeof nf->message - 1;
+    memcpy(nf->message, message, n);
+    nf->at_edge = at_edge;
+    nf->line_count = line_count;
+    nf->card = card;
+    nf->small = small;
+}
+
+static void lines_found(hw_not_found *nf, int count, int at_edge, int card)
+{
+    char m[48];
+    int n = 0, v = count < 0 ? 0 : count;
+    char digits[12];
+    do digits[n++] = (char)('0' + v % 10); while ((v /= 10) && n < 11);
+    int at = 0;
+    while (n)
+        m[at++] = digits[--n];
+    memcpy(m + at, " lines found", 13);
+    not_found(nf, m, at_edge, count, card, 0);
+}
+
+enum { FOUND = 1, NOT_FOUND = 0 };   /* results of the steps of the search; < 0: error */
+
+static int ids_append(hw_ids *v, int id)
+{
+    v->id[v->n++] = id;
+    return 0;
+}
+
+static hw_ids ids_copy(hw_ctx *ctx, const hw_ids *src, int extra)
+{
+    hw_ids v = hw_ids_take(ctx, src->n + extra);
+    if (v.n >= 0) {
+        memcpy(v.id, src->id, (size_t)src->n * sizeof(int32_t));
+        v.n = src->n;
+    }
+    return v;
+}
+
+static int contains(const hw_ids *v, int id)
+{
+    for (int i = 0; i < v->n; i++)
+        if (v->id[i] == id)
+            return 1;
+    return 0;
+}
+
+/* the word boxes of a positive score (Detection.found_words) */
+static hw_ids found_words(hw_ctx *ctx, const hw_det *d)
+{
+    hw_ids v = hw_ids_take(ctx, d->words.n);
+    if (v.n >= 0)
+        for (int i = 0; i < d->words.n; i++)
+            if (ctx->boxes[d->words.id[i]].score > 0)
+                v.id[v.n++] = d->words.id[i];
+    return v;
+}
+
+static int card_of(const hw_ctx *ctx, const hw_det *d, double x, double y)
+{
+    return hw_card_of(x, y, d->cards, d->card_centers, d->labels, d->card_area, d->mh, d->mw, ctx->s->kernel_shrink);
+}
+
+static hw_ids flatten(hw_ctx *ctx, const hw_cols *c)
+{
+    hw_ids v = hw_ids_take(ctx, hw_word_count(c));
+    if (v.n >= 0)
+        for (int i = 0; i < c->n; i++)
+            for (int j = 0; j < c->col[i].n; j++)
+                v.id[v.n++] = c->col[i].id[j];
+    return v;
+}
+
+/* ---------- Detection: too_small, cut_sides, on_card ---------- */
+
+static int too_small(hw_ctx *ctx, const hw_det *d)
+{
+    const hw_settings *s = ctx->s;
+    const size_t n = (size_t)d->mh * d->mw;
+    const float *word = d->maps + (size_t)ctx->e->channels[HW_CH_WORD] * n;
+    const float *height = d->maps + (size_t)ctx->e->channels[HW_CH_HEIGHT] * n;
+    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    float *p = hw_take(&a, n * sizeof(float)), *h = hw_take(&a, n * sizeof(float)), *work = hw_take(&a, n * sizeof(float));
+    if (a.failed)
+        return HW_FAIL;
+    hw_sigmoid_f(word, n, p);
+    const float least = (float)s->small_word_probability;
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++)
+        if (p[i] >= least)
+            h[m++] = height[i];
+    if ((double)m < s->small_pixels)
+        return 0;
+    float median;
+    if (hw_median_f_np(h, m, work, &median))
+        return 0;
+    return (double)median * s->height_scale < s->small_height;
+}
+
+/* Detection.cut_sides(card): the sides (indices of frame) touched by the card; their count */
+static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
+{
+    const size_t n = (size_t)d->mh * d->mw;
+    const intptr_t *p = d->card_pixels + 2 * (size_t)(card ? d->card_ends[card - 1] : 0);
+    const int np = d->card_ends[card] - (card ? d->card_ends[card - 1] : 0);
+    intptr_t ymin = p[0], ymax = p[0], xmin = p[1], xmax = p[1];
+    for (int i = 1; i < np; i++) {
+        if (p[2 * i] < ymin) ymin = p[2 * i];
+        if (p[2 * i] > ymax) ymax = p[2 * i];
+        if (p[2 * i + 1] < xmin) xmin = p[2 * i + 1];
+        if (p[2 * i + 1] > xmax) xmax = p[2 * i + 1];
+    }
+    /* the component of the card area holding this card kernel and no other */
+    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    int32_t *labels = hw_take(&a, n * sizeof(int32_t)), *work = hw_take(&a, (n + 1) * sizeof(int32_t));
+    intptr_t *px = hw_take(&a, 2 * n * sizeof(intptr_t));
+    int32_t *ends = hw_take(&a, (n + 2) * sizeof(int32_t));
+    if (a.failed)
+        return HW_FAIL;
+    const int count = hw_component_pixels(d->card_area, d->mh, d->mw, labels, work, px, ends);
+    for (int k = 0; k < count; k++) {
+        int only = 1, any = 0;
+        for (int i = ends[k]; i < ends[k + 1] && only; i++) {
+            const int l = d->labels[(size_t)px[2 * (size_t)i] * d->mw + px[2 * (size_t)i + 1]];
+            if (l && l != card + 1)
+                only = 0;
+            if (l == card + 1)
+                any = 1;
+        }
+        if (only && any) {
+            for (int i = ends[k]; i < ends[k + 1]; i++) {
+                const intptr_t y = px[2 * (size_t)i], x = px[2 * (size_t)i + 1];
+                if (y < ymin) ymin = y;
+                if (y > ymax) ymax = y;
+                if (x < xmin) xmin = x;
+                if (x > xmax) xmax = x;
+            }
+            break;
+        }
+    }
+    const double extent[4] = {(double)-ymin, (double)(ymax + 1), (double)-xmin, (double)(xmax + 1)};
+    int m = 0;
+    for (int f = 0; f < d->frames; f++)
+        if (extent[d->frame_side[f]] >= d->frame_at[f] - 1)
+            sides[m++] = f;
+    return m;
+}
+
+static int on_card(const hw_ctx *ctx, const hw_det *d, double x, double y, int card)
+{
+    if (card_of(ctx, d, x, y) == card)
+        return 1;
+    const int xi = (int)x, yi = (int)y;
+    return 0 <= yi && yi < d->mh && 0 <= xi && xi < d->mw && d->card_area[(size_t)yi * d->mw + xi]
+           && (card_of(ctx, d, x, y) == card || card_of(ctx, d, x, y) == -1);
+}
+
+/* ---------- documents (search.documents): an ordered dict of card index -> boxes ---------- */
+
+#define MAX_DOCS 64
+
+typedef struct {
+    int n;
+    int key[MAX_DOCS];
+    hw_ids words[MAX_DOCS];
+    int nkeys;                    /* numbers: their own dict */
+    int nkey[MAX_DOCS];
+    hw_ids numbers[MAX_DOCS];
+} documents;
+
+static int doc_index(const documents *docs, int key)
+{
+    for (int i = 0; i < docs->n; i++)
+        if (docs->key[i] == key)
+            return i;
+    return -1;
+}
+
+static int number_index(const documents *docs, int key)
+{
+    for (int i = 0; i < docs->nkeys; i++)
+        if (docs->nkey[i] == key)
+            return i;
+    return -1;
+}
+
+static int make_documents(hw_ctx *ctx, const hw_det *d, int merged, documents *docs)
+{
+    const hw_settings *s = ctx->s;
+    memset(docs, 0, sizeof *docs);
+    for (int i = 0; i < d->words.n; i++) {
+        const int b = d->words.id[i];
+        if (!(ctx->boxes[b].score > 0))
+            continue;
+        double x, y;
+        hw_box_center(&ctx->boxes[b], &x, &y);
+        const int g = card_of(ctx, d, x, y);
+        int k = doc_index(docs, g);
+        if (k < 0) {
+            if (docs->n >= MAX_DOCS)
+                return HW_FAIL;
+            k = docs->n++;
+            docs->key[k] = g;
+            if ((docs->words[k] = hw_ids_take(ctx, d->words.n + 1)).n < 0)
+                return HW_FAIL;
+        }
+        ids_append(&docs->words[k], b);
+    }
+    /* card kernels holding fewer than MIN_GROUP_WORDS words (or any, merged): their words are free */
+    int stray[MAX_DOCS], ns = 0;
+    for (int k = 0; k < docs->n; k++)
+        if (docs->key[k] >= 0 && (docs->words[k].n < s->min_group_words || merged))
+            stray[ns++] = docs->key[k];
+    for (int t = 0; t < ns; t++) {
+        int k = doc_index(docs, stray[t]);
+        const hw_ids moved = docs->words[k];
+        for (int j = k; j + 1 < docs->n; j++)
+            docs->key[j] = docs->key[j + 1], docs->words[j] = docs->words[j + 1];
+        docs->n--;
+        int f = doc_index(docs, -1);
+        if (f < 0) {
+            f = docs->n++;
+            docs->key[f] = -1;
+            if ((docs->words[f] = hw_ids_take(ctx, d->words.n + 1)).n < 0)
+                return HW_FAIL;
+        }
+        for (int j = 0; j < moved.n; j++)
+            ids_append(&docs->words[f], moved.id[j]);
+    }
+    for (int i = 0; i < d->numbers.n; i++) {
+        const int b = d->numbers.id[i];
+        double x, y;
+        hw_box_center(&ctx->boxes[b], &x, &y);
+        int g = card_of(ctx, d, x, y);
+        for (int t = 0; t < ns; t++)
+            if (stray[t] == g)
+                g = -1;
+        int k = number_index(docs, g);
+        if (k < 0) {
+            if (docs->nkeys >= MAX_DOCS)
+                return HW_FAIL;
+            k = docs->nkeys++;
+            docs->nkey[k] = g;
+            if ((docs->numbers[k] = hw_ids_take(ctx, d->numbers.n + 1)).n < 0)
+                return HW_FAIL;
+        }
+        ids_append(&docs->numbers[k], b);
+    }
+    return 0;
+}
+
+static hw_ids numbers_of(hw_ctx *ctx, const documents *docs, int g)
+{
+    const int k = number_index(docs, g);
+    if (k >= 0)
+        return docs->numbers[k];
+    return hw_ids_take(ctx, 0);
+}
+
+/* ---------- count_document, choose_document ---------- */
+
+typedef struct {
+    int valid, whole, count, document;
+    hw_cols columns;
+} candidate;
+
+static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, int fill_slots, candidate *out)
+{
+    const hw_settings *s = ctx->s;
+    const int k = doc_index(docs, g);
+    hw_ids boxes = docs->words[k], copies;
+    hw_cols columns;
+    if (hw_copies(ctx, &boxes, &copies) || hw_group_boxes(ctx, &copies, &columns))
+        return HW_FAIL;
+    int n = hw_word_count(&columns);
+    if (!hw_valid_count(ctx, n)) {
+        /* boxes off the sheet, or much taller than the others */
+        const double h = hw_median_height(ctx, &boxes);
+        uint8_t *dark = hw_take(&ctx->search, (size_t)boxes.n + 1);
+        if (!dark)
+            return HW_FAIL;
+        if (hw_off_sheet(ctx, d, &boxes, dark) < 0)
+            return HW_FAIL;
+        int ndark = 0;
+        for (int i = 0; i < boxes.n; i++) {
+            dark[i] |= ctx->boxes[boxes.id[i]].h >= s->max_height_share * h;
+            ndark += dark[i];
+        }
+        if (ndark && boxes.n - ndark >= s->min_group_words) {
+            hw_ids kept = hw_ids_take(ctx, boxes.n);
+            if (kept.n < 0)
+                return HW_FAIL;
+            for (int i = 0; i < boxes.n; i++)
+                if (!dark[i])
+                    ids_append(&kept, boxes.id[i]);
+            boxes = docs->words[k] = kept;
+            if (hw_copies(ctx, &boxes, &copies) || hw_group_boxes(ctx, &copies, &columns))
+                return HW_FAIL;
+            n = hw_word_count(&columns);
+        }
+    }
+    if (!hw_valid_count(ctx, n)) {
+        /* specks: kernels much smaller than the others */
+        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        double *px = hw_take(&a, (size_t)(boxes.n + 1) * sizeof(double)), *work = hw_take(&a, (size_t)(2 * boxes.n + 2) * sizeof(double));
+        if (a.failed)
+            return HW_FAIL;
+        for (int i = 0; i < boxes.n; i++)
+            px[i] = (double)ctx->boxes[boxes.id[i]].pixels;
+        const double median = hw_median(px, boxes.n, work);
+        int specks = 0;
+        for (int i = 0; i < boxes.n; i++)
+            specks += (double)ctx->boxes[boxes.id[i]].pixels < s->speck * median;
+        if (specks && boxes.n - specks >= s->min_group_words) {
+            hw_ids kept = hw_ids_take(ctx, boxes.n);
+            if (kept.n < 0)
+                return HW_FAIL;
+            for (int i = 0; i < boxes.n; i++)
+                if ((double)ctx->boxes[boxes.id[i]].pixels >= s->speck * median)
+                    ids_append(&kept, boxes.id[i]);
+            boxes = docs->words[k] = kept;
+            if (hw_copies(ctx, &boxes, &copies) || hw_group_boxes(ctx, &copies, &columns))
+                return HW_FAIL;
+            n = hw_word_count(&columns);
+        }
+    }
+    if (!hw_valid_count(ctx, n)) {
+        /* boxes much lower than the others */
+        const double h = hw_median_height(ctx, &boxes);
+        hw_ids kept = hw_ids_take(ctx, boxes.n);
+        if (kept.n < 0)
+            return HW_FAIL;
+        for (int i = 0; i < boxes.n; i++)
+            if (ctx->boxes[boxes.id[i]].h >= s->min_height_share * h)
+                ids_append(&kept, boxes.id[i]);
+        if (s->min_group_words <= kept.n && kept.n < boxes.n) {
+            hw_cols other;
+            if (hw_copies(ctx, &kept, &copies) || hw_group_boxes(ctx, &copies, &other))
+                return HW_FAIL;
+            if (hw_valid_count(ctx, hw_word_count(&other))) {
+                docs->words[k] = kept;
+                boxes = kept;
+                columns = other;
+                n = hw_word_count(&other);
+            }
+        }
+    }
+    const hw_ids numbers = numbers_of(ctx, docs, g);
+    if (!hw_valid_count(ctx, n) && numbers.n >= s->min_anchor_numbers) {
+        hw_anchored an;
+        const int f = hw_anchored_slots(ctx, d, &boxes, &numbers, 1, fill_slots, &an);
+        if (f < 0)
+            return HW_FAIL;
+        if (f && hw_valid_count(ctx, an.count))
+            n = an.count;
+    }
+    int cut = 0;
+    if (g >= 0) {
+        int sides[4];
+        const int c = cut_sides(ctx, d, g, sides);
+        if (c < 0)
+            return HW_FAIL;
+        cut = c > 0;
+    }
+    out->valid = hw_valid_count(ctx, n);
+    out->whole = !cut;
+    out->count = n;
+    out->document = g;
+    out->columns = columns;
+    return 0;
+}
+
+static int candidate_after(const candidate *a, const candidate *b)   /* sort by key, reverse=True */
+{
+    if (a->valid != b->valid)
+        return a->valid < b->valid;
+    if (a->whole != b->whole)
+        return a->whole < b->whole;
+    return a->count < b->count;
+}
+
+/* choose_document: FOUND and the candidate read and the ambiguity, NOT_FOUND (nf set), < 0 */
+static int choose_document(hw_ctx *ctx, const hw_det *d, documents *docs, int fill_slots, candidate *chosen,
+                           int *ambiguous, hw_not_found *nf)
+{
+    const hw_settings *s = ctx->s;
+    candidate cands[MAX_DOCS + 1];
+    int nc = 0;
+    const int initial = docs->n;
+    int keys[MAX_DOCS];
+    for (int k = 0; k < initial; k++)
+        keys[k] = docs->key[k];
+    for (int k = 0; k < initial; k++) {
+        const int i = doc_index(docs, keys[k]);
+        if (docs->words[i].n >= s->min_group_words)
+            if (count_document(ctx, d, docs, keys[k], fill_slots, &cands[nc++]))
+                return HW_FAIL;
+    }
+    int any_valid = 0;
+    for (int i = 0; i < nc; i++)
+        any_valid |= cands[i].valid;
+    if (docs->n > 1 && !any_valid) {
+        /* the card areas may be parts of one sheet: every word together */
+        int total = 0;
+        for (int k = 0; k < docs->n; k++)
+            total += docs->words[k].n;
+        if (docs->n >= MAX_DOCS)
+            return HW_FAIL;
+        const int a = docs->n++;
+        docs->key[a] = s->all;
+        if ((docs->words[a] = hw_ids_take(ctx, total)).n < 0)
+            return HW_FAIL;
+        for (int k = 0; k < a; k++)
+            for (int j = 0; j < docs->words[k].n; j++)
+                ids_append(&docs->words[a], docs->words[k].id[j]);
+        int nk = number_index(docs, s->all);
+        if (nk < 0) {
+            nk = docs->nkeys++;
+            docs->nkey[nk] = s->all;
+        }
+        docs->numbers[nk] = ids_copy(ctx, &d->numbers, 0);
+        if (docs->numbers[nk].n < 0)
+            return HW_FAIL;
+        if (count_document(ctx, d, docs, s->all, fill_slots, &cands[nc++]))
+            return HW_FAIL;
+        if (cands[nc - 1].valid) {
+            cands[0] = cands[nc - 1];
+            nc = 1;
+        }
+    }
+    if (!nc) {
+        const int small = too_small(ctx, d);
+        if (small < 0)
+            return HW_FAIL;
+        not_found(nf, small ? "words too small" : "no words found", 0, 0, 0, small);
+        return NOT_FOUND;
+    }
+    /* stable sort, descending */
+    for (int i = 1; i < nc; i++) {
+        const candidate v = cands[i];
+        int j = i - 1;
+        while (j >= 0 && candidate_after(&cands[j], &v)) {
+            cands[j + 1] = cands[j];
+            j--;
+        }
+        cands[j + 1] = v;
+    }
+    *ambiguous = 0;
+    for (int i = 1; i < nc; i++)
+        *ambiguous |= cands[i].count >= s->min_other_words && cands[i].whole;
+    *chosen = cands[0];
+    return FOUND;
+}
+
+/* ---------- choose_layout ---------- */
+
+typedef struct {
+    hw_cols columns;
+    int count;
+    int anchored;                 /* an AnchoredSlots */
+    hw_anchored an;
+    hw_cols bridged_rows;
+    int in_rows, leaves_out;
+} layout;
+
+static void layout_of(layout *l, hw_cols columns, int count)
+{
+    memset(l, 0, sizeof *l);
+    l->columns = columns;
+    l->count = count;
+}
+
+static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, const hw_ids *numbers, hw_cols columns,
+                         int g, int crossed, const hw_ids *found, layout *out)
+{
+    const hw_settings *s = ctx->s;
+    const int count = hw_word_count(&columns);
+    layout l;
+    layout_of(&l, columns, count);
+    int fill_slots = !crossed;
+    if (numbers->n >= s->min_anchor_numbers) {
+        fill_slots = !crossed && !hw_valid_count(ctx, count);
+        hw_anchored an;
+        const int f = hw_anchored_slots(ctx, d, boxes, numbers, 1, fill_slots, &an);
+        if (f < 0)
+            return HW_FAIL;
+        if (f && hw_valid_count(ctx, an.count)
+            && (!hw_valid_count(ctx, count) || an.count == count
+                || (d->reassigned && an.count > count && count < numbers->n))) {
+            layout_of(&l, an.columns, an.count);
+            l.anchored = 1;
+            l.an = an;
+        }
+    }
+    if (l.anchored && !crossed) {
+        /* slots that leave word boxes out: a layout of the lines with a larger valid count is read instead */
+        hw_ids slots = flatten(ctx, &l.an.columns);
+        if (slots.n < 0)
+            return HW_FAIL;
+        const double h = hw_median_height(ctx, boxes);
+        int left = 0;
+        for (int i = 0; i < boxes->n; i++) {
+            const hw_obox *b = &ctx->boxes[boxes->id[i]];
+            if (!hw_covered(ctx, &slots, boxes->id[i]) && b->a1 - b->a0 >= s->anchor_left_out_length * h)
+                left = 1;
+        }
+        if (left) {
+            hw_cols bridged, rows, others[3];
+            int no = 0;
+            const int bc = hw_bridged_columns(ctx, boxes, &bridged, &rows);
+            if (bc < 0)
+                return HW_FAIL;
+            if (bc)
+                others[no++] = bridged;
+            int gc = hw_grid_boxes(ctx, boxes, &others[no]);
+            if (gc < 0)
+                return HW_FAIL;
+            const int grid_at = gc ? no++ : -1;
+            int ac = hw_aligned_boxes(ctx, boxes, &others[no]);
+            if (ac < 0)
+                return HW_FAIL;
+            const int aligned_at = ac ? no++ : -1;
+            (void)grid_at;
+            (void)aligned_at;
+            int replaced = 0;
+            for (int i = 0; i < no; i++) {
+                const int n_other = hw_word_count(&others[i]);
+                if (hw_valid_count(ctx, n_other) && n_other > l.count) {
+                    layout_of(&l, others[i], n_other);
+                    replaced = 1;
+                    break;
+                }
+            }
+            if (!replaced)
+                l.leaves_out = 1;
+        }
+    }
+    if (!l.anchored) {
+        hw_cols grid;
+        const int gc = hw_grid_boxes(ctx, boxes, &grid);
+        if (gc < 0)
+            return HW_FAIL;
+        if (gc && hw_valid_count(ctx, hw_word_count(&grid))
+            && (!hw_valid_count(ctx, l.count) || grid.n > l.columns.n))
+            layout_of(&l, grid, hw_word_count(&grid));
+    }
+    if (!l.anchored && !hw_valid_count(ctx, l.count)) {
+        hw_cols aligned;
+        const int ac = hw_aligned_boxes(ctx, boxes, &aligned);
+        if (ac < 0)
+            return HW_FAIL;
+        if (ac && hw_valid_count(ctx, hw_word_count(&aligned)))
+            layout_of(&l, aligned, hw_word_count(&aligned));
+    }
+    if (!l.anchored && !crossed && hw_valid_count(ctx, l.count)) {
+        const int dl = hw_double_lines(ctx, &l.columns, boxes);
+        if (dl < 0)
+            return HW_FAIL;
+        if (dl) {
+            /* double_line_layouts, lazily: slots of the numbers, a grid, aligned columns */
+            for (int t = 0; t < 3; t++) {
+                layout o;
+                int have = 0;
+                if (t == 0) {
+                    if (numbers->n < s->min_anchor_numbers)
+                        continue;
+                    hw_anchored an;
+                    const int f = hw_anchored_slots(ctx, d, boxes, numbers, 1, fill_slots, &an);
+                    if (f < 0)
+                        return HW_FAIL;
+                    if (f) {
+                        layout_of(&o, an.columns, an.count);
+                        o.anchored = 1;
+                        o.an = an;
+                        have = 1;
+                    }
+                } else {
+                    hw_cols c;
+                    const int f = t == 1 ? hw_grid_boxes(ctx, boxes, &c) : hw_aligned_boxes(ctx, boxes, &c);
+                    if (f < 0)
+                        return HW_FAIL;
+                    if (f) {
+                        layout_of(&o, c, hw_word_count(&c));
+                        have = 1;
+                    }
+                }
+                if (!have)
+                    continue;
+                const int n_other = hw_word_count(&o.columns);
+                if (hw_valid_count(ctx, n_other) && n_other > l.count && o.columns.n > l.columns.n) {
+                    const hw_anchored an = o.an;
+                    const int anchored = o.anchored;
+                    layout_of(&l, o.columns, n_other);
+                    l.anchored = anchored;
+                    l.an = an;
+                    break;
+                }
+            }
+        }
+    }
+    if (!l.anchored && !crossed) {
+        /* a title or a fingerprint written across the columns */
+        hw_cols bridged, rows;
+        const int bc = hw_bridged_columns(ctx, boxes, &bridged, &rows);
+        if (bc < 0)
+            return HW_FAIL;
+        if (bc && (!hw_valid_count(ctx, l.count) || bridged.n > l.columns.n)) {
+            layout_of(&l, bridged, hw_word_count(&bridged));
+            l.bridged_rows = rows;
+        }
+    }
+    if (g < 0 && !l.anchored && !hw_valid_count(ctx, l.count)) {
+        for (int chained = 0; chained < 2; chained++) {
+            hw_cols rows;
+            const int rc = hw_row_words_boxes(ctx, boxes, chained, &rows);
+            if (rc < 0)
+                return HW_FAIL;
+            if (rc && hw_valid_count(ctx, hw_word_count(&rows))) {
+                const hw_cols bridged_rows = l.bridged_rows;
+                layout_of(&l, rows, hw_word_count(&rows));
+                l.bridged_rows = bridged_rows;
+                l.in_rows = 1;
+                break;
+            }
+        }
+    }
+    if (g < 0 && !hw_valid_count(ctx, l.count) && l.columns.n > 1) {
+        /* short columns mostly on the frame are text of another sheet */
+        hw_cols kept;
+        kept.col = hw_take(&ctx->search, (size_t)(l.columns.n + 1) * sizeof(hw_ids));
+        kept.n = 0;
+        if (!kept.col)
+            return HW_FAIL;
+        for (int i = 0; i < l.columns.n; i++) {
+            const hw_ids *c = &l.columns.col[i];
+            if (c->n < s->min_column_lines)
+                continue;
+            int touching = 0;
+            for (int j = 0; j < c->n; j++) {
+                double q[8];
+                static const double plain[3] = {0.0, 0.5, 0.5};
+                hw_box_quad(&ctx->boxes[c->id[j]], plain, q);
+                for (int v = 0; v < 4; v++)
+                    hw_to_photo(d, q[2 * v], q[2 * v + 1], &q[2 * v], &q[2 * v + 1]);
+                touching += hw_touches_frame(q, ctx->pw, ctx->ph, 8);
+            }
+            if (!(2 * touching < c->n))
+                continue;
+            kept.col[kept.n++] = *c;
+        }
+        if (kept.n && hw_valid_count(ctx, hw_word_count(&kept))) {
+            l.columns = kept;
+            l.count = hw_word_count(&kept);
+        }
+    }
+    if (!hw_valid_count(ctx, l.count) && numbers->n) {
+        /* columns too close for a corridor whose numbers were partly missed */
+        hw_cols banded;
+        const int f = hw_numbered_columns(ctx, found && found->n ? found : boxes, numbers, &banded);
+        if (f < 0)
+            return HW_FAIL;
+        if (f && hw_valid_count(ctx, hw_word_count(&banded)))
+            layout_of(&l, banded, hw_word_count(&banded));
+    }
+    *out = l;
+    return 0;
+}
+
+/* ---------- arrange, with_optional_words ---------- */
+
+typedef struct {
+    documents docs;
+    candidate chosen;
+    int ambiguous;
+    layout l;
+    hw_ids found;                 /* the boxes of the document before any was left out */
+} arranged;
+
+static int arrange(hw_ctx *ctx, const hw_det *d, int merged, int crossed, arranged *out, hw_not_found *nf)
+{
+    if (make_documents(ctx, d, merged, &out->docs))
+        return HW_FAIL;
+    /* found = dict(docs.words): the lists before count_document replaces them */
+    documents before = out->docs;
+    const int r = choose_document(ctx, d, &out->docs, !crossed, &out->chosen, &out->ambiguous, nf);
+    if (r <= 0)
+        return r;
+    const int g = out->chosen.document;
+    const int k = doc_index(&out->docs, g), kb = doc_index(&before, g);
+    out->found = kb >= 0 ? before.words[kb] : out->docs.words[k];
+    const hw_ids numbers = numbers_of(ctx, &out->docs, g);
+    if (choose_layout(ctx, d, &out->docs.words[k], &numbers, out->chosen.columns, g, crossed, &out->found, &out->l))
+        return HW_FAIL;
+    return FOUND;
+}
+
+/* a copy of the detection without the word boxes `boxes`, added to its set_aside */
+static int without_words(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, hw_det *out)
+{
+    *out = *d;
+    out->words = hw_ids_take(ctx, d->words.n);
+    out->set_aside = ids_copy(ctx, &d->set_aside, boxes->n);
+    if (out->words.n < 0 || out->set_aside.n < 0)
+        return HW_FAIL;
+    for (int i = 0; i < d->words.n; i++)
+        if (!contains(boxes, d->words.id[i]))
+            ids_append(&out->words, d->words.id[i]);
+    for (int i = 0; i < boxes->n; i++)
+        ids_append(&out->set_aside, boxes->id[i]);
+    return 0;
+}
+
+static int with_optional_words(hw_ctx *ctx, hw_det *d, const hw_ids *optional, int merged, int crossed,
+                               arranged *out, hw_not_found *nf)
+{
+    hw_det *kept = hw_take(&ctx->search, sizeof(hw_det));
+    arranged *without = hw_take(&ctx->search, sizeof(arranged)), *other = hw_take(&ctx->search, sizeof(arranged));
+    if (!kept || !without || !other || without_words(ctx, d, optional, kept))
+        return HW_FAIL;
+    const int w = arrange(ctx, kept, merged, crossed, without, nf);
+    if (w < 0)
+        return HW_FAIL;
+    if (w == NOT_FOUND || !hw_valid_count(ctx, without->l.count)) {
+        const int r = arrange(ctx, d, merged, crossed, out, nf);
+        return r;   /* (the detection read is d) */
+    }
+    if (without->l.leaves_out) {
+        hw_not_found ignored;
+        const int o = arrange(ctx, d, merged, crossed, other, &ignored);
+        if (o < 0)
+            return HW_FAIL;
+        if (o == FOUND && hw_valid_count(ctx, other->l.count) && other->l.count > without->l.count) {
+            *out = *other;
+            return FOUND;
+        }
+    }
+    *d = *kept;
+    *out = *without;
+    return FOUND;
+}
+
+/* ---------- search.find_words ---------- */
+
+/* NumberReader: each number linked read once (number_probabilities); probabilities of the values 1..MAX_NUMBER */
+typedef struct {
+    int count;                    /* lines */
+    int32_t *linked;              /* number box of each line, -1 */
+    int nlinked;
+    double **read;                /* NULL: not read; else MAX_NUMBER values, or none (read[k] = &none) */
+    uint8_t *was_read;
+    int32_t *order_read;          /* lines in the order read */
+    int nread;
+} number_reader;
+
+static double NO_INK;   /* marker of a number read without ink (None) */
+
+static int number_probabilities(hw_ctx *ctx, const hw_det *d, int box, double **out)
+{
+    const hw_settings *s = ctx->s;
+    double q[8];
+    hw_box_quad(&ctx->boxes[box], s->number_crop_margins, q);
+    for (int j = 0; j < 4; j++)
+        hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
+    uint8_t *px;
+    int rows, cols;
+    const int c = hw_crop_reduced(ctx, 1, q, ctx->fill, &px, &rows, &cols);
+    if (c)
+        return c;
+    hw_line_memo *m;
+    const int found = hw_line_outputs(ctx, px, cols, rows, 0, &m);
+    if (found < 0)
+        return HW_FAIL;
+    if (!found) {
+        *out = &NO_INK;
+        return 0;
+    }
+    /* merge_space, then the CTC of the digit strings of the values 1..MAX_NUMBER ("7" and "07") */
+    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    const int classes = ctx->e->classes, frames = m->frames, max = s->max_number;
+    float *lp = hw_take(&a, (size_t)HW_NUM_CLASSES * frames * sizeof(float));
+    int32_t *labels = hw_take(&a, (size_t)(4 * max + 4) * sizeof(int32_t)), *lengths = hw_take(&a, (size_t)(2 * max + 2) * sizeof(int32_t));
+    int32_t *values = hw_take(&a, (size_t)(2 * max + 2) * sizeof(int32_t));
+    double *work = hw_take(&a, (size_t)(max + 10) * sizeof(double));
+    double *p = hw_take(&ctx->search, (size_t)max * sizeof(double));
+    if (a.failed || !p)
+        return HW_FAIL;
+    if (classes == HW_NUM_CLASSES)
+        memcpy(lp, m->log_probs, (size_t)HW_NUM_CLASSES * frames * sizeof(float));
+    else
+        hw_merge_space(m->log_probs, classes, frames, lp);
+    int n = 0;
+    for (int v = 1; v <= max; v++) {
+        /* sorted({str(v), f"{v:02d}"}) */
+        if (v < 10) {
+            labels[2 * n] = HW_FIRST_DIGIT, labels[2 * n + 1] = HW_FIRST_DIGIT + v, lengths[n] = 2, values[n++] = v - 1;
+            labels[2 * n] = HW_FIRST_DIGIT + v, labels[2 * n + 1] = HW_FIRST_DIGIT + v, lengths[n] = 1, values[n++] = v - 1;
+        } else {
+            labels[2 * n] = HW_FIRST_DIGIT + v / 10, labels[2 * n + 1] = HW_FIRST_DIGIT + v % 10;
+            lengths[n] = 2, values[n++] = v - 1;
+        }
+    }
+    hw_number_ctc(lp, frames, n, labels, lengths, values, max, work, p);
+    *out = p;
+    return 0;
+}
+
+static int read_number(hw_ctx *ctx, const hw_det *d, number_reader *r, int k, double **out)
+{
+    if (!r->was_read[k]) {
+        step(ctx, ctx->s->number_cost);
+        stage(ctx, "numbers", r->nread + 1, r->nlinked);
+        const int e = number_probabilities(ctx, d, r->linked[k], &r->read[k]);
+        if (e)
+            return e;
+        r->was_read[k] = 1;
+        r->order_read[r->nread++] = k;
+    }
+    *out = r->read[k];
+    return 0;
+}
+
+/* read_order: the orders left once the numbers are read (until one leads by ORDER_MARGIN) */
+static int read_order(hw_ctx *ctx, const hw_det *d, hw_orders *orders, number_reader *r)
+{
+    if (orders->n < 2 || !r->nlinked)
+        return 0;
+    /* the linked lines, those whose position differs between orders first, then by index */
+    int32_t *keys = hw_take(&ctx->search, (size_t)(r->count + 1) * sizeof(int32_t));
+    double **probabilities = hw_take(&ctx->search, (size_t)(r->count + 1) * sizeof(double *));
+    int *lengths = hw_take(&ctx->search, (size_t)(r->count + 1) * sizeof(int));
+    int32_t *position = hw_take(&ctx->search, (size_t)(3 * r->count + 1) * sizeof(int32_t));
+    if (!keys || !probabilities || !lengths || !position)
+        return HW_FAIL;
+    for (int o = 0; o < orders->n; o++)
+        for (int p = 0; p < r->count; p++)
+            position[o * r->count + orders->order[o][p]] = p;
+    int nk = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int k = 0; k < r->count; k++) {
+            if (r->linked[k] < 0)
+                continue;
+            int same = 1;
+            for (int o = 1; o < orders->n; o++)
+                same &= position[o * r->count + k] == position[k];
+            if (same == pass)
+                keys[nk++] = k;
+        }
+    for (int k = 0; k < r->count; k++)
+        probabilities[k] = NULL, lengths[k] = ctx->s->max_number;
+    for (int i = 0; i < nk; i++) {
+        double *p;
+        const int e = read_number(ctx, d, r, keys[i], &p);
+        if (e)
+            return e;
+        if (p != &NO_INK)
+            probabilities[keys[i]] = p;
+        const int best = hw_order_by_numbers(ctx, orders, probabilities, lengths);
+        if (best >= 0) {
+            orders->order[0] = orders->order[best];
+            orders->n = 1;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int argmax(const double *p, int n)
+{
+    int best = 0;
+    for (int i = 1; i < n; i++)
+        if (p[i] > p[best])
+            best = i;
+    return best;
+}
+
+/* cut_card: the sides of a card reaching the frame */
+typedef struct {
+    int after_n, after[4];
+    int gaps_n;
+    double gaps[4];
+    int at_edge, first_number_needed, last_number_needed;
+} cut_info;
+
+static int cut_card(hw_ctx *ctx, const hw_det *d, int g, const hw_ids *lines, int count, cut_info *cut)
+{
+    const hw_settings *s = ctx->s;
+    memset(cut, 0, sizeof *cut);
+    if (g < 0)
+        return 0;
+    int sides[4];
+    const int ns = cut_sides(ctx, d, g, sides);
+    if (ns <= 0)
+        return ns;
+    static const int normal[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+    const double ux = ctx->boxes[lines->id[0]].ux, uy = ctx->boxes[lines->id[0]].uy;
+    const double h = hw_median_height(ctx, lines);
+    double longest = 0;
+    for (int i = 0; i < s->seed_lengths_count; i++)
+        if (s->seed_lengths[i] > longest)
+            longest = s->seed_lengths[i];
+    for (int t = 0; t < ns; t++) {
+        const int f = sides[t];
+        const double nx = normal[d->frame_side[f]][0], ny = normal[d->frame_side[f]][1];
+        if (nx * ux + ny * uy > 0.5 || -nx * uy + ny * ux > 0.5) {
+            double end = 0;
+            int first = 1;
+            static const double plain[3] = {0.0, 0.5, 0.5};
+            for (int i = 0; i < lines->n; i++) {
+                double q[8];
+                hw_box_quad(&ctx->boxes[lines->id[i]], plain, q);
+                for (int v = 0; v < 4; v++) {
+                    const double e = q[2 * v] * nx + q[2 * v + 1] * ny;
+                    if (first || e > end)
+                        end = e, first = 0;
+                }
+            }
+            const double gap = (d->frame_at[f] - end) / h;
+            cut->gaps[cut->gaps_n++] = gap;   /* (rounded to 2 decimals by the Python wrapper, round(gap, 2)) */
+            if (gap < s->cut_after_gap && count < longest)
+                cut->after[cut->after_n++] = nx * ux + ny * uy > 0.5 ? 0 : 1;
+            int beyond = 0;
+            const hw_ids *lists[2] = {&d->words, &d->numbers};
+            for (int l = 0; l < 2 && !beyond; l++)
+                for (int i = 0; i < lists[l]->n && !beyond; i++) {
+                    const hw_obox *b = &ctx->boxes[lists[l]->id[i]];
+                    if (l == 0 && !(b->score > 0))
+                        continue;
+                    double x, y;
+                    hw_box_center(b, &x, &y);
+                    if (x * nx + y * ny > end + s->beyond_text * h && on_card(ctx, d, x, y, g))
+                        beyond = 1;
+                }
+            if (beyond)
+                cut->at_edge = 1;
+            else
+                cut->last_number_needed = 1;
+        } else {
+            cut->first_number_needed = 1;
+        }
+    }
+    return 0;
+}
+
+/* the boxes of the fingerprint, code and other-text channels, as plain word boxes (copies) */
+static hw_ids line_boxes(hw_ctx *ctx, const hw_det *d)
+{
+    int total = 0;
+    for (int r = 0; r < HW_LINE_ROLES; r++)
+        total += d->lines[r].n;
+    hw_ids v = hw_ids_take(ctx, total);
+    if (v.n < 0)
+        return v;
+    for (int r = 0; r < HW_LINE_ROLES; r++)
+        for (int i = 0; i < d->lines[r].n; i++) {
+            const int c = hw_box_copy(ctx, d->lines[r].id[i]);
+            if (c < 0) {
+                v.n = -1;
+                return v;
+            }
+            memset(ctx->boxes[c].cover, 0, sizeof ctx->boxes[c].cover);
+            v.id[v.n++] = c;
+        }
+    return v;
+}
+
+/* obstacles(det): the word boxes set aside and the lines of the channels not lying on a word */
+static hw_ids obstacles(hw_ctx *ctx, const hw_det *d)
+{
+    hw_ids words = found_words(ctx, d);
+    int total = d->set_aside.n;
+    for (int r = 0; r < HW_LINE_ROLES; r++)
+        total += d->lines[r].n;
+    hw_ids v = hw_ids_take(ctx, total);
+    if (v.n < 0 || words.n < 0) {
+        v.n = -1;
+        return v;
+    }
+    for (int i = 0; i < d->set_aside.n; i++)
+        v.id[v.n++] = d->set_aside.id[i];
+    for (int r = 0; r < HW_LINE_ROLES; r++)
+        for (int i = 0; i < d->lines[r].n; i++) {
+            const hw_obox *o = &ctx->boxes[d->lines[r].id[i]];
+            int over = 0;
+            for (int j = 0; j < words.n && !over; j++) {
+                const hw_obox *w = &ctx->boxes[words.id[j]];
+                const double dc = w->c - o->c;
+                const double lo = w->a0 > o->a0 ? w->a0 : o->a0, hi = w->a1 < o->a1 ? w->a1 : o->a1;
+                over = (dc < 0 ? -dc : dc) < 0.5 * (w->h + o->h) && hi > lo;
+            }
+            if (!over)
+                v.id[v.n++] = d->lines[r].id[i];
+        }
+    return v;
+}
+
+/*
+ * find_words(image, judge, crossed, merged) on the photo of the context: FOUND and the layout, NOT_FOUND and the
+ * cause (nf), < 0 on error (HW_SINGULAR: a singular crop, LinAlgError in the Python). `extra` (the second reading of
+ * the detector of Haller-1) is not ported.
+ */
+int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_found *nf)
+{
+    const hw_settings *s = ctx->s;
+    hw_det *first;
+    if (hw_detections(ctx, &first))
+        return HW_FAIL;
+    if (!first->reassigned)
+        return HW_FAIL; /* the detector of Haller-1 is read by the Python only */
+    stage(ctx, "lines", -1, -1);
+    hw_det *d = hw_take(&ctx->search, sizeof(hw_det));
+    if (!d)
+        return HW_FAIL;
+    *d = *first;
+    /* a new search: InkStats, the crops tried and the fitted boxes are its own */
+    ctx->stats = NULL;
+    ctx->crops = NULL;
+    ctx->fitted = NULL;
+    if (crossed) {
+        /* without the words scribbled over and the numbers written against them */
+        hw_ids words = found_words(ctx, d);
+        uint8_t *flags = hw_take(&ctx->search, (size_t)words.n + 1);
+        if (words.n < 0 || !flags)
+            return HW_FAIL;
+        const int n = hw_crossed_out(ctx, d, &words, flags);
+        if (n < 0)
+            return n;
+        if (!n) {
+            not_found(nf, "no word crossed out", 0, 0, 0, 0);
+            return NOT_FOUND;
+        }
+        hw_ids scribbled = hw_ids_take(ctx, n);
+        for (int i = 0; i < words.n; i++)
+            if (flags[i])
+                ids_append(&scribbled, words.id[i]);
+        hw_ids w = hw_ids_take(ctx, d->words.n), nums = hw_ids_take(ctx, d->numbers.n);
+        if (w.n < 0 || nums.n < 0)
+            return HW_FAIL;
+        for (int i = 0; i < d->words.n; i++)
+            if (!contains(&scribbled, d->words.id[i]))
+                ids_append(&w, d->words.id[i]);
+        for (int i = 0; i < d->numbers.n; i++) {
+            hw_ids one = {&d->numbers.id[i], 1};
+            int against = 0;
+            for (int j = 0; j < scribbled.n && !against; j++) {
+                const int wide = hw_with_number(ctx, scribbled.id[j], &one, 0);
+                if (wide < -1)
+                    return HW_FAIL;
+                against = wide >= 0;
+            }
+            if (!against)
+                ids_append(&nums, d->numbers.id[i]);
+        }
+        d->words = w;
+        d->numbers = nums;
+    }
+    /* word boxes seen by the fingerprint, code or other-text channels: left out only if a valid count remains */
+    hw_ids optional = hw_ids_take(ctx, d->words.n);
+    if (optional.n < 0)
+        return HW_FAIL;
+    for (int i = 0; i < d->words.n; i++) {
+        const hw_obox *b = &ctx->boxes[d->words.id[i]];
+        for (int r = 0; r < HW_LINE_ROLES; r++)
+            if (b->cover[r] > s->cover_share) {
+                ids_append(&optional, d->words.id[i]);
+                break;
+            }
+    }
+    {
+        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        uint8_t *work = hw_take(&a, (size_t)((ctx->pw - 1) / 16 + 1) * ((ctx->ph - 1) / 16 + 1));
+        if (!work)
+            return HW_FAIL;
+        ctx->fill = hw_reduced_median(ctx->photo, ctx->pw, ctx->ph, 16, work);
+    }
+    arranged *ar = hw_take(&ctx->search, sizeof(arranged));
+    if (!ar)
+        return HW_FAIL;
+    int r = optional.n ? with_optional_words(ctx, d, &optional, merged, crossed, ar, nf)
+                       : arrange(ctx, d, merged, crossed, ar, nf);
+    if (r <= 0)
+        return r;
+    if (d->reassigned && !hw_valid_count(ctx, ar->l.count)) {
+        /* lines of the channels on no word box, tried as words: kept only if they give a valid count */
+        hw_ids lb = line_boxes(ctx, d), words = found_words(ctx, d);
+        if (lb.n < 0 || words.n < 0)
+            return HW_FAIL;
+        hw_ids lines = hw_ids_take(ctx, lb.n);
+        for (int i = 0; i < lb.n; i++)
+            if (!hw_covered(ctx, &words, lb.id[i]))
+                ids_append(&lines, lb.id[i]);
+        if (lines.n) {
+            hw_det *more = hw_take(&ctx->search, sizeof(hw_det));
+            arranged *other = hw_take(&ctx->search, sizeof(arranged));
+            if (!more || !other)
+                return HW_FAIL;
+            *more = *d;
+            more->words = ids_copy(ctx, &d->words, lines.n);
+            if (more->words.n < 0)
+                return HW_FAIL;
+            for (int i = 0; i < lines.n; i++)
+                ids_append(&more->words, lines.id[i]);
+            hw_not_found ignored;
+            const int o = arrange(ctx, more, merged, crossed, other, &ignored);
+            if (o < 0)
+                return HW_FAIL;
+            if (o == FOUND && hw_valid_count(ctx, other->l.count)) {
+                d = more;
+                *ar = *other;
+            }
+        }
+    }
+    const int g = ar->chosen.document;
+    const int dk = doc_index(&ar->docs, g);
+    const hw_ids boxes = ar->docs.words[dk], numbers = numbers_of(ctx, &ar->docs, g);
+    hw_cols columns = ar->l.columns;
+    int count = ar->l.count;
+    const int anchored = ar->l.anchored;
+    hw_anchored *an = &ar->l.an;
+    /* every line extended by the ink of its row, up to the boxes around it (slots found by the ink only are left) */
+    {
+        hw_ids words = found_words(ctx, d), obs = obstacles(ctx, d);
+        if (words.n < 0 || obs.n < 0)
+            return HW_FAIL;
+        hw_ids around = hw_ids_take(ctx, words.n + d->numbers.n + hw_word_count(&columns) + obs.n);
+        if (around.n < 0)
+            return HW_FAIL;
+        for (int i = 0; i < words.n; i++)
+            ids_append(&around, words.id[i]);
+        for (int i = 0; i < d->numbers.n; i++)
+            ids_append(&around, d->numbers.id[i]);
+        for (int i = 0; i < columns.n; i++)
+            for (int j = 0; j < columns.col[i].n; j++)
+                ids_append(&around, columns.col[i].id[j]);
+        for (int i = 0; i < obs.n; i++)
+            ids_append(&around, obs.id[i]);
+        const int e = hw_ink_extend(ctx, d, &columns, &around, anchored ? an->synthetic : NULL, s->ink_gap);
+        if (e)
+            return e;
+    }
+    hw_fp_line found;
+    memset(&found, 0, sizeof found);
+    found.line = found.loose = found.other_line = -1;
+    int code_line = -1;
+    hw_crop *code_crop = NULL;
+    if (g < 0 && !anchored && !hw_valid_count(ctx, count) && (ctx->judge & HW_JUDGE_CODE)) {
+        /* a check code written below the last word: one of the last two lines of a column read as the code */
+        hw_cols kept;
+        const int c = hw_code_among_lines(ctx, d, &columns, count, &kept, &code_line, &code_crop);
+        if (c < 0)
+            return c;
+        if (c) {
+            columns = kept;
+            count = hw_word_count(&columns);
+        }
+    }
+    if (g < 0 && !anchored && !hw_valid_count(ctx, count) && ctx->judge) {
+        /* a line that may be a fingerprint written with the words */
+        hw_cols rest;
+        const int a = hw_among_lines(ctx, d, &columns, count, &boxes, &numbers, &rest, &found);
+        if (a < 0)
+            return a;
+        if (a) {
+            columns = rest;
+            count = hw_word_count(&columns);
+        } else {
+            memset(&found, 0, sizeof found);
+            found.line = found.loose = found.other_line = -1;
+        }
+    }
+    int at_edge = 0;
+    for (int i = 0; i < columns.n && !at_edge; i++) {
+        const int e = hw_column_at_edge(ctx, &columns.col[i], d->mw, d->mh);
+        if (e < 0)
+            return HW_FAIL;
+        at_edge = e;
+    }
+    for (int i = 0; i < columns.n && !at_edge; i++)
+        for (int j = 0; j < columns.col[i].n && !at_edge; j++) {
+            double q[8];
+            static const double plain[3] = {0.0, 0.5, 0.5};
+            hw_box_quad(&ctx->boxes[columns.col[i].id[j]], plain, q);
+            for (int v = 0; v < 4; v++)
+                hw_to_photo(d, q[2 * v], q[2 * v + 1], &q[2 * v], &q[2 * v + 1]);
+            at_edge = hw_touches_frame(q, ctx->pw, ctx->ph, 2);
+        }
+    if (!hw_valid_count(ctx, count)) {
+        lines_found(nf, count, at_edge, g >= 0 && at_edge);
+        return NOT_FOUND;
+    }
+    hw_ids lines = flatten(ctx, &columns);
+    if (lines.n < 0)
+        return HW_FAIL;
+    if (!found.crop && ctx->judge) {
+        /* the fingerprint line from its channel, on the strict thresholds, then on the loose margin */
+        if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_FINGERPRINT, NULL, 0, &found))
+            return HW_FAIL;
+        if (!found.crop && d->cards) {
+            /* on a card, the fingerprint under the check code may be seen by the other-text channel only */
+            const double (*one)[3] = (const double (*)[3])s->fingerprint_crops;
+            if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_OTHER_TEXT, one, 1, &found))
+                return HW_FAIL;
+        }
+        if (!found.crop && hw_channel_fingerprint(ctx, d, g, &columns, 1, HW_LINE_FINGERPRINT, NULL, 0, &found))
+            return HW_FAIL;
+    }
+    /* lines kept out: the fingerprint (unless an optional line outside the rows), the second line, the code */
+    hw_ids kept_out = hw_ids_take(ctx, 3);
+    if (kept_out.n < 0)
+        return HW_FAIL;
+    if (found.line >= 0 && found.line != found.loose)
+        ids_append(&kept_out, found.line);
+    if (found.other_line >= 0)
+        ids_append(&kept_out, found.other_line);
+    if (code_line >= 0)
+        ids_append(&kept_out, code_line);
+    hw_ids taken = ids_copy(ctx, &lines, kept_out.n);
+    if (taken.n < 0)
+        return HW_FAIL;
+    for (int i = 0; i < kept_out.n; i++)
+        ids_append(&taken, kept_out.id[i]);
+    /* word boxes left out of the reading */
+    hw_ids left = hw_ids_take(ctx, d->words.n);
+    if (left.n < 0)
+        return HW_FAIL;
+    for (int i = 0; i < d->words.n; i++)
+        if (!hw_covered(ctx, &taken, d->words.id[i]))
+            ids_append(&left, d->words.id[i]);
+    /* numbers linked to the lines */
+    number_reader nr;
+    memset(&nr, 0, sizeof nr);
+    nr.count = count;
+    nr.linked = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(int32_t));
+    nr.read = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(double *));
+    nr.was_read = hw_take(&ctx->search, (size_t)count + 1);
+    nr.order_read = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(int32_t));
+    if (!nr.linked || !nr.read || !nr.was_read || !nr.order_read)
+        return HW_FAIL;
+    for (int k = 0; k < count; k++)
+        nr.linked[k] = -1, nr.was_read[k] = 0;
+    if (anchored) {
+        for (int k = 0; k < count; k++)
+            nr.linked[k] = an->number_of[k];
+        nr.nlinked = count;
+    } else {
+        int32_t *pairs;
+        const int m = hw_link_numbers_boxes(ctx, d, &lines, &numbers, &pairs);
+        if (m < 0)
+            return HW_FAIL;
+        for (int i = 0; i < m; i++)
+            nr.linked[pairs[2 * i]] = pairs[2 * i + 1];
+        nr.nlinked = m;
+    }
+    /* quads of the crops of each variant */
+    const int variants = s->crop_variants_count;
+    double *quads = hw_take(&ctx->search, (size_t)variants * count * 8 * sizeof(double));
+    if (!quads)
+        return HW_FAIL;
+    for (int v = 0; v < variants; v++)
+        for (int k = 0; k < count; k++) {
+            double *q = quads + ((size_t)v * count + k) * 8;
+            hw_box_quad(&ctx->boxes[lines.id[k]], s->crop_variants[v], q);
+            for (int j = 0; j < 4; j++)
+                hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
+        }
+    cut_info cut;
+    if (cut_card(ctx, d, g, &lines, count, &cut))
+        return HW_FAIL;
+    at_edge = at_edge || cut.at_edge;
+    /* the orders */
+    hw_orders orders;
+    if (anchored) {
+        orders = an->orders;
+    } else if (ar->l.in_rows) {
+        orders.count = count;
+        orders.n = 1;
+        orders.order = hw_take(&ctx->search, 3 * sizeof(int32_t *));
+        if (!orders.order || !(orders.order[0] = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(int32_t))))
+            return HW_FAIL;
+        for (int i = 0; i < count; i++)
+            orders.order[0][i] = i;
+    } else if (hw_candidate_orders(ctx, &columns, &orders)) {
+        return HW_FAIL;
+    }
+    if (cut.first_number_needed && !at_edge) {
+        const int k = orders.order[0][0];
+        double *p = &NO_INK;
+        if (nr.linked[k] >= 0 && read_number(ctx, d, &nr, k, &p))
+            return HW_FAIL;
+        at_edge = p == &NO_INK || p[0] < 0.5;
+    }
+    const int orders_found = orders.n;
+    if (read_order(ctx, d, &orders, &nr))
+        return HW_FAIL;
+    int incoherent = 0, checked = 0;
+    if (nr.nread) {
+        /* numbers read, sure of their value and linked by the link map, that contradict every order left */
+        int *values = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(int));
+        float *work = hw_take(&ctx->search, 2048 * sizeof(float));
+        if (!values || !work)
+            return HW_FAIL;
+        for (int k = 0; k < count; k++)
+            values[k] = 0;
+        const size_t msize = (size_t)d->mh * d->mw;
+        const float *link = d->maps + (size_t)ctx->e->channels[HW_CH_LINK] * msize;
+        for (int i = 0; i < nr.nread; i++) {
+            const int k = nr.order_read[i];
+            const double *p = nr.read[k];
+            if (p == &NO_INK)
+                continue;
+            const int v = argmax(p, s->max_number);
+            const hw_obox *b = &ctx->boxes[lines.id[k]], *n = &ctx->boxes[nr.linked[k]];
+            int linked;
+            if (!s->link_channel) {
+                const double nm = (n->a0 + n->a1) / 2, gapb = b->a0 - nm, gapa = nm - b->a1;
+                linked = (gapb > gapa ? gapb : gapa) <= s->number_gap * (b->h > n->h ? b->h : n->h);
+            } else {
+                double nx, ny, bx, by;
+                hw_box_center(n, &nx, &ny);
+                if ((n->a0 + n->a1) / 2 < b->a0)
+                    bx = b->a0 * b->ux - b->c * b->uy, by = b->a0 * b->uy + b->c * b->ux;   /* Box.start */
+                else
+                    hw_box_center(b, &bx, &by);
+                linked = hw_link_score(link, d->mh, d->mw, nx, ny, bx, by, ctx->e->word.numpy2, work)
+                         >= s->link_threshold;
+            }
+            if (p[v] >= s->number_sure && linked)
+                values[k] = v + 1, checked++;
+        }
+        incoherent = hw_numbers_contradict(&orders, values);
+    }
+    if (cut.last_number_needed && !at_edge) {
+        const int last = orders.n == 1 ? orders.order[0][count - 1] : -1;
+        double *p = &NO_INK;
+        if (last >= 0 && nr.linked[last] >= 0 && read_number(ctx, d, &nr, last, &p))
+            return HW_FAIL;
+        at_edge = p == &NO_INK || s->max_number < count || p[count - 1] < 0.5;
+    }
+    /* the layout */
+    memset(out, 0, sizeof *out);
+    out->kind = g < 0 ? 0 : (count > 12 ? 2 : 1);
+    out->count = count;
+    out->variants = variants;
+    out->orders = orders;
+    out->orders_found = orders_found;
+    out->quads = quads;
+    out->complete = !(at_edge || ar->ambiguous);
+    out->doubtful = hw_take(&ctx->search, (size_t)count + 1);
+    out->lengths = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(double));
+    if (!out->doubtful || !out->lengths)
+        return HW_FAIL;
+    for (int k = 0; k < count; k++) {
+        out->doubtful[k] = anchored ? an->synthetic[k] : 0;
+        const hw_obox *b = &ctx->boxes[lines.id[k]];
+        out->lengths[k] = (b->ink == b->ink ? b->ink : b->a1 - b->a0) / b->h;
+    }
+    int err;
+    out->fingerprint = hw_read_crop(ctx, d, found.crop, &err);
+    if (err)
+        return err;
+    out->fingerprint_other = hw_read_crop(ctx, d, found.other_crop, &err);
+    if (err)
+        return err;
+    out->hypothesis = found.hypothesis;
+    out->optional = found.optional;
+    out->single = found.optional && found.loose >= 0;
+    if (found.hypothesis) {
+        out->has_not_found = 1;
+        lines_found(&out->not_found, count + 1, at_edge, 0);
+    }
+    out->left = left.n;
+    out->left_out = hw_take(&ctx->search, (size_t)(5 * left.n + 1) * sizeof(double));
+    if (!out->left_out)
+        return HW_FAIL;
+    for (int i = 0; i < left.n; i++) {
+        const hw_obox *b = &ctx->boxes[left.id[i]];
+        double x, y;
+        hw_box_center(b, &x, &y);
+        out->left_out[5 * i] = b->score;
+        out->left_out[5 * i + 1] = (b->a1 - b->a0) / b->h;
+        out->left_out[5 * i + 2] = card_of(ctx, d, x, y) != g;
+        hw_to_photo(d, x, y, &out->left_out[5 * i + 3], &out->left_out[5 * i + 4]);
+    }
+    out->numbers_linked = nr.nlinked;
+    out->numbers_read = nr.nread;
+    out->anchored = anchored;
+    out->numbers_incoherent = incoherent;
+    out->numbers_checked = checked;
+    out->cut_after_n = cut.after_n;
+    memcpy(out->cut_after, cut.after, sizeof cut.after);
+    out->cut_gaps_n = cut.gaps_n;
+    memcpy(out->cut_gaps, cut.gaps, sizeof cut.gaps);
+    out->merged = merged;
+    out->fill = ctx->fill;
+    /* lines of the check code channel on the document, longest first, and their crops */
+    const hw_ids *code = &d->lines[HW_LINE_CODE];
+    hw_ids codes = hw_ids_take(ctx, code->n);
+    if (codes.n < 0)
+        return HW_FAIL;
+    for (int i = 0; i < code->n; i++) {
+        double x, y;
+        hw_box_center(&ctx->boxes[code->id[i]], &x, &y);
+        if (hw_in_document(ctx, d, x, y, g))
+            ids_append(&codes, code->id[i]);
+    }
+    hw_sort_longest_first(ctx, &codes);
+    out->codes = codes.n;
+    out->code_outlines = hw_take(&ctx->search, (size_t)(8 * codes.n + 1) * sizeof(double));
+    out->code_crops = hw_take(&ctx->search, (size_t)(codes.n + 1) * sizeof(hw_crop *));
+    if (!out->code_outlines || !out->code_crops)
+        return HW_FAIL;
+    static const double plain[3] = {0.0, 0.5, 0.5};
+    for (int i = 0; i < codes.n; i++) {
+        double *q = out->code_outlines + 8 * i;
+        hw_box_quad(&ctx->boxes[codes.id[i]], plain, q);
+        for (int j = 0; j < 4; j++)
+            hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
+        hw_crop *c = hw_fp_crop(ctx, d, codes.id[i], s->crop_variants[0], &err);
+        if (!c)
+            return err;
+        c->box = -1;
+        out->code_crops[i] = c;
+    }
+    if (code_crop) {
+        /* the line of the list read as the code, cut again from its frame fitted to its ink */
+        hw_crop *c = hw_read_crop(ctx, d, code_crop, &err);
+        if (err)
+            return err;
+        out->codes = 1;
+        out->code_crops[0] = c;
+    }
+    /* lines of the fingerprint and other-text channels left out of the reading, longest first */
+    hw_ids more = hw_ids_take(ctx, d->lines[HW_LINE_FINGERPRINT].n + d->lines[HW_LINE_OTHER_TEXT].n);
+    hw_ids removed_taken = ids_copy(ctx, &taken, 0);
+    if (more.n < 0 || removed_taken.n < 0)
+        return HW_FAIL;
+    const int roles[2] = {HW_LINE_FINGERPRINT, HW_LINE_OTHER_TEXT};
+    for (int t = 0; t < 2; t++)
+        for (int i = 0; i < d->lines[roles[t]].n; i++) {
+            const int b = d->lines[roles[t]].id[i];
+            double x, y;
+            hw_box_center(&ctx->boxes[b], &x, &y);
+            if (!hw_in_document(ctx, d, x, y, g) || hw_covered(ctx, &taken, b))
+                continue;
+            int holds = 0;
+            for (int k = 0; k < lines.n && !holds; k++) {
+                double wx, wy;
+                hw_box_center(&ctx->boxes[lines.id[k]], &wx, &wy);
+                holds = hw_covers(&ctx->boxes[b], wx, wy, 0.2, 0.6);
+            }
+            if (!holds)
+                ids_append(&more, b);
+        }
+    hw_sort_longest_first(ctx, &more);
+    out->codes_more = more.n;
+    out->code_more = hw_take(&ctx->search, (size_t)(more.n + 1) * sizeof(hw_crop *));
+    if (!out->code_more)
+        return HW_FAIL;
+    for (int i = 0; i < more.n; i++) {
+        hw_crop *c = hw_fp_crop(ctx, d, more.id[i], s->crop_variants[0], &err);
+        if (!c)
+            return err;
+        c->box = -1;
+        out->code_more[i] = c;
+    }
+    /* words held by a card kernel (in this document or another one) */
+    for (int k = 0; k < ar->docs.n; k++)
+        out->cards_held |= ar->docs.key[k] >= 0;
+    return FOUND;
+}
+
+/* ---------- tests: find_words exported as doubles (identity with the Python, the private benches) ---------- */
+
+/* a hash of the pixels of a crop below 2^52 (exact in a double): FNV-1a 64 of the bytes, its low 52 bits */
+static double crop_digest(const hw_crop *c)
+{
+    if (!c)
+        return -1;
+    uint64_t x = 1469598103934665603ULL;
+    for (size_t i = 0; i < (size_t)c->w * c->h; i++)
+        x = (x ^ c->pixels[i]) * 1099511628211ULL;
+    return (double)(x & ((1ULL << 52) - 1));
+}
+
+int hw_test_find(hw_ctx *ctx, int crossed, int merged, double *out, int cap)
+{
+    hw_layout l;
+    hw_not_found nf;
+    const int r = hw_find_words(ctx, crossed, merged, &l, &nf);
+    int n = 0;
+#define PUT(v) do { if (n >= cap) return HW_FAIL; out[n++] = (double)(v); } while (0)
+    PUT(r);
+    if (r < 0)
+        return n;
+    if (r == NOT_FOUND) {
+        PUT(nf.at_edge); PUT(nf.line_count); PUT(nf.card); PUT(nf.small);
+        for (int i = 0; i < (int)sizeof nf.message && nf.message[i]; i++)
+            PUT(nf.message[i]);
+        return n;
+    }
+    PUT(l.kind); PUT(l.count); PUT(l.variants); PUT(l.orders_found); PUT(l.orders.n);
+    for (int o = 0; o < l.orders.n; o++)
+        for (int p = 0; p < l.count; p++)
+            PUT(l.orders.order[o][p]);
+    for (int i = 0; i < 8 * l.variants * l.count; i++)
+        PUT(l.quads[i]);
+    PUT(l.complete);
+    for (int k = 0; k < l.count; k++)
+        PUT(l.doubtful[k]);
+    PUT(crop_digest(l.fingerprint)); PUT(crop_digest(l.fingerprint_other));
+    PUT(l.hypothesis); PUT(l.optional); PUT(l.single); PUT(l.has_not_found);
+    if (l.has_not_found) {
+        PUT(l.not_found.at_edge); PUT(l.not_found.line_count);
+    }
+    for (int k = 0; k < l.count; k++)
+        PUT(l.lengths[k]);
+    PUT(l.left);
+    for (int i = 0; i < 5 * l.left; i++)
+        PUT(l.left_out[i]);
+    PUT(l.numbers_linked); PUT(l.numbers_read); PUT(l.anchored); PUT(l.numbers_incoherent); PUT(l.numbers_checked);
+    PUT(l.cut_after_n);
+    for (int i = 0; i < l.cut_after_n; i++)
+        PUT(l.cut_after[i]);
+    PUT(l.cut_gaps_n);
+    for (int i = 0; i < l.cut_gaps_n; i++)
+        PUT(l.cut_gaps[i]);
+    PUT(l.merged); PUT(l.cards_held);
+    PUT(l.codes);
+    for (int i = 0; i < l.codes; i++)
+        PUT(crop_digest(l.code_crops[i]));
+    PUT(l.codes_more);
+    for (int i = 0; i < l.codes_more; i++)
+        PUT(crop_digest(l.code_more[i]));
+#undef PUT
+    return n;
+}
+
+/* ---------- find_words for the Python reading (search.find_words) ---------- */
+
+typedef struct {
+    double *out;
+    int n, cap;
+    uint8_t *pix;
+    size_t used, pixcap;
+} exporter;
+
+static int put_d(exporter *x, double v)
+{
+    if (x->n >= x->cap)
+        return -1;
+    x->out[x->n++] = v;
+    return 0;
+}
+
+/* a crop as (width, height, offset of its pixels in pix), or (-1, -1, -1) for none */
+static int put_crop(exporter *x, const hw_crop *c)
+{
+    if (!c)
+        return put_d(x, -1) | put_d(x, -1) | put_d(x, -1);
+    const size_t n = (size_t)c->w * c->h;
+    if (x->used + n > x->pixcap)
+        return -1;
+    memcpy(x->pix + x->used, c->pixels, n);
+    const int r = put_d(x, c->w) | put_d(x, c->h) | put_d(x, (double)x->used);
+    x->used += n;
+    return r;
+}
+
+/*
+ * search.find_words(image, step, judge, crossed, merged) on the photo of the context, as doubles (out) and the pixels
+ * of its crops (pix): the layout read by search.py. Returns the number of doubles, or -1 (out or pix too small, or
+ * an error: out[0] then holds it).
+ */
+int hw_find_export(hw_ctx *ctx, int crossed, int merged, int judge, double *out, int cap, uint8_t *pix,
+                   size_t pixcap)
+{
+    ctx->judge = judge;
+    hw_layout l;
+    hw_not_found nf;
+    const int r = hw_find_words(ctx, crossed, merged, &l, &nf);
+    exporter x = {out, 0, cap, pix, 0, pixcap};
+    int e = put_d(&x, r);
+    if (r < 0)
+        return e ? -1 : x.n;
+    if (r == NOT_FOUND) {
+        e |= put_d(&x, nf.at_edge) | put_d(&x, nf.line_count) | put_d(&x, nf.card) | put_d(&x, nf.small);
+        for (int i = 0; i < (int)sizeof nf.message && nf.message[i]; i++)
+            e |= put_d(&x, nf.message[i]);
+        return e ? -1 : x.n;
+    }
+    e |= put_d(&x, l.kind) | put_d(&x, l.count) | put_d(&x, l.variants) | put_d(&x, l.orders_found);
+    e |= put_d(&x, l.orders.n);
+    for (int o = 0; o < l.orders.n; o++)
+        for (int p = 0; p < l.count; p++)
+            e |= put_d(&x, l.orders.order[o][p]);
+    for (int i = 0; i < 8 * l.variants * l.count; i++)
+        e |= put_d(&x, l.quads[i]);
+    e |= put_d(&x, ctx->fill) | put_d(&x, l.complete);
+    for (int k = 0; k < l.count; k++)
+        e |= put_d(&x, l.doubtful[k]);
+    e |= put_crop(&x, l.fingerprint) | put_crop(&x, l.fingerprint_other);
+    e |= put_d(&x, l.hypothesis) | put_d(&x, l.optional) | put_d(&x, l.single) | put_d(&x, l.has_not_found);
+    e |= put_d(&x, l.not_found.at_edge) | put_d(&x, l.not_found.line_count);
+    for (int k = 0; k < l.count; k++)
+        e |= put_d(&x, l.lengths[k]);
+    e |= put_d(&x, l.left);
+    for (int i = 0; i < 5 * l.left; i++)
+        e |= put_d(&x, l.left_out[i]);
+    e |= put_d(&x, l.numbers_linked) | put_d(&x, l.numbers_read) | put_d(&x, l.anchored);
+    e |= put_d(&x, l.numbers_incoherent) | put_d(&x, l.numbers_checked) | put_d(&x, l.cut_after_n);
+    for (int i = 0; i < l.cut_after_n; i++)
+        e |= put_d(&x, l.cut_after[i]);
+    e |= put_d(&x, l.cut_gaps_n);
+    for (int i = 0; i < l.cut_gaps_n; i++)
+        e |= put_d(&x, l.cut_gaps[i]);
+    e |= put_d(&x, l.merged) | put_d(&x, l.cards_held) | put_d(&x, l.codes);
+    for (int i = 0; i < l.codes; i++) {
+        for (int j = 0; j < 8; j++)
+            e |= put_d(&x, i < l.codes && l.code_outlines ? l.code_outlines[8 * i + j] : 0);
+        e |= put_crop(&x, l.code_crops[i]);
+    }
+    e |= put_d(&x, l.codes_more);
+    for (int i = 0; i < l.codes_more; i++)
+        e |= put_crop(&x, l.code_more[i]);
+    return e ? -1 : x.n;
+}

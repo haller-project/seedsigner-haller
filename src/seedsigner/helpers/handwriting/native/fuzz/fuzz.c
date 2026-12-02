@@ -6,7 +6,9 @@
  *   libFuzzer (clang):  make -C .. fuzz       then  ./fuzz_<target> [-max_total_time=N] [corpus]
  *   without libFuzzer:  make -C .. fuzz-gcc   then  ./fuzz_<target>_run N   (N pseudo-random inputs, seed fixed)
  *
- * Target chosen at compile time: -DHW_FUZZ_WORD, -DHW_FUZZ_READER, -DHW_FUZZ_CROP, -DHW_FUZZ_INK, -DHW_FUZZ_ANALYSIS, -DHW_FUZZ_BOX, -DHW_FUZZ_DETECTOR.
+ * Target chosen at compile time: -DHW_FUZZ_WORD, -DHW_FUZZ_READER, -DHW_FUZZ_CROP, -DHW_FUZZ_INK, -DHW_FUZZ_ANALYSIS,
+ * -DHW_FUZZ_BOX, -DHW_FUZZ_DETECTOR, -DHW_FUZZ_LINE, -DHW_FUZZ_SEARCH, -DHW_FUZZ_HALLER, -DHW_FUZZ_MODEL (the last two
+ * read the weights blob named by the environment variable HW_FUZZ_BLOB).
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@
 #include "../handwriting.h"
 #include "../harness.h"
 #include "../hw_math.h"
+#include "../hw_read.h"
 
 /* ---------- reading of the input bytes ---------- */
 
@@ -36,12 +39,12 @@ static uint32_t take_u32(input *in)
     return v;
 }
 
-static int take_int(input *in, int lo, int hi)   /* in [lo, hi] */
+static __attribute__((unused)) int take_int(input *in, int lo, int hi)   /* in [lo, hi] */
 {
     return lo + (int)(take_u32(in) % (uint32_t)(hi - lo + 1));
 }
 
-static double take_real(input *in, double lo, double hi)
+static __attribute__((unused)) double take_real(input *in, double lo, double hi)
 {
     return lo + (hi - lo) * (take_u32(in) / 4294967295.0);
 }
@@ -446,6 +449,365 @@ static void run(input *in)
     free(zo);
     free(z);
     free(mask);
+}
+#endif
+
+#ifdef HW_FUZZ_LINE
+/* hw_read.c: memo of the crops (lookups, memory exhausted), Decoder.scores, fingerprint margins (line_llr) and the
+   reading of a check code, on outputs of the reader given for random crops (hw_line_inject) and a dictionary of 1 to
+   40 random words of 1 to 8 letters with their abbreviated forms */
+static void run(input *in)
+{
+    static hw_settings s;
+    s.other_text_penalty = 38.0;
+    s.code_min_length = take_real(in, 0.0, 3.0);
+    s.code_llr = take_real(in, -50.0, 20.0);
+    s.code_other_text_penalty = 25.0;
+    s.abbreviation_penalty = 9.0;
+    s.abbreviations = take_int(in, 0, 1);
+    s.space_grammar = take_int(in, 0, 1);
+    /* dictionary: a prefix tree of the words then of their abbreviated forms (first 4 letters of longer words) */
+    const int words = take_int(in, 1, 40);
+    char text[80][9];
+    int len[80], count = 0, abbreviable[40], abbreviated = 0;
+    for (int k = 0; k < words; k++) {
+        len[count] = take_int(in, 1, 8);
+        for (int i = 0; i < len[count]; i++)
+            text[count][i] = (char)('a' + take_int(in, 0, 25));
+        count++;
+    }
+    for (int k = 0; k < words; k++)
+        if (len[k] > 4) {
+            memcpy(text[count], text[k], 4);
+            len[count++] = 4;
+            abbreviable[abbreviated++] = k;
+        }
+    int32_t parent[1 + 80 * 8], ends[80];
+    int16_t letter[1 + 80 * 8];
+    int nodes = 1;
+    parent[0] = 0;
+    letter[0] = 0;
+    for (int k = 0; k < count; k++) {
+        int node = 0;
+        for (int i = 0; i < len[k]; i++) {
+            int found = -1;
+            for (int j = 1; j < nodes; j++)
+                if (parent[j] == node && letter[j] == 1 + (text[k][i] - 'a'))
+                    found = j;
+            if (found < 0) {
+                parent[nodes] = node;
+                letter[nodes] = (int16_t)(1 + (text[k][i] - 'a'));
+                found = nodes++;
+            }
+            node = found;
+        }
+        ends[k] = node;
+    }
+    hw_trie trie = {nodes, count, parent, letter, ends};
+    hw_engine e;
+    memset(&e, 0, sizeof e);
+    e.classes = take_int(in, 0, 1) ? HW_MAX_CLASSES : HW_NUM_CLASSES;
+    e.trie = &trie;
+    e.words = words;
+    e.abbreviable = abbreviable;
+    e.abbreviated = abbreviated;
+    e.beam = 30.0f;
+    e.word.input_height = HW_INPUT_HEIGHT;
+    e.word.max_input_width = 256;
+    e.word.numpy2 = take_int(in, 0, 1);
+    e.word.working_height = 64;
+    e.word.rule_text_heights = 3.0;
+    e.word.rule_crop_heights = 1.6;
+    const size_t size = (size_t)take_int(in, 1 << 12, 1 << 20), scratch = 1 << 20;
+    const size_t search = 8 << 20;
+    uint8_t *buffer = malloc(size), *work = malloc(scratch), *objects = malloc(search);
+    hw_ctx ctx;
+    if (!hw_ctx_init(&ctx, &s, &e, buffer, size, objects, search, work, scratch)) {
+        const int crops = take_int(in, 1, 12);
+        uint8_t pixels[12][4];
+        for (int c = 0; c < crops; c++) {
+            for (int i = 0; i < 4; i++)
+                pixels[c][i] = (uint8_t)take_int(in, 0, 3);
+            const int frames = take_int(in, 1, 64), ink = take_int(in, 0, 3) ? 4 * frames : 0;
+            float *lp = malloc(sizeof(float) * (size_t)e.classes * frames);
+            for (int i = 0; i < e.classes * frames; i++) {
+                const uint32_t v = take_u32(in);
+                lp[i] = v % 97 == 0 ? -__builtin_inff() : -(float)(v % 100000) / 256.0f;
+            }
+            hw_line_inject(&ctx, pixels[c], 2, 2, ink, frames, lp);
+            free(lp);
+        }
+        for (int c = 0; c < crops; c++) {
+            double llr, ll, letters[6 * 16];
+            hw_line_memo *m;
+            hw_line_outputs(&ctx, pixels[c], 2, 2, 1, &m);
+            /* crops never given: read by the network, absent here (the memo must refuse them cleanly) */
+            if (take_int(in, 0, 1))
+                hw_read_code_line(&ctx, pixels[c], 2, 2, &llr, &ll, letters);
+            else
+                hw_line_llr(&ctx, pixels[c], 2, 2, &llr);
+        }
+    }
+    free(buffer);
+    free(work);
+    free(objects);
+}
+#endif
+
+#ifdef HW_FUZZ_SEARCH
+/* search.find_words (hw_words.c and the modules it calls) on random maps of a reassigned detector and a random photo
+   of 64 to 900 x 64 to 1 200 pixels, without the judge (no network), first search, crossed out, merged */
+static void run(input *in)
+{
+    static hw_settings s;
+    static int ready;
+    if (!ready) {
+        /* the settings of settings.py on 02/12/2026 that the search reads */
+        s.height_scale = 8.0, s.min_kernel_pixels = 2, s.line_kernel_pixels = 12, s.cover_share = 0.5;
+        s.kernel_shrink = 0.88, s.min_card_kernel = 150, s.min_group_words = 3, s.all = -2, s.min_other_words = 6;
+        s.zoom_share = 0.5, s.zoom_margin = 0.15, s.cut_after_gap = 2.5, s.beyond_text = 0.3, s.same_line = 0.55;
+        s.same_word = 0.3, s.min_height_share = 0.6, s.column_gap = 1.5, s.edge_lines = 0.6, s.min_column_lines = 3;
+        s.grid_word_gap = 0.9, s.min_grid_rows_share = 0.75, s.piece_gap = 0.0, s.min_cut_length = 1.2;
+        s.alignment = 1.0, s.min_word_length = 2.0, s.min_row_words = 3, s.min_row_word_length = 1.2;
+        s.band_gap = 1.2, s.anchor_left_out_length = 1.0, s.double_lines_gap = 0.9, s.double_lines_share = 0.5;
+        s.min_anchor_numbers = 6, s.written = 0.5, s.slot_length = 8.0, s.min_drift_words = 6, s.max_drift = 0.2;
+        s.slot_slack = 1.8, s.number_word_gap = 0.15, s.link_threshold = 0.3, s.link_channel = 1, s.number_gap = 3.0;
+        s.number_crop_margins[0] = 0.4, s.number_crop_margins[1] = 0.9, s.number_crop_margins[2] = 0.9;
+        s.max_number = 33, s.number_trust = 0.7, s.min_numbers_read = 3, s.order_margin = 9.210340371976184;
+        s.number_sure = 0.9, s.crop_variants_count = 3;
+        const double cv[3][3] = {{0.6, 0.85, 0.75}, {0.6, 1.1, 1.0}, {1.2, 0.8, 0.7}};
+        memcpy(s.crop_variants, cv, sizeof cv);
+        s.off_sheet = 0.4, s.off_sheet_percentile = 90, s.max_height_share = 2.0, s.stats_reduce = 4;
+        s.stats_margin = 0.35, s.speck = 0.15, s.crossed_out = 1.8, s.small_word_probability = 0.2;
+        s.small_pixels = 4, s.small_height = 4.8, s.ink_reach = 6.0, s.ink_gap = 0.8, s.ink_band = 0.3;
+        s.ink_strip = 16, s.ink_level = 0.5, s.ink_contrast = 24, s.ink_rule = 2.0, s.ink_dark = 0.95;
+        s.ink_thick = 0.15, s.ink_edge = 0.5, s.ink_shift = 0.35, s.ink_align = 0.5, s.ink_min_lead = 1.0;
+        s.ink_min_growth = 0.5, s.ink_min_word = 1.0, s.fingerprint_crops_count = 2;
+        const double fc[2][3] = {{0.6, 0.85, 0.75}, {0.6, 0.6, 0.5}};
+        memcpy(s.fingerprint_crops, fc, sizeof fc);
+        s.fingerprint_min_length = 2.0, s.fingerprint_max_lines = 3, s.ink_digit_gap = 1.8, s.tail_gap = 1.5;
+        s.fingerprint_number_gap = 0.6, s.max_extra_row_pieces = 3, s.fp_fit_min_slope = 0.02;
+        s.fp_fit_max_slope = 0.2, s.fp_fit_band = 0.6, s.fp_fit_reach = 1.5, s.fp_fit_gap = 0.6;
+        s.fp_fit_min_growth = 0.3, s.fp_fit_max_extent = 1.2, s.seed_lengths_count = 5;
+        for (int i = 0; i < 5; i++)
+            s.seed_lengths[i] = 12 + 3 * i;
+        ready = 1;
+    }
+    hw_engine e;
+    memset(&e, 0, sizeof e);
+    e.classes = HW_MAX_CLASSES;
+    e.word.input_height = HW_INPUT_HEIGHT, e.word.max_input_width = 256, e.word.working_height = 64;
+    e.word.rule_text_heights = 3.0, e.word.rule_crop_heights = 1.6, e.word.numpy2 = take_int(in, 0, 1);
+    static const int channels[9] = {0, 1, 2, 7, 8, 9, 3, 4, 5};
+    memcpy(e.channels, channels, sizeof channels);
+    const int pw = take_int(in, 64, 900), ph = take_int(in, 64, 1200);
+    uint8_t *photo = malloc((size_t)pw * ph);
+    const int base = take_int(in, 150, 250);
+    for (size_t i = 0; i < (size_t)pw * ph; i++)
+        photo[i] = (uint8_t)base;
+    for (int k = take_int(in, 0, 60); k > 0; k--) {   /* strokes */
+        const int x = take_int(in, 0, pw - 1), y = take_int(in, 0, ph - 1), len = take_int(in, 1, 200);
+        const int t = take_int(in, 1, 6), ink = take_int(in, 0, 120);
+        for (int dy = 0; dy < t && y + dy < ph; dy++)
+            for (int dx = 0; dx < len && x + dx < pw; dx++)
+                photo[(size_t)(y + dy) * pw + x + dx] = (uint8_t)ink;
+    }
+    const int mh = HW_DETECTOR_HEIGHT / 2, mw = HW_DETECTOR_WIDTH / 2;
+    float *maps = malloc(sizeof(float) * HW_DETECTOR_OUTPUTS * mh * mw);
+    for (size_t i = 0; i < (size_t)HW_DETECTOR_OUTPUTS * mh * mw; i++)
+        maps[i] = -6.0f;
+    for (int i = 0; i < mh * mw; i++)
+        maps[7 * mh * mw + i] = 2.0f;   /* height of the boxes */
+    /* rows of word kernels (channel 0), numbers before them (1), some lines of the other channels, cards */
+    const int rows = take_int(in, 0, 26), cols = take_int(in, 1, 3);
+    for (int r = 0; r < rows; r++)
+        for (int c = 0; c < cols; c++) {
+            if (!take_int(in, 0, 7))
+                continue;
+            const int y = 8 + r * take_int(in, 5, 8) % (mh - 10), x0 = 6 + c * (mw / cols) + take_int(in, 0, 4);
+            const int len = take_int(in, 4, mw / cols - 8), ch = take_int(in, 0, 9) == 0 ? 3 + take_int(in, 0, 2) : 0;
+            for (int x = x0; x < x0 + len && x < mw; x++)
+                for (int dy = -1; dy <= 1; dy++)
+                    if (y + dy >= 0 && y + dy < mh)
+                        maps[(size_t)ch * mh * mw + (size_t)(y + dy) * mw + x] = (float)take_int(in, -2, 8);
+            if (take_int(in, 0, 1) && x0 >= 5)
+                for (int x = x0 - 5; x < x0 - 2; x++)
+                    maps[(size_t)1 * mh * mw + (size_t)y * mw + x] = 4.0f;
+            if (take_int(in, 0, 3) == 0)
+                for (int x = x0 - 5; x < x0 + 2 && x < mw; x++)
+                    if (x >= 0)
+                        maps[(size_t)9 * mh * mw + (size_t)y * mw + x] = 3.0f;
+        }
+    for (int k = take_int(in, 0, 2); k > 0; k--) {   /* a card area and its kernel */
+        const int x0 = take_int(in, 0, mw / 2), y0 = take_int(in, 0, mh / 2), w = take_int(in, 10, mw / 2);
+        const int h = take_int(in, 10, mh / 2);
+        for (int y = y0; y < y0 + h && y < mh; y++)
+            for (int x = x0; x < x0 + w && x < mw; x++) {
+                maps[(size_t)2 * mh * mw + (size_t)y * mw + x] = 3.0f;
+                if (y > y0 + 2 && y < y0 + h - 2 && x > x0 + 2 && x < x0 + w - 2)
+                    maps[(size_t)8 * mh * mw + (size_t)y * mw + x] = 3.0f;
+            }
+    }
+    const size_t memo = 1 << 20, objects = 24 << 20, scratch = 8 << 20;
+    uint8_t *mbuf = malloc(memo), *obuf = malloc(objects), *sbuf = malloc(scratch);
+    hw_ctx ctx;
+    if (!hw_ctx_init(&ctx, &s, &e, mbuf, memo, obuf, objects, sbuf, scratch)
+        && !hw_ctx_photo(&ctx, photo, pw, ph) && !hw_test_maps(&ctx, maps)) {
+        hw_layout l;
+        hw_not_found nf;
+        ctx.judge = 0;
+        const int what = take_int(in, 0, 2);
+        hw_find_words(&ctx, what == 1, what == 2, &l, &nf);
+    }
+    free(maps);
+    free(photo);
+    free(mbuf);
+    free(obuf);
+    free(sbuf);
+}
+#endif
+
+#if defined(HW_FUZZ_HALLER) || defined(HW_FUZZ_MODEL)
+#include <stdio.h>
+#include "../haller.h"
+
+#define MODEL_MEMORY (8u << 20)
+
+/* the weights blob HWB1 named by HW_FUZZ_BLOB (seedsigner.helpers.haller.blob), read once, 16-byte aligned */
+static uint8_t *blob_bytes(size_t *size)
+{
+    static uint8_t *blob;
+    static size_t length;
+    if (!blob) {
+        const char *path = getenv("HW_FUZZ_BLOB");
+        FILE *f = path ? fopen(path, "rb") : NULL;
+        if (!f) {
+            fprintf(stderr, "HW_FUZZ_BLOB: no weights blob\n");
+            exit(2);
+        }
+        fseek(f, 0, SEEK_END);
+        length = (size_t)ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (posix_memalign((void **)&blob, 16, (length + 15) / 16 * 16) || fread(blob, 1, length, f) != length)
+            exit(2);
+        fclose(f);
+    }
+    *size = length;
+    return blob;
+}
+#endif
+
+#ifdef HW_FUZZ_HALLER
+/* the progress: a fraction in [0, 1] that never goes back, a word of the dictionary */
+static void on_progress(const haller_progress *p, void *user)
+{
+    float *last = user;
+    if (!(p->fraction >= *last && p->fraction <= 1.0f) || (p->word >= 0 && p->word_read >= 2048
+                                                            && p->word_read != HALLER_NO_WORD))
+        abort();
+    *last = p->fraction;
+}
+
+/*
+ * haller.h end to end (detector, search, reading, fingerprint and check code, haller_confirm, haller_choices,
+ * haller_word_image) with the weights of HW_FUZZ_BLOB. Input: width and height (2 bytes each, 16 to 1 024), extra
+ * stride (1 byte), 8 bytes for the corrections, then the gray pixels row by row (the input repeated when short, so
+ * that a seed corpus of pages scaled down keeps its content: fuzz/corpus_haller.py).
+ */
+static void run(input *in)
+{
+    static const haller_model *model;
+    if (!model) {
+        size_t size;
+        uint8_t *blob = blob_bytes(&size);
+        void *storage;   /* the model and its weights reordered for the scalar path (HW_GENERIC) */
+        if (posix_memalign(&storage, 16, MODEL_MEMORY))
+            exit(2);
+        haller_model *m;
+        const int error = haller_model_open(&m, blob, size, storage, MODEL_MEMORY);
+        if (error) {
+            fprintf(stderr, "haller_model_open: %s\n", haller_error_text(error));
+            exit(2);
+        }
+        model = m;
+    }
+    const int w = 16 + (int)((in->n > 1 ? (in->p[0] << 8 | in->p[1]) : 0) % 1009);
+    const int h = 16 + (int)((in->n > 3 ? (in->p[2] << 8 | in->p[3]) : 0) % 1009);
+    const int stride = w + (in->n > 4 ? in->p[4] % 4 : 0);
+    uint8_t control[8] = {0};
+    for (int i = 0; i < 8; i++)
+        control[i] = in->n > (size_t)(5 + i) ? in->p[5 + i] : 0;
+    const uint8_t *pixels = in->n > 13 ? in->p + 13 : NULL;
+    const size_t np = in->n > 13 ? in->n - 13 : 0;
+    uint8_t *gray = malloc((size_t)stride * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < stride; x++) {
+            const size_t i = (size_t)y * w + (x < w ? x : 0);
+            gray[(size_t)y * stride + x] = x < w ? (np ? pixels[i % np] : 200) : 0x5a;
+        }
+    const size_t need = haller_memory_size(w, h);
+    uint8_t *memory = malloc(need);
+    haller_ctx *ctx;
+    static haller_result r, c;
+    float last = 0.0f;
+    if (!haller_init(&ctx, model, memory, need) && !haller_read(ctx, gray, w, h, stride, on_progress, &last, &r)) {
+        if (getenv("HW_FUZZ_VERBOSE"))   /* what the input reaches: status, words, fingerprint line, code line */
+            fprintf(stderr, "%dx%d status %d count %d fingerprint %d code %d\n", w, h, r.status, r.count,
+                    r.fingerprint, r.check_code);
+        if (r.count > 0) {
+            const int position = control[0] % r.count;
+            haller_choice choice[8];
+            const int k = haller_choices(ctx, &r, position, choice, 1 + control[1] % 8);
+            /* a word of the candidates, of the choices or any word */
+            uint16_t word = (uint16_t)((control[2] << 8 | control[3]) % 2048);
+            if (control[4] % 3 == 0 && r.words[position].candidates)
+                word = r.words[position].candidate[control[5] % r.words[position].candidates];
+            else if (control[4] % 3 == 1 && k > 0)
+                word = choice[control[5] % k].word;
+            if (!haller_confirm(ctx, &r, position, word, &c)) {
+                const int other = control[6] % r.count;
+                haller_confirm(ctx, &c, other, c.words[other].word, &c);   /* in == out */
+                if (r.status != HALLER_VERIFIED && c.status == HALLER_VERIFIED)
+                    abort();   /* the contract: never VERIFIED from a reading that was not */
+            }
+            const int ow = 8 + control[7] % 200, oh = 8 + control[7] % 60;
+            uint8_t *image = malloc((size_t)ow * oh);
+            haller_word_image(gray, w, h, stride, &r.words[position], image, ow, oh);
+            free(image);
+        }
+        haller_wipe(ctx);
+    }
+    free(memory);
+    free(gray);
+}
+#endif
+
+#ifdef HW_FUZZ_MODEL
+/* haller_model_open on a blob: the input overwrites a window of the true blob (offset: its first 4 bytes), so that the
+   table of the entries, their names, offsets and sizes are mutated; a model opened is then initialized */
+static void run(input *in)
+{
+    size_t size;
+    const uint8_t *blob = blob_bytes(&size);
+    static uint8_t *copy;
+    if (!copy && posix_memalign((void **)&copy, 16, (size + 15) / 16 * 16))
+        exit(2);
+    memcpy(copy, blob, size);
+    const uint32_t at = take_u32(in) % 4096;   /* the header and the table of the entries */
+    const size_t cut = take_int(in, 0, 7) == 0 ? (size_t)take_u32(in) % size : size;
+    for (size_t i = 0; i < in->n && at + i < size; i++)
+        copy[at + i] = in->p[i];
+    static void *storage;
+    if (!storage && posix_memalign(&storage, 16, MODEL_MEMORY))
+        exit(2);
+    haller_model *m;
+    if (!haller_model_open(&m, copy, cut, storage, MODEL_MEMORY)) {
+        void *memory = malloc(haller_memory_size(64, 64));
+        haller_ctx *ctx;
+        if (!haller_init(&ctx, m, memory, haller_memory_size(64, 64)))
+            haller_wipe(ctx);
+        free(memory);
+    }
 }
 #endif
 

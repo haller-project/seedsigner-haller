@@ -22,17 +22,11 @@ def line_llr(crop: Image.Image, on_network=None) -> float | None:
         fingerprint and read as a word or other text (see FINGERPRINT_LLR):
         log P(fingerprint) - max(log P(best BIP39 word), log P(free reading) -
         OTHER_TEXT_PENALTY), or None if no ink is found. `on_network()` is
-        called before the network (display only).
+        called after the network (display only). By the handwriting library
+        (hw_read.c, hw_line_llr).
     """
-    ink = normalize_word(crop)
-    if ink is None:
-        return None
-    if on_network is not None:
-        on_network()
-    log_probs, word_scores = line_outputs(crop, ink)
-    margin, fit = fingerprint.margins(log_probs, word_scores)
-    # margins: fingerprint less best word, fingerprint less free reading
-    return min(margin, fit + S.OTHER_TEXT_PENALTY)
+    from .context import line_llr as llr
+    return llr(crop, on_network)
 
 
 

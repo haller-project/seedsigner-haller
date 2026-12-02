@@ -380,6 +380,9 @@ int hw_bip32_seed_fingerprint(const uint8_t *seed, int seed_len, const uint8_t *
 /* np.median of n doubles, NaN if n is 0 or a value is NaN (boxes.median_height). work: 2 * n doubles. */
 double hw_median(const double *x, int n, double *work);
 
+/* sum() of Python over n floats: plain (up to 3.11) or compensated (Neumaier, from 3.12) */
+double hw_py_sum(const double *x, int n, int compensated);
+
 /* Entry points of the tests of the base library (hw_base.h): np.median (float64, float32), mean, float32 sum,
    stable argsort. */
 int hw_test_median(const double *x, int n, double *work, double *out);

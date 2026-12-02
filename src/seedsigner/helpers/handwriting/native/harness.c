@@ -1190,6 +1190,11 @@ static double py_sum(const double *x, int n, int compensated)
     return hi;
 }
 
+double hw_py_sum(const double *x, int n, int compensated)
+{
+    return n ? py_sum(x, n, compensated) : 0.0;
+}
+
 /* reading of word id at position k, or -1 */
 static int an_reading(const an_view *v, int k, int32_t id)
 {

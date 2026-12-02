@@ -38,7 +38,7 @@ from . import native
 from . import page
 from . import settings as S
 from .boxes import NUMPY_2, Box, sigmoid
-from .channels import HALLER_1, Channels, read_channels
+from .channels import HALLER_1, Channels, read_channels, read_height_factor
 from .preprocess import resize
 
 DETECTOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "resources", "handwriting",
@@ -65,6 +65,18 @@ def load_detector():
 def channels() -> Channels:
     """ Channels of the detector loaded (channels.py). """
     return load_detector()[3]
+
+
+
+_height_factor = []
+
+
+
+def height_factor() -> float:
+    """ Factor of the height map of the detector (channels.read_height_factor), read once. """
+    if not _height_factor:
+        _height_factor.append(read_height_factor(DETECTOR_PATH))
+    return _height_factor[0]
 
 
 
@@ -361,7 +373,11 @@ def detect(photo: Image.Image, region: tuple[int, int, int, int] | None = None) 
     sides = {(0, -1): (y0 <= 0, -oy / 2), (0, 1): (y1 >= photo.height, (oy + h) / 2),
              (-1, 0): (x0 <= 0, -ox / 2), (1, 0): (x1 >= photo.width, (ox + w) / 2)}
     frame = {n: at for n, (on, at) in sides.items() if on}
-    det = Detection(network_maps(image),
+    maps = network_maps(image)
+    if height_factor() != 1.0:
+        # height map of the detector brought to the scale of the reference (manifest, channels.HEIGHT_FACTOR_KEY)
+        maps[channels().height] *= height_factor()
+    det = Detection(maps,
                     lambda points: [((2 * u - ox) / s + x0, (2 * v - oy) / s + y0) for u, v in points], frame)
     det.from_photo = lambda points: [(((x - x0) * s + ox) / 2, ((y - y0) * s + oy) / 2) for x, y in points]
     return det

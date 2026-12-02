@@ -60,6 +60,16 @@ def test_manifest_rejects_unknown_roles_and_channels(tmp_path):
         channels.read_channels(write_manifest(tmp_path, {"detector_channels": {"fingerprint": 11}}))
 
 
+def test_manifest_height_factor(tmp_path):
+    # factor of the height map, 1.0 without the key; a positive number otherwise
+    assert channels.read_height_factor(write_manifest(tmp_path, {"weights": {}})) == 1.0
+    assert channels.read_height_factor(str(tmp_path / "absent" / "d.npz")) == 1.0
+    assert channels.read_height_factor(write_manifest(tmp_path, {"detector_height_factor": 0.95})) == 0.95
+    for bad in (0, -1.0, "0.9", True):
+        with pytest.raises(ValueError):
+            channels.read_height_factor(write_manifest(tmp_path, {"detector_height_factor": bad}))
+
+
 # ---------- decoding
 
 def maps_with(rects):

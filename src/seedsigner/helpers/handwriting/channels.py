@@ -23,6 +23,9 @@ from typing import Optional
 from .native import WEIGHTS_MANIFEST
 
 MANIFEST_KEY = "detector_channels"
+# factor applied to the height map (channel 7) of the detector, measured once per detector on the simulated validation
+# set; 1 without the key
+HEIGHT_FACTOR_KEY = "detector_height_factor"
 
 
 
@@ -72,3 +75,21 @@ def read_channels(detector_path: str) -> Channels:
     if any(not isinstance(v, int) or not 0 <= v <= 10 for v in assignment.values()):
         raise ValueError(f"{path}: detector channels out of 0-10")
     return Channels(**assignment)
+
+
+
+def read_height_factor(detector_path: str) -> float:
+    """
+        Factor of the height map of the detector `detector_path`, from the
+        manifest in its directory (HEIGHT_FACTOR_KEY); 1.0 without the key.
+        Raises ValueError for a value that is not a positive number.
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(detector_path)), WEIGHTS_MANIFEST)
+    try:
+        with open(path) as f:
+            factor = json.load(f).get(HEIGHT_FACTOR_KEY, 1.0)
+    except (OSError, ValueError):
+        return 1.0
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not factor > 0:
+        raise ValueError(f"{path}: {HEIGHT_FACTOR_KEY} must be a positive number")
+    return float(factor)

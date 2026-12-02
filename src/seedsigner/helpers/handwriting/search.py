@@ -617,6 +617,11 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
         # no search among the lines outside the words (phase 2c: it ran on 63 % of the
         # photos for 205 verified seeds out of 14 111, 2 of 2 943 on the tuning benches without it)
         found = channel_fingerprint(fp, det, g, columns, on_line, loose=False)
+        if found.crop is None:
+            # the word boxes left out of the layout joined to the lines of the channel, on the strict thresholds, one
+            # crop each: a fingerprint whose digits were taken by the word channel, or seen by it only
+            found = channel_fingerprint(fp, det, g, columns, on_line, loose=False, left_out=True,
+                                        crops=S.FINGERPRINT_CROPS[:1])
         if found.crop is None and det.cards:
             # on a card, the fingerprint written under the check code may be seen by the other-text channel only: its
             # lines on the strict thresholds, one crop each

@@ -100,6 +100,9 @@ class FakeDetection:
     def found_words(self):
         return [b for b in self.words if b.score > 0]
 
+    def in_document(self, point, g):
+        return detector.Detection.in_document(self, point, g)
+
 
 def test_channel_words_sets_aside_fingerprint_code_and_other_text():
     word = box(0, 50, 10, cover={"fingerprint": 0.0, "other_text": 0.1})
@@ -141,6 +144,17 @@ def test_channel_lines_group_the_pieces_of_a_line():
     assert sorted((round(b.a0), round(b.a1)) for b in lines) == [(0, 30), (0, 44)]
     assert pieces[0].a1 == 20                       # pieces copied, not merged in place
 
+
+
+def test_channel_lines_of_every_card_for_the_document_of_every_word():
+    class Det(FakeDetection):
+        def card_of(self, point):
+            return 0 if point[1] < 120 else 1
+    lines = [box(0, 40, 100), box(0, 40, 140)]
+    det = Det([], lines={"other_text": lines})
+    assert len(fingerprint_channel.channel_lines(det, 0, "other_text")) == 1
+    assert len(fingerprint_channel.channel_lines(det, S.ALL, "other_text")) == 2 #
+    assert fingerprint_channel.channel_lines(det, S.ALL) == []
 
 # ---------- region of the second detection (phase 2c)
 

@@ -1535,6 +1535,38 @@
     "verified": true,
     "check_optional": true
    }
+  },
+  {
+   "id": "s-card-fingerprint-field",
+   "fix": "on a card, when the fingerprint channel of a reassigned detector accepts no line, the lines of its other-text channel are tried on the strict thresholds, one crop each",
+   "source": "synthetic",
+   "image": "images/s-card-fingerprint-field.jpg",
+   "rotation": 0,
+   "mechanism": "Printed 12-word card (fingerprint field at the foot, under the check code), filled in capitals: the fingerprint 74DD8FDB is written in its field under the code SKQJKZ. With a reassigned detector, the fingerprint channel has no line on the card: the fingerprint line is seen by the other-text channel only, with the printed label and instructions, and the seed was left unverified. The lines of the other-text channel are now tried on the strict thresholds: verified.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "printed 12-word card with check code and fingerprint fields"
+   },
+   "expected": {
+    "words": [
+     "sheriff",
+     "furnace",
+     "dolphin",
+     "hammer",
+     "riot",
+     "dog",
+     "hedgehog",
+     "movie",
+     "song",
+     "add",
+     "plate",
+     "angle"
+    ],
+    "verified": true
+   }
   }
  ]
 }

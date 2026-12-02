@@ -15,7 +15,8 @@
          written in rows; each line is then extended by the ink of its row
          (ink.ink_extend);
       3. fingerprint: with a reassigned detector, the line of its fingerprint
-         channel (fingerprint_channel); with the detector of Haller-1, [2b] a
+         channel, or on a card of its other-text channel (fingerprint_channel);
+         with the detector of Haller-1, [2b] a
          line left out of the words (fingerprint_lines);
       4. orientation: the page is read upright, as given (the photo is turned
          by its EXIF only; small slants and perspective are followed by the
@@ -587,6 +588,11 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
         # no search among the lines outside the words (phase 2c: it ran on 63 % of the
         # photos for 205 verified seeds out of 14 111, 2 of 2 943 on the tuning benches without it)
         found = channel_fingerprint(fp, det, g, columns, on_line, loose=False)
+        if found.crop is None and det.cards:
+            # on a card, the fingerprint written under the check code may be seen by the other-text channel only: its
+            # lines on the strict thresholds, one crop each
+            found = channel_fingerprint(fp, det, g, columns, on_line, loose=False, role="other_text",
+                                        crops=S.FINGERPRINT_CROPS[:1])
         if found.crop is None:
             found = channel_fingerprint(fp, det, g, columns, on_line)
     elif found.crop is None and fingerprint is not None and not extra:
@@ -660,7 +666,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     # lines of the check code (channel 4 of a reassigned detector), longest first, not read here: each is a candidate
     # for its reader (code_lines.attach_check_code); the channel also fires on other short lines (the label of a
     # fingerprint line, a piece of the code), which the reader rejects
-    code = [b for b in det.lines.get("code", []) if det.card_of(b.center) in (g, -1)]
+    code = [b for b in det.lines.get("code", []) if det.in_document(b.center, g)]
     code.sort(key=lambda b: -(b.a1 - b.a0))
     out.code_outlines = [det.to_photo(b.quad()) for b in code]
     out.codes = [rectified_crop(image, det.to_photo(b.quad(S.CROP_VARIANTS[0])), fill) for b in code]
@@ -672,7 +678,7 @@ def find_words(image: Image.Image, step=page.no_step, fingerprint: FingerprintJu
     # one (a code seen by those channels only), for a verified seed (code_lines.attach_check_code)
     taken = lines + kept_out + removed_lines
     more = [b for role in ("fingerprint", "other_text") for b in det.lines.get(role, [])
-            if det.card_of(b.center) in (g, -1) and not covered(taken, b) and not any(covers(b, w.center) for w in lines)]
+            if det.in_document(b.center, g) and not covered(taken, b) and not any(covers(b, w.center) for w in lines)]
     more.sort(key=lambda b: -(b.a1 - b.a0))
     out.codes_more = [rectified_crop(image, det.to_photo(b.quad(S.CROP_VARIANTS[0])), fill) for b in more]
     # words held by a card kernel (in this document or another one): reading them as one list may change something

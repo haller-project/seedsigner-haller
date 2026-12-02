@@ -299,9 +299,9 @@ class FingerprintSearch:
                                                                  self.fill)
 
 
-    def first_accepted(self, boxes: list[Box]):
-        """ The first crop of `boxes` on FINGERPRINT_CROPS accepted by the judge, or None. """
-        for box, margins in itertools.product(boxes, S.FINGERPRINT_CROPS):
+    def first_accepted(self, boxes: list[Box], crops=None):
+        """ The first crop of `boxes` on FINGERPRINT_CROPS (or `crops`) accepted by the judge, or None. """
+        for box, margins in itertools.product(boxes, crops or S.FINGERPRINT_CROPS):
             crop = self.crop(box, margins)
             if self.judge(crop):
                 return crop
@@ -425,11 +425,11 @@ class FingerprintSearch:
             channel, fingerprint_channel).
         """
         det, judge = self.det, self.judge
-        left = [b.copy() for b in det.words if b.score > 0 and det.card_of(b.center) in (g, -1)
+        left = [b.copy() for b in det.words if b.score > 0 and det.in_document(b.center, g)
                 and not covered(lines, b)]
         # boxes of the detection on the whole photo that the detection on the document region missed (a line of
         # digits seen only at the lower resolution), for the fingerprint only
-        left += [b for b in det.first_pass_words() if det.card_of(b.center) in (g, -1)
+        left += [b for b in det.first_pass_words() if det.in_document(b.center, g)
                  and not covered(lines, b)
                  and not any(covers(w, b.center) or covers(b, w.center) for w in det.words)]
         h = median_height(lines)

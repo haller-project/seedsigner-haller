@@ -233,6 +233,15 @@ class Detection:
         return -1
 
 
+    def in_document(self, point: tuple[float, float], g: int) -> bool:
+        """
+            True if the point (output pixels) belongs to document `g` of the
+            search (search.documents): its card or no card; any point for the
+            document of every word together (ALL).
+        """
+        return g == S.ALL or self.card_of(point) in (g, -1)
+
+
     def on_card(self, point: tuple[float, float], card: int) -> bool:
         """
             True if the point (output pixels) lies on `card`: on its kernel or on

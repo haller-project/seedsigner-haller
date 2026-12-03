@@ -795,6 +795,7 @@ static int number_probabilities(hw_ctx *ctx, const hw_det *d, int box, double **
     const int found = hw_line_outputs(ctx, px, cols, rows, 0, &m);
     if (found < 0)
         return HW_FAIL;
+    hw_give_back(&ctx->search, px, (size_t)rows * cols + 1); /* the memo keeps its own copy */
     if (!found) {
         *out = &NO_INK;
         return 0;

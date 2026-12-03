@@ -98,12 +98,30 @@ typedef void (*haller_progress_fn)(const haller_progress *progress, void *user);
 typedef struct haller_model haller_model;
 int haller_model_open(haller_model **model, const void *blob, size_t size, void *memory, size_t memory_size);
 
-/* Bytes needed to read a photo of width x height (worst case measured on the benches, see § 2.1). */
+/* Bytes needed to read a photo of width x height (worst case measured on the benches, see § 2.1), whatever its stride;
+ * a photo whose rows are contiguous (stride == width) needs width x height bytes less. */
 size_t haller_memory_size(int width, int height);
+
+/* Bytes enough for haller_confirm and haller_choices only (about 0.5 MB): a result can be corrected in another
+ * context than the one that read it, on the same model, so that the block of the reading is released as soon as the
+ * reading is done (the ESP32-P4: the block of a reading is most of its free memory). haller_read in such a context
+ * returns HALLER_ERR_MEMORY. */
+size_t haller_review_memory_size(void);
 
 typedef struct haller_ctx haller_ctx;
 int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_t size);
 void haller_wipe(haller_ctx *ctx);                     /* clears the block; the context must be initialized again */
+
+/* The BIP32 fingerprint of the master key of a mnemonic, computed by the host: the
+ * BIP39 words separated by one space (`length` bytes, not NUL-terminated, no passphrase) into the first 4 bytes of
+ * HASH160 of the compressed public key. Returns 0, or non-zero on failure (the reading then fails). Called at most
+ * 3 times per photo, from haller_read. */
+typedef int (*haller_fingerprint_fn)(const char *mnemonic, size_t length, uint8_t fingerprint[4], void *user);
+
+/* The fingerprint function of the host for the next readings of `ctx` (after haller_init). Without one, the library
+ * computes the fingerprint with its own copy of libsecp256k1 and trezor-crypto, which a build with HW_HOST_CRYPTO
+ * leaves out (a host that has this cryptography already: the firmware of the ESP32-P4). */
+void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *user);
 
 /* Reads the seed written on a gray photo (width x height, rows `stride` bytes apart). Returns HALLER_OK and fills
  * `result`, with status HALLER_NOT_FOUND and its failure when no seed is found: not an error. */

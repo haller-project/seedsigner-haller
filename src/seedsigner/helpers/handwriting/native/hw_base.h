@@ -42,6 +42,40 @@ static inline void *hw_take(hw_arena *a, size_t bytes)
     return p;
 }
 
+/* gives back the last request of the arena (p, of `bytes` bytes, taken by the last hw_take); nothing otherwise */
+static inline void hw_give_back(hw_arena *a, void *p, size_t bytes)
+{
+    bytes = (bytes + 7) & ~(size_t)7;
+    if (p && !a->failed && (uint8_t *)p + bytes == a->next) {
+        a->next = p;
+        a->left += bytes;
+    }
+}
+
+/* the last request of the arena (p, `bytes` bytes) made `kept` bytes long; nothing if it is not the last */
+static inline void hw_shrink(hw_arena *a, void *p, size_t bytes, size_t kept)
+{
+    bytes = (bytes + 7) & ~(size_t)7;
+    kept = (kept + 7) & ~(size_t)7;
+    if (p && !a->failed && kept <= bytes && (uint8_t *)p + bytes == a->next) {
+        a->next = (uint8_t *)p + kept;
+        a->left += bytes - kept;
+    }
+}
+
+/* measurement of the memory (build option HW_MEM_TRACE, tests only): each request reported with its place in the
+   code (hw_trace.c); no effect on a reading */
+#ifdef HW_MEM_TRACE
+void hw_trace_take(const void *p, size_t bytes, const char *file, int line);
+static inline void *hw_take_at(hw_arena *a, size_t bytes, const char *file, int line)
+{
+    void *p = hw_take(a, bytes);
+    hw_trace_take(p, bytes, file, line);
+    return p;
+}
+#define hw_take(a, bytes) hw_take_at(a, bytes, __FILE__, __LINE__)
+#endif
+
 /* ---------- arrays of variable length, of a capacity fixed when taken from the arena ---------- */
 
 typedef struct {

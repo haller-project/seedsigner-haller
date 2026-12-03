@@ -37,6 +37,8 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
     const hw_analysis_settings as = {s->max_readings, s->beam_width, s->compensated_sum, s->min_alternative,
                                      s->max_log_ratio, s->min_confident_word, min_seed_probability,
                                      s->min_plausible_seed};
+    /* the state made compact once computed, the rest given back (hw_analysis_compact: 0.4 MB -> about 30 KB for
+       24 words, the same values read), but in the memory of a review */
     const size_t size = hw_analysis_size(n, stride, s->max_readings, s->beam_width);
     void *state = hw_take(A, size + 8);
     if (!state)
@@ -44,6 +46,8 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
     memset(state, 0, size + 8);
     if (hw_analysis_run(state, size, n, stride, counts, ids, scores, &as, marked, nd))
         return HW_FAIL;
+    if (!ctx->analysis_whole)
+        hw_shrink(A, state, size + 8, hw_analysis_compact(state));
     out->state = state;
     out->n = n;
     out->mnemonic = hw_take(A, (size_t)n * sizeof(int32_t));

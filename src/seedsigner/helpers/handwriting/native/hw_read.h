@@ -137,6 +137,8 @@ typedef struct {
     struct hw_crop *crops;        /* crops of lines tried as the fingerprint (FingerprintSearch.crop), for one search */
     int ncrops, crop_capacity;
     int32_t *fitted;              /* FingerprintSearch.fitted: the fitted box of each box (-1: not yet), one search */
+    int keep_first_detection;     /* hw_detections keeps the first detection when a closer one replaces it (tests) */
+    int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
     void (*step)(void *, double); /* progress (display only): a step of this cost is done */
     void (*stage)(void *, const char *, int, int);   /* what the reading does: name, done, total (-1: none) */
     void (*expect)(void *, double); /* progress (display only): new estimate of the cost left */
@@ -148,6 +150,10 @@ typedef struct {
        HW_EVENT_WORD (the first reading of the word k of the layout) */
     void (*event)(void *, int, const struct hw_layout_s *, int, const struct hw_word_reading_s *);
     void *user;
+    /* the BIP32 fingerprint of a mnemonic computed by the host (haller_fingerprint_fn);
+       NULL: the copy of the cryptography in the library (hw_bip32_fingerprint, left out of a HW_HOST_CRYPTO build) */
+    int (*fingerprint)(const char *mnemonic, size_t length, uint8_t *out, void *user);
+    void *fingerprint_user;
 } hw_ctx;
 
 /*
@@ -174,7 +180,12 @@ void hw_ctx_search_memory(hw_ctx *ctx, void *search, size_t size);
 void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(void *, const char *, int, int),
                       void (*on_network)(void *), void *user);
 
-#define HW_BOX_CAPACITY 16384   /* at most 2 167 boxes on the benches of 02/12/2026 (345 pages) */
+/* boxes of a photo: at most 2 167 on the benches of 02/12/2026 (345 pages). The table, the ink statistics and the fitted
+   boxes are taken at this capacity for each photo; a build with less memory (the ESP32-P4) sets a smaller one. A photo
+   with more boxes fails to read (HALLER_ERR_MEMORY), it is never read with boxes left out. */
+#ifndef HW_BOX_CAPACITY
+#define HW_BOX_CAPACITY 16384
+#endif
 
 /* what the fingerprint judge of find_words does (handwriting.Judge: all; a plain function of the tests: strict) */
 enum { HW_JUDGE_STRICT = 1, HW_JUDGE_MARGIN = 2, HW_JUDGE_CODE = 4, HW_JUDGE_ALL = 7 };
@@ -200,6 +211,8 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
  */
 const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m);
 
+/* tests: the objects of a photo bounded to `bytes` (0: the whole buffer) from the next photo */
+void hw_test_search_bound(size_t bytes);
 /* tests: the memo bounded to `bytes` (0: the whole buffer) from its next emptying; the times it was emptied */
 void hw_test_memo_bound(size_t bytes);
 long hw_test_memo_clears(void);
@@ -490,6 +503,10 @@ int hw_column_at_edge(hw_ctx *ctx, const hw_ids *lines, double w, double h);
 void hw_row_bounds(const hw_ctx *ctx, int b, const hw_ids *others, double following, double *before, double *after);
 int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double *out);
 int hw_crop_reduced(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols);
+#ifdef HW_MEM_TRACE   /* the crop counted at the place of its caller (hw_trace.c) */
+void hw_trace_site(const char *file, int line);
+#define hw_crop_reduced(...) (hw_trace_site(__FILE__, __LINE__), hw_crop_reduced(__VA_ARGS__))
+#endif
 int hw_stats_background(hw_ctx *ctx, const hw_det *d, int box, double *out);
 int hw_off_sheet(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags);
 int hw_crossed_out(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags);

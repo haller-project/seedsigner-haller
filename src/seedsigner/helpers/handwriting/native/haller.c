@@ -30,6 +30,8 @@ struct haller_ctx {
     /* progress of the reading in course (display only) */
     haller_progress_fn fn;
     void *user;
+    haller_fingerprint_fn fingerprint;   /* of the host, or NULL (haller_set_fingerprint) */
+    void *fingerprint_user;
     haller_progress progress;
     int64_t reported;             /* time of the last call (microseconds, monotonic) */
     int attempts, documents;
@@ -50,7 +52,15 @@ struct haller_ctx {
 #define SEARCH_BYTES ((size_t)16 << 20)
 #endif
 #define SEARCH_PER_PIXEL 4
+/* the analysis of the candidates kept (finish, haller_confirm, haller_choices): hw_analysis_size of 24 words of 30
+   candidates, 409 KB with the default settings, and the 24 readings it is made of (16 KB) */
+#define REVIEW_BYTES ((size_t)512 << 10)
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
+
+size_t haller_review_memory_size(void)
+{
+    return ALIGN(sizeof(struct haller_ctx)) + REVIEW_BYTES;
+}
 
 size_t haller_memory_size(int width, int height)
 {
@@ -258,7 +268,7 @@ int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_
 {
     if (!ctx || !model || !memory)
         return HALLER_ERR_ARGUMENT;
-    if (size < ALIGN(sizeof(struct haller_ctx)) + MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES)
+    if (size < haller_review_memory_size())   /* haller_read checks the size it needs */
         return HALLER_ERR_MEMORY;
     haller_ctx *c = memory;
     memset(c, 0, sizeof *c);
@@ -268,6 +278,14 @@ int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_
     c->size = size - ALIGN(sizeof *c);
     *ctx = c;
     return HALLER_OK;
+}
+
+void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *user)
+{
+    if (!ctx)
+        return;
+    ctx->fingerprint = fn;
+    ctx->fingerprint_user = user;
 }
 
 void haller_wipe(haller_ctx *ctx)
@@ -404,6 +422,16 @@ typedef struct {
 
 typedef char state_fits[sizeof(state) <= sizeof(((haller_result *)0)->state) ? 1 : -1];
 
+/* the memory of the analysis of the candidates kept: the start of the block, which holds nothing of a reading once
+   it is read (the crops cached are dropped by the next reading) */
+static void use_review_memory(haller_ctx *c)
+{
+    c->hw.search_base = c->memory;
+    c->hw.search_size = c->size;
+    c->hw.search = hw_arena_of(c->memory, c->size);
+    c->hw.analysis_whole = 1;   /* one analysis: its state where it is computed, within REVIEW_BYTES */
+}
+
 /* the result from the words (candidates kept), the words confirmed and the state: analysis, status, caveat,
    doubtful words, review */
 static int finish(haller_ctx *c, haller_result *r)
@@ -412,9 +440,14 @@ static int finish(haller_ctx *c, haller_result *r)
     state st;
     memcpy(&st, r->state, sizeof st);
     const int n = r->count;
-    hw_word_reading words[HALLER_MAX_WORDS];
-    uint8_t doubtful[HALLER_MAX_WORDS];
+    uint8_t doubtful[HALLER_MAX_WORDS] = {0};
     int confirmed = 0, all_verified = 1;
+    /* the readings in the memory of the review, not on the stack (16 KB) */
+    c->hw.s = &c->settings;
+    use_review_memory(c);
+    hw_word_reading *words = hw_take(&c->hw.search, (size_t)HALLER_MAX_WORDS * sizeof(hw_word_reading));
+    if (!words)
+        return HALLER_ERR_MEMORY;
     for (int k = 0; k < n; k++) {
         const haller_word *w = &r->words[k];
         memset(&words[k], 0, sizeof words[k]);
@@ -433,8 +466,6 @@ static int finish(haller_ctx *c, haller_result *r)
         doubtful[k] = (st.doubtful >> k) & 1;
     }
     hw_analysis a;
-    c->hw.s = &c->settings;
-    c->hw.search = hw_arena_of(c->memory + MEMO_BYTES + SCRATCH_BYTES, c->size - MEMO_BYTES - SCRATCH_BYTES);
     if (hw_analyze(&c->hw, words, n, doubtful, st.min_seed_probability, &a))
         return HALLER_ERR_MEMORY;
     /* the seed proposed, the positions uncertain (Analysis.uncertain) */
@@ -500,12 +531,13 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
     if (!ctx || !gray || !result || width < 8 || height < 8 || stride < width)
         return HALLER_ERR_ARGUMENT;
     const size_t pixels = (size_t)width * height;
-    if (ctx->size < MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * pixels + ALIGN(pixels))
+    const size_t copy = stride != width ? ALIGN(pixels) : 0;   /* a copy of a photo whose rows are not contiguous */
+    if (ctx->size < MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * pixels + copy)
         return HALLER_ERR_MEMORY;
     memset(result, 0, sizeof *result);
     uint8_t *memo = ctx->memory, *scratch = memo + MEMO_BYTES, *photo = scratch + SCRATCH_BYTES;
-    uint8_t *search = photo + ALIGN(pixels);
-    const size_t search_size = ctx->size - MEMO_BYTES - SCRATCH_BYTES - ALIGN(pixels);
+    uint8_t *search = photo + copy;
+    const size_t search_size = ctx->size - MEMO_BYTES - SCRATCH_BYTES - copy;
     const uint8_t *rows = gray;
     if (stride != width) {
         for (int y = 0; y < height; y++)
@@ -525,6 +557,8 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
         x = (x ^ (uint64_t)i) * 1099511628211ULL;
         ctx->hw.random32[i] = (uint8_t)(x >> 56);
     }
+    ctx->hw.fingerprint = ctx->fingerprint;
+    ctx->hw.fingerprint_user = ctx->fingerprint_user;
     ctx->fn = progress;
     ctx->user = user;
     memset(&ctx->progress, 0, sizeof ctx->progress);
@@ -636,8 +670,12 @@ int haller_choices(haller_ctx *ctx, const haller_result *result, int position, h
     if (st.magic != MAGIC)
         return HALLER_ERR_ARGUMENT;
     const int n = result->count;
-    hw_word_reading words[HALLER_MAX_WORDS];
-    uint8_t doubtful[HALLER_MAX_WORDS];
+    uint8_t doubtful[HALLER_MAX_WORDS] = {0};
+    ctx->hw.s = &ctx->settings;
+    use_review_memory(ctx);
+    hw_word_reading *words = hw_take(&ctx->hw.search, (size_t)HALLER_MAX_WORDS * sizeof(hw_word_reading));
+    if (!words)
+        return HALLER_ERR_MEMORY;
     for (int k = 0; k < n; k++) {
         const haller_word *w = &result->words[k];
         memset(&words[k], 0, sizeof words[k]);
@@ -652,8 +690,6 @@ int haller_choices(haller_ctx *ctx, const haller_result *result, int position, h
         doubtful[k] = (st.doubtful >> k) & 1;
     }
     hw_analysis a;
-    ctx->hw.s = &ctx->settings;
-    ctx->hw.search = hw_arena_of(ctx->memory + MEMO_BYTES + SCRATCH_BYTES, ctx->size - MEMO_BYTES - SCRATCH_BYTES);
     if (hw_analyze(&ctx->hw, words, n, doubtful, st.min_seed_probability, &a))
         return HALLER_ERR_MEMORY;
     int32_t ids[HALLER_MAX_CANDIDATES + 1];

@@ -257,23 +257,80 @@ static void run(input *in)
     const size_t size = hw_analysis_size(n, stride, s.max_readings, s.width) - (take_int(in, 0, 20) ? 0 : 8);
     void *state = malloc(size + 1);
     if (hw_analysis_run(state, size, n, stride, counts, ids, scores, &s, doubtful, nd) == 0) {
-        int32_t *mnemonic = malloc(sizeof(int32_t) * n), position, others[8], marked;
-        double confidence, *q = malloc(sizeof(double) * (stride + 1)), *logp = malloc(sizeof(double) * 8);
-        int32_t *out = malloc(sizeof(int32_t) * (stride + 1)), *seeds = malloc(sizeof(int32_t) * 8 * n);
-        hw_analysis_result(state, mnemonic, &confidence, &marked);
-        for (int i = -1; i <= marked; i++)
-            hw_analysis_uncertain(state, i, &position, others);
-        hw_analysis_valid(state, take_int(in, -2, 8), logp, seeds);
-        for (int k = -1; k <= n; k++) {
-            hw_analysis_readings(state, k, out, q);
-            hw_analysis_word_probability(state, k, take_int(in, -1, 2060));
-            hw_analysis_options(state, k, take_int(in, -3, 50), out, q);
+        /* the state made compact (hw_analysis_compact), held in a block of its exact size: every accessor
+           gives the same bytes on both */
+        void *copy = malloc(size + 1);
+        memcpy(copy, state, size);
+        const size_t kept = hw_analysis_compact(copy);
+        if (kept > size)
+            abort();
+        void *compact = malloc(kept);
+        memcpy(compact, copy, kept);
+        free(copy);
+        void *both[2] = {state, compact};
+        int32_t *mnemonic[2], position[2], others[2][8], marked[2], cu[2], cv[2], cr[2], co[2], *out[2], *seeds[2];
+        double confidence[2], *q[2], *logp[2], wp[2];
+        const int count = take_int(in, -2, 8);
+        int words[64], options[64];
+        for (int k = 0; k <= n + 1 && k < 64; k++)
+            words[k] = take_int(in, -1, 2060), options[k] = take_int(in, -3, 50);
+        for (int c = 0; c < 2; c++) {
+            mnemonic[c] = calloc((size_t)n, sizeof(int32_t));
+            q[c] = calloc((size_t)stride + 1, sizeof(double));
+            logp[c] = calloc(8, sizeof(double));
+            out[c] = calloc((size_t)stride + 1, sizeof(int32_t));
+            seeds[c] = calloc((size_t)8 * n, sizeof(int32_t));
         }
-        free(seeds);
-        free(out);
-        free(logp);
-        free(q);
-        free(mnemonic);
+#define SAME(a, b, bytes) do { if (memcmp((a), (b), (bytes))) abort(); } while (0)
+        for (int c = 0; c < 2; c++)
+            hw_analysis_result(both[c], mnemonic[c], &confidence[c], &marked[c]);
+        SAME(mnemonic[0], mnemonic[1], sizeof(int32_t) * n);
+        SAME(&confidence[0], &confidence[1], sizeof(double));
+        SAME(&marked[0], &marked[1], sizeof(int32_t));
+        for (int i = -1; i <= marked[0]; i++) {
+            for (int c = 0; c < 2; c++) {
+                memset(others[c], 0, sizeof others[c]);
+                position[c] = -1;
+                cu[c] = hw_analysis_uncertain(both[c], i, &position[c], others[c]);
+            }
+            SAME(&cu[0], &cu[1], sizeof(int32_t));
+            SAME(&position[0], &position[1], sizeof(int32_t));
+            SAME(others[0], others[1], sizeof others[0]);
+        }
+        for (int c = 0; c < 2; c++)
+            cv[c] = hw_analysis_valid(both[c], count, logp[c], seeds[c]);
+        SAME(&cv[0], &cv[1], sizeof(int32_t));
+        SAME(logp[0], logp[1], sizeof(double) * 8);
+        SAME(seeds[0], seeds[1], sizeof(int32_t) * 8 * n);
+        for (int k = -1; k <= n && k + 1 < 64; k++) {
+            for (int c = 0; c < 2; c++) {
+                memset(out[c], 0, sizeof(int32_t) * (stride + 1));
+                memset(q[c], 0, sizeof(double) * (stride + 1));
+                cr[c] = hw_analysis_readings(both[c], k, out[c], q[c]);
+                wp[c] = hw_analysis_word_probability(both[c], k, words[k + 1]);
+            }
+            SAME(&cr[0], &cr[1], sizeof(int32_t));
+            SAME(out[0], out[1], sizeof(int32_t) * (stride + 1));
+            SAME(q[0], q[1], sizeof(double) * (stride + 1));
+            SAME(&wp[0], &wp[1], sizeof(double));
+            for (int c = 0; c < 2; c++) {
+                memset(out[c], 0, sizeof(int32_t) * (stride + 1));
+                memset(q[c], 0, sizeof(double) * (stride + 1));
+                co[c] = hw_analysis_options(both[c], k, options[k + 1], out[c], q[c]);
+            }
+            SAME(&co[0], &co[1], sizeof(int32_t));
+            SAME(out[0], out[1], sizeof(int32_t) * (stride + 1));
+            SAME(q[0], q[1], sizeof(double) * (stride + 1));
+        }
+#undef SAME
+        for (int c = 0; c < 2; c++) {
+            free(seeds[c]);
+            free(out[c]);
+            free(logp[c]);
+            free(q[c]);
+            free(mnemonic[c]);
+        }
+        free(compact);
     }
     free(state);
     free(doubtful);

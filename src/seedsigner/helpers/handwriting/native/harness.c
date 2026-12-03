@@ -1150,7 +1150,7 @@ static size_t an_layout(uint8_t *base, int n, int rs, int os, int width, an_view
     AN_TAKE(out, cand * sizeof(int32_t));
     AN_TAKE(q, cand * sizeof(double));
     AN_TAKE(q_out, cand * sizeof(double));
-    AN_TAKE(w, scratch * sizeof(double));
+    AN_TAKE(w, scratch * sizeof(double));   /* w and beam_work: the work of the run (hw_analysis_compact) */
     AN_TAKE(beam_work, hw_seed_beam_work_size(n, os, width));
 #undef AN_TAKE
     return at;
@@ -1163,6 +1163,7 @@ size_t hw_analysis_size(int n, int stride, int max_readings, int width)
     an_view v;
     return an_layout(NULL, n, stride, max_readings < stride ? max_readings : stride, width, &v);
 }
+
 
 static double an_abs(double x)
 {
@@ -1439,6 +1440,45 @@ static void an_view_of(void *state, an_view *v)
 {
     const an_head *h = state;
     an_layout(state, h->n, h->rs, h->os, h->width, v);
+}
+
+/* the state of a run made compact in place: the beams that are not valid seeds left out of logp, p, opt,
+   valid and vidx (the valid ones kept in their order, vidx then 0, 1, ...), the work of the run (w, beam_work) left
+   out. The functions on the state read the same values. Each array moves to an offset no larger than its own, the
+   rows of a beam to a row no later than its own: memmove in the order of the layout */
+size_t hw_analysis_compact(void *state)
+{
+    an_head *h = state;
+    an_view src, dst;
+    an_layout(state, h->n, h->rs, h->os, h->width, &src);
+    const int n = h->n, nvalid = h->nvalid, width = nvalid > 0 ? nvalid : 1;
+    const size_t no = (size_t)n * h->os, cand = (size_t)h->rs + 1;
+    an_layout(state, n, h->rs, h->os, width, &dst);
+    for (int i = 0; i < nvalid; i++)
+        dst.logp[i] = src.logp[src.vidx[i]];
+    for (int i = 0; i < nvalid; i++)
+        dst.p[i] = src.p[src.vidx[i]];
+    for (int i = 0; i < nvalid; i++)
+        memmove(dst.opt + (size_t)i * n, src.opt + (size_t)src.vidx[i] * n, (size_t)n * sizeof(int32_t));
+    for (int i = 0; i < nvalid; i++)
+        dst.valid[i] = src.valid[src.vidx[i]];
+    memmove(dst.vsum, src.vsum, no * sizeof(double));
+    memmove(dst.bsum, src.bsum, no * sizeof(double));
+    for (int i = 0; i < nvalid; i++)
+        dst.vidx[i] = i;
+    memmove(dst.mnemonic, src.mnemonic, (size_t)n * sizeof(int32_t));
+    memmove(dst.order, src.order, (size_t)n * sizeof(int32_t));
+    memmove(dst.ucount, src.ucount, (size_t)n * sizeof(int32_t));
+    memmove(dst.uid, src.uid, (size_t)n * HW_AN_OTHERS * sizeof(int32_t));
+    memmove(dst.marked, src.marked, (size_t)n);
+    memmove(dst.sort_a, src.sort_a, cand * sizeof(int32_t));
+    memmove(dst.sort_b, src.sort_b, cand * sizeof(int32_t));
+    memmove(dst.out, src.out, cand * sizeof(int32_t));
+    memmove(dst.q, src.q, cand * sizeof(double));
+    memmove(dst.q_out, src.q_out, cand * sizeof(double));
+    h->width = width;
+    h->m = nvalid;
+    return (size_t)((uint8_t *)dst.w - (uint8_t *)state);
 }
 
 int hw_analysis_result(void *state, int32_t *mnemonic, double *confidence, int32_t *uncertain_count)

@@ -412,9 +412,11 @@ static void layer_shape(const hw_network *net, int i, int *O, int *C, int *taps)
 }
 
 
+/* HW_UNPACKED: no reordered copy of the weights (about 1.5 MB in the memory of the model), the weights read where
+ * they are (the ESP32-P4: in the flash); the same sums, modulo 2^32, in another order of the pairs. */
 static int packable(const hw_network *net, int i)
 {
-#if defined(HW_SIMD)
+#if defined(HW_SIMD) || defined(HW_UNPACKED)
     (void)net; (void)i;
     return 0;
 #else
@@ -974,8 +976,31 @@ static const struct { int8_t a, b, pool; } DET_LAYERS[HW_DETECTOR_LAYERS] = {
 };
 
 
+/* Rows of a layer computed at once: the convolution of a band of rows sees the row above and the row below it (computed
+ * with it, then left out), so that every output is the one of the whole layer, bit for bit; the accumulators and the
+ * concatenation only hold a band. 0: each layer at once. A build with little memory (the ESP32-P4) sets a band: the
+ * work of the Haller-2 detector goes from 10.1 MB to 3.7 MB with 32 rows, for about 6 % more convolutions. Even (2x2
+ * pooling). */
+#ifndef HW_DETECTOR_BAND_ROWS
+#define HW_DETECTOR_BAND_ROWS 0
+#endif
+
+/* the rows [y0, y1) of a band of a layer of h rows, and the rows [ya, yb) given to its convolution */
+static int band_rows(int h)
+{
+    return HW_DETECTOR_BAND_ROWS > 0 && HW_DETECTOR_BAND_ROWS < h ? HW_DETECTOR_BAND_ROWS : h;
+}
+
+/* rows given to the convolution of a band: one more above and below inside the layer (the zero padding of its
+   borders is the one of the layer) */
+static int band_rows_in(int h)
+{
+    const int b = band_rows(h);
+    return b < h ? (b + 2 < h ? b + 2 : h) : h;
+}
+
 /* sizes (rows, columns) of the layer outputs; offsets in elements of the work
- * arrays: int32 accumulators, padded input, layer outputs, concatenation */
+ * arrays: int32 accumulators (one band), padded input, layer outputs, concatenation (one band) */
 typedef struct {
     int h[HW_DETECTOR_LAYERS], w[HW_DETECTOR_LAYERS];
     size_t out[HW_DETECTOR_LAYERS], acc, input, cat, act;
@@ -984,21 +1009,22 @@ typedef struct {
 
 static void detector_layout(const hw_detector *net, det_layout *l)
 {
-    size_t acc = (size_t)HW_DETECTOR_HEIGHT * HW_DETECTOR_WIDTH * net->channels[0], act = 0, cat = 0;
+    size_t acc = (size_t)band_rows(HW_DETECTOR_HEIGHT) * HW_DETECTOR_WIDTH * net->channels[0], act = 0, cat = 0;
     for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
         const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b;
         const int hi = a < 0 ? HW_DETECTOR_HEIGHT : l->h[a], wi = a < 0 ? HW_DETECTOR_WIDTH : l->w[a];
         const int p = DET_LAYERS[i].pool ? 2 : 1;
         l->h[i] = hi / p;
         l->w[i] = wi / p;
-        acc = max_size(acc, (size_t)hi * wi * net->channels[i]);
+        const int rows = a < 0 ? band_rows(hi) : band_rows_in(hi);
+        acc = max_size(acc, (size_t)rows * wi * net->channels[i]);
         if (b >= 0)
-            cat = max_size(cat, (size_t)hi * wi * (net->channels[a] + net->channels[b]));
+            cat = max_size(cat, (size_t)rows * wi * (net->channels[a] + net->channels[b]));
         l->out[i] = act;
         act += ((size_t)l->h[i] * l->w[i] * net->channels[i] + 1) / 2 * 2;
     }
     const int last = HW_DETECTOR_LAYERS - 1;
-    l->acc = max_size(acc, (size_t)l->h[last] * l->w[last] * HW_DETECTOR_OUTPUTS);
+    l->acc = max_size(acc, (size_t)band_rows_in(l->h[last]) * l->w[last] * HW_DETECTOR_OUTPUTS);
     l->input = (size_t)(HW_DETECTOR_HEIGHT + 2) * (HW_DETECTOR_WIDTH + 2);
     l->cat = (cat + 1) / 2 * 2;
     l->act = act;
@@ -1013,14 +1039,14 @@ size_t hw_detector_work_size(const hw_detector *net)
 }
 
 
-/* Copies tensor t (h/up x w/up x c, nearest upsampling by up = 1 or 2) into
- * channels [offset, offset + c) of out (h x w x C) */
-static void gather(const int16_t *t, int c, int up, int h, int w, int C, int offset, int16_t *out)
+/* Copies rows [y0, y1) of tensor t (h/up x w/up x c, nearest upsampling by up = 1 or 2) into
+ * channels [offset, offset + c) of out ((y1 - y0) x w x C) */
+static void gather(const int16_t *t, int c, int up, int y0, int y1, int w, int C, int offset, int16_t *out)
 {
     const int wt = w / up;
-    for (int y = 0; y < h; y++)
+    for (int y = y0; y < y1; y++)
         for (int x = 0; x < w; x++)
-            memcpy(out + ((size_t)y * w + x) * C + offset, t + ((size_t)(y / up) * wt + x / up) * c,
+            memcpy(out + ((size_t)(y - y0) * w + x) * C + offset, t + ((size_t)(y / up) * wt + x / up) * c,
                    (size_t)c * sizeof(int16_t));
 }
 
@@ -1029,7 +1055,7 @@ static void gather(const int16_t *t, int c, int up, int h, int w, int C, int off
  * when the layer is not packed (x86 vector path, or sizes that do not fit). */
 static int detector_packable_inputs(const hw_detector *net, int i)
 {
-#if defined(HW_SIMD)
+#if defined(HW_SIMD) || defined(HW_UNPACKED)
     (void)net; (void)i;
     return 0;
 #else
@@ -1084,37 +1110,53 @@ void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, fl
         const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b, p = DET_LAYERS[i].pool ? 2 : 1;
         const int O = net->channels[i];
         if (a < 0) {
-            conv_first(input, HI, WI, net->w[i], net->b[i], O, acc);
-            pool(acc, HI, WI, O, p, p, net->m[i], act + l.out[i]);
+            /* the input is padded: a band of rows reads its neighbours there */
+            for (int y0 = 0, n = band_rows(HI); y0 < HI; y0 += n) {
+                const int y1 = y0 + n < HI ? y0 + n : HI;
+                conv_first(input + (size_t)y0 * (WI + 2), y1 - y0, WI, net->w[i], net->b[i], O, acc);
+                pool(acc, y1 - y0, WI, O, p, p, net->m[i], act + l.out[i] + (size_t)(y0 / p) * (WI / p) * O);
+            }
             continue;
         }
         const int h = l.h[a], w = l.w[a];
-        int C = net->channels[a];
-        const int16_t *in = act + l.out[a];
-        if (b >= 0) {
-            gather(act + l.out[a], net->channels[a], 1, h, w, C + net->channels[b], 0, cat);
-            gather(act + l.out[b], net->channels[b], 2, h, w, C + net->channels[b], C, cat);
-            C += net->channels[b];
-            in = cat;
-        }
+        for (int y0 = 0, n = band_rows(h); y0 < h; y0 += n) {
+            const int y1 = y0 + n < h ? y0 + n : h;
+            const int ya = y0 > 0 ? y0 - 1 : 0, yb = y1 < h ? y1 + 1 : h;   /* rows given to the convolution */
+            int C = net->channels[a];
+            const int16_t *in = act + l.out[a] + (size_t)ya * w * C;
+            if (b >= 0) {
+                gather(act + l.out[a], net->channels[a], 1, ya, yb, w, C + net->channels[b], 0, cat);
+                gather(act + l.out[b], net->channels[b], 2, ya, yb, w, C + net->channels[b], C, cat);
+                C += net->channels[b];
+                in = cat;
+            }
 #if defined(HW_SIMD)
-        conv(in, h, w, C, net->w[i], net->b[i], O, acc);
+            conv(in, yb - ya, w, C, net->w[i], net->b[i], O, acc);
 #else
-        if (net->wp[i])
-            conv_packed(in, h, w, C, net->wp[i], net->b[i], O, acc);
-        else
-            conv(in, h, w, C, net->w[i], net->b[i], O, acc);
+            if (net->wp[i])
+                conv_packed(in, yb - ya, w, C, net->wp[i], net->b[i], O, acc);
+            else
+                conv(in, yb - ya, w, C, net->w[i], net->b[i], O, acc);
 #endif
-        pool(acc, h, w, O, p, p, net->m[i], act + l.out[i]);
+            pool(acc + (size_t)(y0 - ya) * w * O, y1 - y0, w, O, p, p, net->m[i],
+                 act + l.out[i] + (size_t)(y0 / p) * (w / p) * O);
+        }
     }
 
     /* output layer: accumulator * scale + bias, maps channel-major */
     const int last = HW_DETECTOR_LAYERS - 1, h = l.h[last], w = l.w[last];
     static const int32_t zero[HW_DETECTOR_OUTPUTS];
-    conv(act + l.out[last], h, w, net->channels[last], net->wo, zero, HW_DETECTOR_OUTPUTS, acc);
-    for (int o = 0; o < HW_DETECTOR_OUTPUTS; o++)
-        for (int i = 0; i < h * w; i++)
-            out[(size_t)o * h * w + i] = (float)acc[(size_t)i * HW_DETECTOR_OUTPUTS + o] * net->so[o] + net->bo[o];
+    for (int y0 = 0, n = band_rows(h); y0 < h; y0 += n) {
+        const int y1 = y0 + n < h ? y0 + n : h;
+        const int ya = y0 > 0 ? y0 - 1 : 0, yb = y1 < h ? y1 + 1 : h;
+        const int C = net->channels[last];
+        conv(act + l.out[last] + (size_t)ya * w * C, yb - ya, w, C, net->wo, zero, HW_DETECTOR_OUTPUTS, acc);
+        const int32_t *band = acc + (size_t)(y0 - ya) * w * HW_DETECTOR_OUTPUTS;
+        for (int o = 0; o < HW_DETECTOR_OUTPUTS; o++)
+            for (int i = 0; i < (y1 - y0) * w; i++)
+                out[(size_t)o * h * w + (size_t)y0 * w + i] =
+                    (float)band[(size_t)i * HW_DETECTOR_OUTPUTS + o] * net->so[o] + net->bo[o];
+    }
 }
 
 

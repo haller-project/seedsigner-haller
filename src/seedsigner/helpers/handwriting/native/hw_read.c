@@ -4,6 +4,9 @@
  * as a fingerprint (line_roles.line_llr) or a check code (code_lines.read_code_line).
  */
 #include "hw_read.h"
+#ifdef HW_MEM_TRACE
+#include "hw_trace.h"
+#endif
 
 /* ---------- lattice tables of fingerprint.Lattice (fingerprint.lattice_tables) ---------- */
 
@@ -109,6 +112,9 @@ int hw_ctx_init(hw_ctx *ctx, const hw_settings *s, const hw_engine *e, void *buf
     ctx->search_size = search_size;
     ctx->scratch = scratch;
     ctx->scratch_size = scratch_size;
+#ifdef HW_MEM_TRACE
+    hw_trace_ranges(search, search_size, scratch, scratch_size);
+#endif
     ensure_tables();
     hw_ctx_clear(ctx);
     if (!ctx->memo || hw_ctx_photo(ctx, NULL, 0, 0))
@@ -148,10 +154,19 @@ void hw_ctx_search_memory(hw_ctx *ctx, void *search, size_t size)
     ctx->search = hw_arena_of(NULL, 0);
 }
 
+/* tests: the objects of a photo bounded to a few bytes (0: no bound), from the next photo */
+static size_t search_bound;
+
+void hw_test_search_bound(size_t bytes) { search_bound = bytes; }
+
 int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
 {
     note_peaks(ctx);
-    ctx->search = hw_arena_of(ctx->search_base, ctx->search_size);
+#ifdef HW_MEM_TRACE
+    hw_trace_reset();
+#endif
+    ctx->search = hw_arena_of(ctx->search_base, search_bound && search_bound < ctx->search_size ? search_bound
+                                                                                              : ctx->search_size);
     ctx->photo = photo;
     ctx->pw = pw;
     ctx->ph = ph;
@@ -162,6 +177,7 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->ncrops = 0;
     ctx->crop_capacity = 0;
     ctx->fitted = NULL;
+    ctx->analysis_whole = 0;
     ctx->tried_lines = 0;
     ctx->judge = HW_JUDGE_ALL;
     ctx->fill = 0;

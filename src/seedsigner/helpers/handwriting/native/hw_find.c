@@ -124,8 +124,10 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
     const int done = hw_ink_strip(ctx, d, box, lo, hi, span, &strip, &rows, &width);
     if (done)
         return done;
-    if (rows < 8 || width < 8)
+    if (rows < 8 || width < 8) {
+        hw_give_back(&ctx->search, strip, (size_t)rows * width + 1);
         return box;
+    }
     double range = hi - lo;
     if (1e-6 > range)
         range = 1e-6;
@@ -148,6 +150,7 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
         return HW_FAIL;
     for (size_t i = 0; i < n; i++)
         f[i] = (float)strip[i];
+    hw_give_back(&ctx->search, strip, n + 1); /* read once, into f */
     /* background: 90th percentile of the strip; ink: 3rd percentile of the band of the line in the box */
     double background, ink;
     if (hw_percentile_np(f, n, 90, numpy2, work, &background))

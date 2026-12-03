@@ -77,3 +77,34 @@ def test_read_seed_cache_exhausted():
     assert clears >= 2, "the memo was not exhausted: the test does not test it"
     assert small == full
     assert full[1] and full[6]
+
+
+# The objects of the reading of a photo (the arena `search` of hw_ctx) are never emptied during a photo: the analyses
+# of the seed kept their whole state (0.4 MB for 24 words, the work of the beam included), the first detection stayed
+# when a closer one replaced it, crops, ink strips and sigmoids read once stayed until the end of the photo. The page
+# s-safety-half-card-2 (half a Haller card held in a hand, two detections) brought to the photo of the ESP32-P4
+# (960 x 1280) took 12.8 MB of them and failed on the board. These objects are now given back
+# or made compact once dead: it reads within 8 MB, bit for bit as without bound; well below, the reading
+# fails cleanly, never with another result.
+HALF_CARD = os.path.join(os.path.dirname(__file__), "handwriting_regression", "images", "s-safety-half-card-2.jpg")
+OBJECTS = 8 << 20
+
+
+def test_haller_read_objects_bounded():
+    haller, lib = engine_or_skip()
+    lib.hw_test_search_bound.restype, lib.hw_test_search_bound.argtypes = None, [ctypes.c_size_t]
+    photo = Image.open(HALF_CARD)
+    photo.thumbnail((960, 1280))
+
+    def read(bound):
+        lib.hw_test_search_bound(bound)
+        try:
+            return haller.read(photo)
+        finally:
+            lib.hw_test_search_bound(0)
+
+    reading = read(0)
+    assert reading.status is not haller.Status.NOT_FOUND and len(reading.words) in (12, 24)
+    assert hashlib.sha256(read(OBJECTS)._result).digest() == hashlib.sha256(reading._result).digest()
+    with pytest.raises(haller.HallerError):
+        read(2 << 20)

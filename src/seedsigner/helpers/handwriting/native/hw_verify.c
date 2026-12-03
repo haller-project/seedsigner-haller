@@ -116,7 +116,13 @@ static int seed_fingerprint(hw_ctx *ctx, const int32_t *seed, int n, int32_t *fp
             mnemonic[at++] = w[i];
     }
     uint8_t out[4];
-    const int status = hw_bip32_fingerprint((const uint8_t *)mnemonic, at, (const uint8_t *)"", 0, ctx->random32, out);
+    int status = -1;
+    if (ctx->fingerprint)
+        status = ctx->fingerprint(mnemonic, (size_t)at, out, ctx->fingerprint_user);
+#ifndef HW_HOST_CRYPTO
+    else
+        status = hw_bip32_fingerprint((const uint8_t *)mnemonic, at, (const uint8_t *)"", 0, ctx->random32, out);
+#endif
     memset(mnemonic, 0, sizeof mnemonic);
     if (status)
         return HW_FAIL;
@@ -399,7 +405,16 @@ int hw_resolve_fingerprints(hw_ctx *ctx, hw_budget *budget, hw_seed_reading *out
         hw_pending *pending;
         const hw_pool_entry *e;
     } entry;
-    entry entries[HW_PENDING * HW_POOL], chosen[HW_PENDING * HW_POOL];
+    /* the entries in the objects of the photo, at their number (on the stack: 39 KB at the most) */
+    int total = 0;
+    for (int n = 0; n < budget->npending; n++)
+        total += budget->pending[n]->ncandidates;
+    entry *entries = hw_take(&ctx->search, (size_t)(total + 1) * sizeof(entry));
+    entry *chosen = hw_take(&ctx->search, (size_t)(total + 1) * sizeof(entry));
+    const hw_pool_entry **group = hw_take(&ctx->search, (size_t)(total + 1) * sizeof(hw_pool_entry *));
+    int *where = hw_take(&ctx->search, (size_t)(total + 1) * sizeof(int));
+    if (!entries || !chosen || !group || !where)
+        return HW_FAIL;
     int ne = 0;
     for (int n = 0; n < budget->npending; n++)
         for (int j = 0; j < budget->pending[n]->ncandidates; j++) {
@@ -441,8 +456,7 @@ int hw_resolve_fingerprints(hw_ctx *ctx, hw_budget *budget, hw_seed_reading *out
             seen = chosen[k].pending == chosen[i].pending;
         if (seen)
             continue;
-        const hw_pool_entry *group[HW_PENDING * HW_POOL];
-        int where[HW_PENDING * HW_POOL], ng = 0;
+        int ng = 0;
         for (int k = 0; k < nchosen; k++)
             if (chosen[k].pending == chosen[i].pending)
                 where[ng] = k, group[ng++] = chosen[k].e;

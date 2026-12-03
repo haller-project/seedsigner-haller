@@ -183,12 +183,25 @@ static int text_angle(hw_ctx *ctx, const hw_kernels *k, double *out)
     return 0;
 }
 
-/* boxes of the kernels (Box(p, probability, height, angle)), appended to `out` */
-static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *probability, const float *height, int mh, int mw,
+/* sigmoid of a map (boxes.sigmoid, float32) into the search arena */
+static float *sigmoid_map(hw_ctx *ctx, const float *map, size_t n)
+{
+    float *out = hw_take(&ctx->search, n * sizeof(float));
+    if (out)
+        hw_sigmoid_f(map, n, out);
+    return out;
+}
+
+/* boxes of the kernels (Box(p, probability, height, angle)), appended to `out`; probability: the sigmoid of `map`,
+   on top of the objects of the photo while the boxes are made, then given back */
+static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *map, const float *height, int mh, int mw,
                     double ux, double uy, hw_ids *out)
 {
     *out = hw_ids_take(ctx, k->count);
     if (out->n < 0)
+        return HW_FAIL;
+    const float *probability = sigmoid_map(ctx, map, (size_t)mh * mw);
+    if (!probability)
         return HW_FAIL;
     for (int i = 0; i < k->count; i++) {
         const int b = i ? k->ends[i - 1] : 0, len = k->ends[i] - b;
@@ -218,16 +231,8 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *probability, 
         box->pixels = len;
         out->id[out->n++] = id;
     }
+    hw_give_back(&ctx->search, (void *)probability, (size_t)mh * mw * sizeof(float));
     return 0;
-}
-
-/* sigmoid of a map (boxes.sigmoid, float32) into the search arena */
-static float *sigmoid_map(hw_ctx *ctx, const float *map, size_t n)
-{
-    float *out = hw_take(&ctx->search, n * sizeof(float));
-    if (out)
-        hw_sigmoid_f(map, n, out);
-    return out;
 }
 
 /* Detection.__init__ of the maps (decoded into d; to_photo and frame set by the caller) */
@@ -240,9 +245,6 @@ static int decode(hw_ctx *ctx, hw_det *d)
     const float *word_map = d->maps + (size_t)ch[HW_CH_WORD] * n, *number_map = d->maps + (size_t)ch[HW_CH_NUMBER] * n;
     const float *height = d->maps + (size_t)ch[HW_CH_HEIGHT] * n;
     d->reassigned = ch[HW_CH_FINGERPRINT] >= 0;
-    const float *words = sigmoid_map(ctx, word_map, n), *numbers = sigmoid_map(ctx, number_map, n);
-    if (!words || !numbers)
-        return HW_FAIL;
     hw_kernels wk, nk, ck;
     if (kernels_of(ctx, word_map, mh, mw, s->min_kernel_pixels, &wk)
         || kernels_of(ctx, number_map, mh, mw, s->min_kernel_pixels, &nk))
@@ -251,8 +253,8 @@ static int decode(hw_ctx *ctx, hw_det *d)
     if (text_angle(ctx, &wk, &angle))
         return HW_FAIL;
     const double ux = hw_cos(angle), uy = hw_sin(angle);
-    if (boxes_of(ctx, &wk, words, height, mh, mw, ux, uy, &d->words)
-        || boxes_of(ctx, &nk, numbers, height, mh, mw, ux, uy, &d->numbers))
+    if (boxes_of(ctx, &wk, word_map, height, mh, mw, ux, uy, &d->words)
+        || boxes_of(ctx, &nk, number_map, height, mh, mw, ux, uy, &d->numbers))
         return HW_FAIL;
     if (kernels_of(ctx, d->maps + (size_t)ch[HW_CH_CARD_KERNEL] * n, mh, mw, s->min_card_kernel, &ck))
         return HW_FAIL;
@@ -284,9 +286,8 @@ static int decode(hw_ctx *ctx, hw_det *d)
                 continue;
             const float *map = d->maps + (size_t)k * n;
             hw_kernels lk;
-            const float *probability = sigmoid_map(ctx, map, n);
-            if (!probability || kernels_of(ctx, map, mh, mw, s->line_kernel_pixels, &lk)
-                || boxes_of(ctx, &lk, probability, height, mh, mw, ux, uy, &d->lines[r]))
+            if (kernels_of(ctx, map, mh, mw, s->line_kernel_pixels, &lk)
+                || boxes_of(ctx, &lk, map, height, mh, mw, ux, uy, &d->lines[r]))
                 return HW_FAIL;
             /* share of each word kernel on the channel (Box.cover) */
             hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
@@ -360,8 +361,12 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         h = 1;
     uint8_t *small = hw_take(&a, (size_t)w * h);
     void *work = hw_take(&a, hw_resample_work_size(pw, ph, (int)w, (int)h, 0) + 8);
+    if (a.failed || hw_resample_l(part, pw, ph, (int)w, (int)h, 0, work, small))
+        return HW_FAIL;
+    if (region)   /* the copy of the region is read by the resampling only */
+        hw_give_back(&ctx->search, (void *)part, (size_t)pw * ph);
     uint8_t *canvas = hw_take(&ctx->search, (size_t)width * height);
-    if (a.failed || !canvas || hw_resample_l(part, pw, ph, (int)w, (int)h, 0, work, small))
+    if (!canvas)
         return HW_FAIL;
     const int fill = median_byte(small, (size_t)w * h);
     memset(canvas, fill, (size_t)width * height);
@@ -489,6 +494,7 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
 int hw_detections(hw_ctx *ctx, hw_det **out)
 {
     if (!ctx->det) {
+        const hw_arena before = ctx->search;
         hw_det *d = hw_take(&ctx->search, sizeof(hw_det));
         if (!d || hw_detect(ctx, NULL, d))
             return HW_FAIL;
@@ -497,10 +503,15 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
         if (found < 0)
             return HW_FAIL;
         if (found) {
+            /* the first detection gives the region only: its objects are given back, but for the test
+               of the detections (hw_test_detection). Its boxes stay in the table of the context, the indices of
+               the boxes of the second one unchanged */
+            if (!ctx->keep_first_detection)
+                ctx->search = before;
             hw_det *closer = hw_take(&ctx->search, sizeof(hw_det));
             if (!closer || hw_detect(ctx, region, closer))
                 return HW_FAIL;
-            closer->first = d;
+            closer->first = ctx->keep_first_detection ? d : NULL;
             d = closer;
         }
         ctx->det = d;
@@ -546,7 +557,10 @@ static int export_det(const hw_ctx *ctx, const hw_det *d, double *out, int cap)
 int hw_test_detection(hw_ctx *ctx, double *out, int cap)
 {
     hw_det *d;
-    if (hw_detections(ctx, &d))
+    ctx->keep_first_detection = 1;
+    const int failed = hw_detections(ctx, &d);
+    ctx->keep_first_detection = 0;
+    if (failed)
         return HW_FAIL;
     const int n = export_det(ctx, d, out + 1, cap - 1);
     if (n < 0)
@@ -848,7 +862,7 @@ int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double 
 enum { HW_SINGULAR = -2 };
 
 /* rectified_array(photo.reduce(factor), quad, fill) into the search arena: 0, HW_SINGULAR (LinAlgError), -1 */
-int hw_crop_reduced(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols)
+int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols)
 {
     int w, h;
     hw_crop_size(quad, &w, &h);
@@ -1105,7 +1119,9 @@ static int ink_columns(hw_ctx *ctx, hw_arena *a, const hw_det *d, int box, doubl
     if (a->failed)
         return HW_FAIL;
     *width = cols;
-    return hw_ink_columns(strip, rows, cols, top, bottom, c0, c1, &settings, work, size, *inked, *dark, *middle);
+    const int r = hw_ink_columns(strip, rows, cols, top, bottom, c0, c1, &settings, work, size, *inked, *dark, *middle);
+    hw_give_back(&ctx->search, strip, (size_t)rows * cols + 1); /* read by hw_ink_columns only */
+    return r;
 }
 
 /* InkReach.reach(box, before, after, gap): the extent (a0, a1) of the box by the ink of its row */

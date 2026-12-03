@@ -158,6 +158,9 @@ void hw_number_ctc(const float *lp, int frames, int count, const int32_t *labels
  * plain or compensated: `compensated` for Python 3.12 and later).
  * hw_analysis_size: bytes of the state for n positions (3 to 24, by 3), at
  * most `stride` readings per position, max_readings and width as in s.
+ * hw_analysis_compact: after hw_analysis_run, the state made smaller in place
+ * (the beams that are not valid seeds and the work of the run left out), for
+ * the functions below; returns its size in bytes.
  * hw_analysis_run: readings of position k: counts[k] words (ids[k * stride +
  * j], their index in the BIP39 list, or >= 2048 for another word) and
  * calibrated scores (scores[k * stride + j]); doubtful: positions in the
@@ -180,6 +183,7 @@ typedef struct {
 size_t hw_analysis_size(int n, int stride, int max_readings, int width);
 int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *counts, const int32_t *ids,
                     const double *scores, const hw_analysis_settings *s, const int32_t *doubtful, int ndoubtful);
+size_t hw_analysis_compact(void *state);
 int hw_analysis_result(void *state, int32_t *mnemonic, double *confidence, int32_t *uncertain_count);
 int hw_analysis_uncertain(void *state, int i, int32_t *position, int32_t *others);
 int hw_analysis_readings(void *state, int k, int32_t *ids, double *probabilities);

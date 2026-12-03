@@ -83,27 +83,52 @@ class HandwrittenScanView(View):
         if photo == RET_CODE__BACK_BUTTON:
             return Destination(BackStackView)
 
-        return Destination(HandwrittenReadView, view_args={"photo": photo})
+        _PhotoHolder.put(photo)
+        return Destination(HandwrittenReadView)
+
+
+
+class _PhotoHolder:
+    """
+    Hands the photo from HandwrittenScanView to HandwrittenReadView outside of the
+    Destination: the Controller logs every Destination with its `view_args`, and the
+    photo of a seed must never be written anywhere. Single use: the reading takes it and
+    the holder is emptied at once.
+    """
+    _photo = None
+
+    @classmethod
+    def put(cls, photo: bytes):
+        cls._photo = photo
+
+
+    @classmethod
+    def take(cls) -> bytes:
+        photo, cls._photo = cls._photo, None
+        return photo
 
 
 
 class HandwrittenReadView(View):
     """
     Reads the words in a background thread while the screen displays the progress.
-    Removed from the back_stack once done, which releases the photo.
+    Removed from the back_stack once done.
 
-    `photo`: JPEG data from the camera, decoded in the reading thread.
+    The photo (JPEG data from the camera, decoded in the reading thread) is taken from
+    `_PhotoHolder` when the View is created (the View is never in the back_stack once
+    done, so it is not created again without a new photo), and released once decoded.
     """
-    def __init__(self, photo: bytes):
+    def __init__(self):
         super().__init__()
-        self.photo = photo
+        self.photo = _PhotoHolder.take()
 
 
     def run(self):
         from seedsigner.helpers import haller
 
         def read_function(screen):
-            photo = Camera.get_instance().decode_frame(self.photo, expand=True, grayscale=True)
+            jpeg, self.photo = self.photo, None
+            photo = Camera.get_instance().decode_frame(jpeg, expand=True, grayscale=True)
             screen.show_photo(photo)
             return haller.read(photo, on_progress=screen.show_progress)
 
@@ -343,6 +368,30 @@ def confirm_word(review: HandwrittenReview, k: int, word: str):
 
 
 
+def word_options(review: HandwrittenReview, k: int) -> list[str]:
+    """
+    The readings proposed for word k, most likely first, with the word suggested by
+    the check code: first if the reader had it among its readings, else second. A
+    word already confirmed comes first.
+    """
+    reading = review.reading
+    words = [word for word, _p in reading.choices(k, count=5)]
+    suggested = reading.suggestions.get(k)
+    if suggested is not None:
+        if suggested in words:
+            words.remove(suggested)
+            words.insert(0, suggested)
+        else:
+            words.insert(min(1, len(words)), suggested)
+    if k in reading.confirmed:
+        current = reading.words[k]
+        if current in words:
+            words.remove(current)
+        words.insert(0, current)
+    return words
+
+
+
 class HandwrittenCheckView(View):
     """
     One step of the check of the words (HandwrittenReview.order): one word on its own
@@ -366,26 +415,7 @@ class HandwrittenCheckView(View):
 
 
     def word_options(self, k: int) -> list[str]:
-        """
-        The readings proposed for word k, most likely first, with the word suggested by
-        the check code: first if the reader had it among its readings, else second. A
-        word already confirmed comes first.
-        """
-        reading = self.review.reading
-        words = [word for word, _p in reading.choices(k, count=5)]
-        suggested = reading.suggestions.get(k)
-        if suggested is not None:
-            if suggested in words:
-                words.remove(suggested)
-                words.insert(0, suggested)
-            else:
-                words.insert(min(1, len(words)), suggested)
-        if k in reading.confirmed:
-            current = reading.words[k]
-            if current in words:
-                words.remove(current)
-            words.insert(0, current)
-        return words
+        return word_options(self.review, k)
 
 
     def run(self):
@@ -412,8 +442,10 @@ class HandwrittenCheckView(View):
             return self.back()
         choice = button_data[selected_menu_num]
         if choice == self.OTHER:
+            # The other readings are listed again by HandwrittenWordOptionsView: words never go
+            # in view_args, which the Controller logs
             return Destination(HandwrittenWordOptionsView, view_args={"review": self.review, "step": self.step,
-                                                                      "word_index": k, "words": words[2:]})
+                                                                      "word_index": k})
         if choice == self.TYPE_WORD:
             return Destination(HandwrittenWordEntryView, view_args={"review": self.review, "step": self.step, "word_index": k})
         confirm_word(self.review, k, choice.return_data)
@@ -427,12 +459,12 @@ class HandwrittenWordOptionsView(View):
     """
     TYPE_WORD = ButtonOption("Type the word", FontAwesomeIconConstants.KEYBOARD)
 
-    def __init__(self, review: HandwrittenReview, step: int, word_index: int, words: list[str]):
+    def __init__(self, review: HandwrittenReview, step: int, word_index: int):
         super().__init__()
         self.review = review
         self.step = step
         self.word_index = word_index
-        self.words = words
+        self.words = word_options(review, word_index)[2:]
 
 
     def run(self):

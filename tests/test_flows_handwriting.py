@@ -114,7 +114,8 @@ class TestHandwritingFlows(FlowTest):
         reading = stub_reading(VALID_MNEMONIC)
         screen = MagicMock()
 
-        view = handwritten_views.HandwrittenReadView(photo=make_photo())
+        handwritten_views._PhotoHolder.put(make_photo())
+        view = handwritten_views.HandwrittenReadView()
         with patch.object(haller, "read", return_value=reading) as read:
             with patch.object(View, "run_screen", side_effect=lambda Screen_cls, read_function: read_function(screen)):
                 destination = view.run()

@@ -81,14 +81,16 @@ used.
 Writing the check code (experimental): with handwritten seeds enabled, Seed
 options → Backup seed → "Check code" shows the code of the seed loaded
 (`haller.check_code(words)`, 12 to 24 English words), two groups of three
-capitals to write under the last word. It is shown on request only, never on an
-export screen nor in a QR code: it is as secret as the words. The same screen is
-offered once, right after the seed is loaded, when the user confirmed every word
-and the page shows no trace of a check code (`check_code` is `ABSENT`: no code
-read, and no line that may hold one). It is never offered after "Load seed"
-(the check skipped), nor when a code was read, matching or not (a code that does
-not match is a sign that something was misread, maybe a word), nor when a line
-that may hold a code could not be read (`UNREADABLE`).
+capitals to write with the words: the reader finds it anywhere on the page, and
+when it matches, the next reading confirms every word at once (no word-by-word
+check). It is shown on request only, never on an export screen nor in a QR code:
+it is as secret as the words. The same screen is offered once, right after the
+seed is loaded, when the user confirmed every word and no usable code was read:
+none on the page (`check_code` is `ABSENT`), or a line that may hold one, not
+read (`UNREADABLE`). It then carries a warning: "Already a code on your card?
+It could not be read: check it and your words." It is never offered after "Load seed" (the check skipped), nor when a
+code was read, matching or not (a code that does not match is a sign that
+something was misread, maybe a word).
 
 Nothing is written to disk: the photo and the readings only live in memory and
 are dropped with the views.

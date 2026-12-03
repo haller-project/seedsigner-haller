@@ -488,7 +488,7 @@ def generate_screenshots(locale):
                 ScreenshotConfig(seed_views.SeedElectrumMnemonicStartView),
             ],
             "Handwritten Seed Views": [
-                ScreenshotConfig(handwritten_views.HandwrittenReadView, dict(photo=None)),
+                ScreenshotConfig(handwritten_views.HandwrittenReadView),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WORDS_CUT_OFF"), screenshot_name="HandwrittenReadFailedView_at_edge"),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WRONG_COUNT", found=11), screenshot_name="HandwrittenReadFailedView_line_count"),

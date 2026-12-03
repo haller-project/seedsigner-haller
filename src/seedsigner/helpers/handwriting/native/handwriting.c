@@ -643,6 +643,8 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
 }
 
 
+/* hw_expf and hw_logf, not the C math library: its last bits differ from one platform to another (newlib on the
+ * ESP32-P4), and the readings must be the same bits everywhere (hw_math.h). */
 void hw_log_softmax_classes(float *z, int classes, int frames)
 {
     for (int t = 0; t < frames; t++) {
@@ -650,8 +652,8 @@ void hw_log_softmax_classes(float *z, int classes, int frames)
         for (int k = 1; k < classes; k++)
             m = z[(size_t)k * frames + t] > m ? z[(size_t)k * frames + t] : m;
         for (int k = 0; k < classes; k++)
-            s += expf(z[(size_t)k * frames + t] - m);
-        const float l = m + logf(s);
+            s += hw_expf(z[(size_t)k * frames + t] - m);
+        const float l = m + hw_logf(s);
         for (int k = 0; k < classes; k++)
             z[(size_t)k * frames + t] -= l;
     }
@@ -1341,7 +1343,7 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
         J.pass = 3;
         J.scale = scale;
         hw_halves(lattice_part, &J);
-        *log_scale += log(scale);
+        *log_scale += hw_log(scale);   /* correctly rounded, as the log of glibc 2.28 on the Pi */
         if (scales)
             scales[t] = previous_scale;
     }

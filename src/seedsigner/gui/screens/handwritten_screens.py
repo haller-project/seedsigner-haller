@@ -556,15 +556,24 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
                     self.renderer.show_image()
             time.sleep(0.05)
 
-        if self.reading_thread.error is not None:
-            raise self.reading_thread.error
+        # The screen, its thread and the read_function of the View reference each other: these
+        # links are cut once the reading is done, so that the photo, its thumbnails and the
+        # reading are freed with the View, not later by the cyclic garbage collector (a few
+        # megabytes per photo on a Pi Zero).
+        thread, self.reading_thread, self.read_function = self.reading_thread, None, None
+        result, error = thread.result, thread.error
+        thread.screen = thread.read_function = thread.result = thread.error = None
+        if error is not None:
+            self.photo = self.whole = None
+            raise error
 
         # The full bar, on the last image before the next screen
         self.fraction = 1.0
         with self.renderer.lock:
             self._render_reading()
             self.renderer.show_image()
-        return self.reading_thread.result
+        self.photo = self.whole = None
+        return result
 
 
     class ReadingThread(BaseThread):

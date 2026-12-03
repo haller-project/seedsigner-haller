@@ -11,6 +11,23 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Two cores (HW_PARALLEL, the ESP32-P4): hw_parallel2, given by the program, runs fn(ctx, 0) and fn(ctx, 1) at the same
+ * time, one on each core, and returns when both are done. hw_halves runs both halves, on the two cores with
+ * HW_PARALLEL, one after the other otherwise; the halves of a computation write separate outputs, each computed as
+ * on one core. */
+#if defined(HW_PARALLEL)
+void hw_parallel2(void (*fn)(void *, int), void *ctx);
+#endif
+static inline void hw_halves(void (*fn)(void *, int), void *ctx)
+{
+#if defined(HW_PARALLEL)
+    hw_parallel2(fn, ctx);
+#else
+    fn(ctx, 0);
+    fn(ctx, 1);
+#endif
+}
+
 #define HW_INPUT_HEIGHT 32
 #define HW_NUM_CLASSES 37   /* 0: CTC blank, 1-26: a-z, 27-36: 0-9 */
 #define HW_FIRST_DIGIT 27

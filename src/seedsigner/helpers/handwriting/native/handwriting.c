@@ -1203,6 +1203,65 @@ static double sum16(const double *a)
 }
 
 
+typedef struct {
+    const double *mask, *digits, *first; int count, batch, length, pass; double *enter, *sums, *h_on, *h_off;
+    double scale, largest[2];
+} lattice_job;
+
+static void lattice_part(void *ctx, int part)
+{
+    lattice_job *J = ctx;
+    const int batch = J->batch, length = J->length, pairs = J->count * batch, half = pairs / 2;
+    const int p0 = part ? half : 0, p1 = part ? pairs : half;
+    double *h_on = J->h_on, *h_off = J->h_off, *sums = J->sums, *enter = J->enter;
+    const double *digits = J->digits;
+    if (J->pass == 0) {
+        for (int q = p0; q < p1; q++)
+            for (int j = 0; j < length - 1; j++) {
+                const size_t s = (size_t)q * length + j;
+                sums[s] = sum16(h_on + s * 16) + sum16(h_off + s * 16);
+            }
+    } else if (J->pass == 1) {
+        for (int q = p0; q < p1; q++) {
+            const int k = q / batch, b = q % batch;
+            for (int j = 0; j < length; j++) {
+                const size_t s = (size_t)q * length + j;
+                const double *m = J->mask + ((size_t)b * length + j) * 16;
+                for (int c = 0; c < 16; c++) {
+                    const double e = j == 0 ? digits[c] * m[c] * J->first[k * 16 + c]
+                                            : digits[c] * m[c] * (sums[s - 1] - h_on[(s - 1) * 16 + c]);
+                    enter[s * 16 + c] = e;
+                }
+            }
+        }
+    } else if (J->pass == 2) {
+        const double blank = J->scale;   /* (the blank probability of the frame, given in scale for this pass) */
+        double largest = -INFINITY;
+        for (int q = p0; q < p1; q++) {
+            const int b = q % batch;
+            for (int j = 0; j < length; j++) {
+                const size_t s = (size_t)q * length + j;
+                const double *m = J->mask + ((size_t)b * length + j) * 16;
+                for (int c = 0; c < 16; c++) {
+                    const double on = h_on[s * 16 + c], off = h_off[s * 16 + c];
+                    h_on[s * 16 + c] = enter[s * 16 + c] + digits[c] * m[c] * on;
+                    h_off[s * 16 + c] = blank * (on + off);
+                }
+            }
+        }
+        for (size_t x = (size_t)p0 * length * 16; x < (size_t)p1 * length * 16; x++) {
+            largest = h_on[x] > largest ? h_on[x] : largest;
+            largest = h_off[x] > largest ? h_off[x] : largest;
+        }
+        J->largest[part] = largest;   /* NaN left out, as by the comparisons of the scale */
+    } else {
+        for (size_t x = (size_t)p0 * length * 16; x < (size_t)p1 * length * 16; x++) {
+            h_on[x] /= J->scale;
+            h_off[x] /= J->scale;
+        }
+    }
+}
+
 void hw_fp_lattice(const double *p, int classes, int frames, const double *mask, int batch, int length,
                    int count, int longest, const int32_t *labels, const double *valid, const double *differs,
                    const int32_t *last, const uint8_t *same_as_last, const int32_t *hex_classes,
@@ -1215,6 +1274,7 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
     double *sums = first + count * 16;              /* count x batch x length */
     double *qn = sums + (size_t)count * batch * length;   /* count x longest */
     double digits[16];
+    lattice_job J = {mask, digits, first, count, batch, length, 0, enter, sums, h_on, h_off, 0, {0, 0}};
     (void)classes;
     for (int t = 0; t < frames; t++) {
         const double blank = p[t];
@@ -1226,34 +1286,13 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
                 first[k * 16 + c] = last[k] < 0 ? start[k]
                     : q_off[k * longest + l] + (same_as_last[k * 16 + c] ? 0.0 : q_on[k * longest + l]);
         }
-        for (int k = 0; k < count; k++)
-            for (int b = 0; b < batch; b++)
-                for (int j = 0; j < length - 1; j++) {
-                    const size_t s = ((size_t)k * batch + b) * length + j;
-                    sums[s] = sum16(h_on + s * 16) + sum16(h_off + s * 16);
-                }
-        for (int k = 0; k < count; k++)
-            for (int b = 0; b < batch; b++)
-                for (int j = 0; j < length; j++) {
-                    const size_t s = ((size_t)k * batch + b) * length + j;
-                    const double *m = mask + ((size_t)b * length + j) * 16;
-                    for (int c = 0; c < 16; c++) {
-                        const double e = j == 0 ? digits[c] * m[c] * first[k * 16 + c]
-                                                : digits[c] * m[c] * (sums[s - 1] - h_on[(s - 1) * 16 + c]);
-                        enter[s * 16 + c] = e;
-                    }
-                }
-        for (int k = 0; k < count; k++)
-            for (int b = 0; b < batch; b++)
-                for (int j = 0; j < length; j++) {
-                    const size_t s = ((size_t)k * batch + b) * length + j;
-                    const double *m = mask + ((size_t)b * length + j) * 16;
-                    for (int c = 0; c < 16; c++) {
-                        const double on = h_on[s * 16 + c], off = h_off[s * 16 + c];
-                        h_on[s * 16 + c] = enter[s * 16 + c] + digits[c] * m[c] * on;
-                        h_off[s * 16 + c] = blank * (on + off);
-                    }
-                }
+        J.pass = 0;
+        hw_halves(lattice_part, &J);
+        J.pass = 1;
+        hw_halves(lattice_part, &J);
+        J.pass = 2;
+        J.scale = blank;
+        hw_halves(lattice_part, &J);
         for (int k = 0; k < count; k++)
             for (int i = 0; i < longest; i++) {
                 const double before = i == 0 ? start[k] : q_off[k * longest + i - 1];
@@ -1284,10 +1323,8 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
             scale = q_on[x] > scale ? q_on[x] : scale;
             scale = q_off[x] > scale ? q_off[x] : scale;
         }
-        for (size_t x = 0; x < (size_t)count * cell; x++) {
-            scale = h_on[x] > scale ? h_on[x] : scale;
-            scale = h_off[x] > scale ? h_off[x] : scale;
-        }
+        for (int h = 0; h < 2; h++)
+            scale = J.largest[h] > scale ? J.largest[h] : scale;
         const double previous_scale = *log_scale;
         if (scale <= 0) {
             *log_scale = -INFINITY;
@@ -1301,10 +1338,9 @@ void hw_fp_lattice(const double *p, int classes, int frames, const double *mask,
             q_on[x] /= scale;
             q_off[x] /= scale;
         }
-        for (size_t x = 0; x < (size_t)count * cell; x++) {
-            h_on[x] /= scale;
-            h_off[x] /= scale;
-        }
+        J.pass = 3;
+        J.scale = scale;
+        hw_halves(lattice_part, &J);
         *log_scale += log(scale);
         if (scales)
             scales[t] = previous_scale;
@@ -1474,32 +1510,48 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
 
 /* ---------- word image normalization ---------- */
 
+/* hw_box_mean in four phases, each in two halves (hw_halves): padding and output by rows, cumulative sums along axis 0
+ * by columns, along axis 1 by rows; every element computed as by one loop */
+typedef struct { const float *a; int h, w, r, phase; double *s; float *out; } box_job;
+
+static void box_part(void *ctx, int part)
+{
+    const box_job *j = ctx;
+    const int h = j->h, w = j->w, k = 2 * j->r + 1, ph = h + 2 * j->r + 2, pw = w + 2 * j->r + 2, pad = j->r + 1;
+    double *s = j->s;
+    const int n = j->phase == 1 ? pw : j->phase == 3 ? h : ph, m = n / 2, i0 = part ? m : 0, i1 = part ? n : m;
+    if (j->phase == 0)        /* padding (edge values), as doubles */
+        for (int y = i0; y < i1; y++) {
+            const int sy = y < pad ? 0 : y - pad >= h ? h - 1 : y - pad;
+            for (int x = 0; x < pw; x++) {
+                const int sx = x < pad ? 0 : x - pad >= w ? w - 1 : x - pad;
+                s[(size_t)y * pw + x] = (double)j->a[(size_t)sy * w + sx];
+            }
+        }
+    else if (j->phase == 1)   /* cumulative sums along the rows (axis 0), by columns */
+        for (int y = 1; y < ph; y++)
+            for (int x = i0; x < i1; x++)
+                s[(size_t)y * pw + x] += s[(size_t)(y - 1) * pw + x];
+    else if (j->phase == 2)   /* along the columns (axis 1), by rows */
+        for (int y = i0; y < i1; y++)
+            for (int x = 1; x < pw; x++)
+                s[(size_t)y * pw + x] += s[(size_t)y * pw + x - 1];
+    else {
+        const double area = (double)k * k;
+        for (int y = i0; y < i1; y++)
+            for (int x = 0; x < w; x++) {
+                const double total = s[(size_t)(y + k) * pw + x + k] - s[(size_t)y * pw + x + k]
+                    - s[(size_t)(y + k) * pw + x] + s[(size_t)y * pw + x];
+                j->out[(size_t)y * w + x] = (float)(total / area);
+            }
+    }
+}
+
 void hw_box_mean(const float *a, int h, int w, int r, double *work, float *out)
 {
-    const int k = 2 * r + 1, ph = h + 2 * r + 2, pw = w + 2 * r + 2, pad = r + 1;
-    double *s = work;
-    /* padding (edge values), as doubles */
-    for (int y = 0; y < ph; y++) {
-        const int sy = y < pad ? 0 : y - pad >= h ? h - 1 : y - pad;
-        for (int x = 0; x < pw; x++) {
-            const int sx = x < pad ? 0 : x - pad >= w ? w - 1 : x - pad;
-            s[(size_t)y * pw + x] = (double)a[(size_t)sy * w + sx];
-        }
-    }
-    /* cumulative sums along the rows (axis 0), then along the columns (axis 1) */
-    for (int y = 1; y < ph; y++)
-        for (int x = 0; x < pw; x++)
-            s[(size_t)y * pw + x] += s[(size_t)(y - 1) * pw + x];
-    for (int y = 0; y < ph; y++)
-        for (int x = 1; x < pw; x++)
-            s[(size_t)y * pw + x] += s[(size_t)y * pw + x - 1];
-    const double area = (double)k * k;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            const double total = s[(size_t)(y + k) * pw + x + k] - s[(size_t)y * pw + x + k]
-                - s[(size_t)(y + k) * pw + x] + s[(size_t)y * pw + x];
-            out[(size_t)y * w + x] = (float)(total / area);
-        }
+    box_job j = {a, h, w, r, 0, work, out};
+    for (j.phase = 0; j.phase < 4; j.phase++)
+        hw_halves(box_part, &j);
 }
 
 

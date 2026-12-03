@@ -137,7 +137,9 @@ static size_t length_of(const uint8_t *blob, size_t size, const char *name)
     return entry(blob, size, name, &len) ? len : 0;
 }
 
-int haller_model_open(haller_model **model, const void *blob_, size_t size, void *memory, size_t memory_size)
+/* need not NULL: the bytes of memory needed by the model in *need, memory holding the storage only */
+static int model_open(haller_model **model, const void *blob_, size_t size, void *memory, size_t memory_size,
+                      size_t *need)
 {
     const uint8_t *blob = blob_;
     if (!model || !blob || !memory || memory_size < sizeof(struct haller_model_storage) || ((uintptr_t)blob & 15))
@@ -212,6 +214,10 @@ int haller_model_open(haller_model **model, const void *blob_, size_t size, void
         return HALLER_ERR_MODEL;
     /* the weights reordered for the scalar path (ARM), in the memory of the model */
     const size_t pn = hw_network_pack_size(net), pd = hw_detector_pack_size(det);
+    if (need) {
+        *need = ALIGN(sizeof *st) + ALIGN(pn) + ALIGN(pd);
+        return HALLER_OK;
+    }
     if (ALIGN(pn) + ALIGN(pd) > left)
         return HALLER_ERR_MEMORY;
     if (pn)
@@ -264,6 +270,19 @@ int haller_model_open(haller_model **model, const void *blob_, size_t size, void
     return HALLER_OK;
 }
 
+int haller_model_open(haller_model **model, const void *blob, size_t size, void *memory, size_t memory_size)
+{
+    return model_open(model, blob, size, memory, memory_size, NULL);
+}
+
+size_t haller_model_memory_size(const void *blob, size_t size)
+{
+    struct haller_model_storage st;
+    haller_model *model;
+    size_t need = 0;
+    return model_open(&model, blob, size, &st, sizeof st, &need) ? 0 : need;
+}
+
 int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_t size)
 {
     if (!ctx || !model || !memory)
@@ -292,9 +311,10 @@ void haller_wipe(haller_ctx *ctx)
 {
     if (!ctx)
         return;
-    volatile uint8_t *p = (volatile uint8_t *)ctx->memory;
-    for (size_t i = 0; i < ctx->size; i++)
-        p[i] = 0;
+    /* the whole block, by wide stores (memset); the barrier keeps the compiler from leaving out the stores to memory
+     * that is not read afterwards (a byte loop through a volatile pointer took 0.36 s for 13.6 MB on the ESP32-P4) */
+    memset(ctx->memory, 0, ctx->size);
+    __asm__ __volatile__("" : : "r"(ctx->memory) : "memory");
     volatile uint8_t *q = (volatile uint8_t *)ctx;
     for (size_t i = 0; i < sizeof *ctx; i++)
         q[i] = 0;

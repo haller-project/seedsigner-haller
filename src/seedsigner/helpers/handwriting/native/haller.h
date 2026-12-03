@@ -97,6 +97,10 @@ typedef void (*haller_progress_fn)(const haller_progress *progress, void *user);
 /* Weights read in place from a blob (file mapped, or flash on the ESP32-P4): nothing is copied. */
 typedef struct haller_model haller_model;
 int haller_model_open(haller_model **model, const void *blob, size_t size, void *memory, size_t memory_size);
+/* Bytes of memory needed by haller_model_open for this blob (the storage of the model and the weights it reorders
+ * for the path of the build: none on x86, the 3x3 layers on ARM, the detector padded on the ESP32-P4); 0 if the blob
+ * cannot be read. */
+size_t haller_model_memory_size(const void *blob, size_t size);
 
 /* Bytes needed to read a photo of width x height (worst case measured on the benches, see § 2.1), whatever its stride;
  * a photo whose rows are contiguous (stride == width) needs width x height bytes less. */

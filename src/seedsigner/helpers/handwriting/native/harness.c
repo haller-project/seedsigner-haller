@@ -741,11 +741,17 @@ static int floor_pil(double v)
     return (double)i == v ? i : i - 1;
 }
 
-void hw_transform_perspective(const uint8_t *in, int w, int h, const double *a, int ow, int oh, int fill,
-                              uint8_t *out)
+typedef struct { const uint8_t *in; int w, h; const double *a; int ow, oh, fill; uint8_t *out; } transform_job;
+
+/* rows [y0, y1) of hw_transform_perspective */
+static void transform_part(void *ctx, int part)
 {
-    /* ImagingGenericTransform with perspective_transform and bilinear_filter8, image made by Image.new(fill) */
-    for (int y = 0; y < oh; y++)
+    const transform_job *j = ctx;
+    const uint8_t *in = j->in;
+    const int w = j->w, h = j->h, ow = j->ow, fill = j->fill, y0 = part ? j->oh / 2 : 0, y1 = part ? j->oh : j->oh / 2;
+    const double *a = j->a;
+    uint8_t *out = j->out;
+    for (int y = y0; y < y1; y++)
         for (int x = 0; x < ow; x++) {
             const double xi = x + 0.5, yi = y + 0.5;
             double xin = (a[0] * xi + a[1] * yi + a[2]) / (a[6] * xi + a[7] * yi + 1);
@@ -772,6 +778,15 @@ void hw_transform_perspective(const uint8_t *in, int w, int h, const double *a, 
             v1 = v1 + (v2 - v1) * dy;
             *o = (uint8_t)v1;
         }
+}
+
+void hw_transform_perspective(const uint8_t *in, int w, int h, const double *a, int ow, int oh, int fill,
+                              uint8_t *out)
+{
+    /* ImagingGenericTransform with perspective_transform and bilinear_filter8, image made by Image.new(fill); the rows
+     * in two halves (hw_halves) */
+    transform_job j = {in, w, h, a, ow, oh, fill, out};
+    hw_halves(transform_part, &j);
 }
 
 int hw_rectified_crop(const uint8_t *photo, int w, int h, const double *quad, int fill, int capacity, uint8_t *out,
@@ -1653,12 +1668,22 @@ int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int3
     return n;
 }
 
+typedef struct { const float *z; size_t n; float *out; } sigmoid_job;
+
+static void sigmoid_part(void *ctx, int part)
+{
+    const sigmoid_job *j = ctx;
+    const size_t m = j->n / 2, i0 = part ? m : 0, i1 = part ? j->n : m;
+    for (size_t i = i0; i < i1; i++) {
+        const float v = j->z[i] < -50.0f ? -50.0f : j->z[i] > 50.0f ? 50.0f : j->z[i];   /* np.clip (NaN kept) */
+        j->out[i] = 1.0f / (1.0f + hw_expf(-v));
+    }
+}
+
 void hw_sigmoid_f(const float *z, size_t n, float *out)
 {
-    for (size_t i = 0; i < n; i++) {
-        const float v = z[i] < -50.0f ? -50.0f : z[i] > 50.0f ? 50.0f : z[i];   /* np.clip (NaN kept) */
-        out[i] = 1.0f / (1.0f + hw_expf(-v));
-    }
+    sigmoid_job j = {z, n, out};
+    hw_halves(sigmoid_part, &j);
 }
 
 void hw_sigmoid(const double *z, size_t n, double *out)

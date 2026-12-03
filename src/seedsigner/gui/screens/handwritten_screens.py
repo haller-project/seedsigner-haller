@@ -30,6 +30,10 @@ class HandwrittenScanScreen(BaseScreen):
     which turns to the accent color when the photo is being taken. When the image is
     wider than tall they go in the band below it. Nothing covers the image. The photo is
     taken without delay after the click.
+
+    A click shorter than one preview frame is not missed: while the preview is read and
+    drawn, the GPIO library records the falling edges of the buttons, which the loop
+    reads between two frames in addition to the current level of the buttons.
     """
     # Full resolution of the OV5647 sensor; the sensor only provides it at up to 15fps,
     # and the framerate also caps the exposure time (1/15s instead of 1/24s in dim light).
@@ -92,37 +96,89 @@ class HandwrittenScanScreen(BaseScreen):
             self.camera.stop_single_frame_mode()
 
 
+    # Time given to the release of the opening click to settle: the contacts of a button
+    # can bounce for a few milliseconds when released, which makes falling edges.
+    RELEASE_SETTLE_S = 0.03
+
+
+    def _start_edge_detection(self, keys: list[int]) -> list[int]:
+        """
+        Asks the GPIO library to record the falling edges of `keys` (a press pulls the
+        pin low). Returns the keys whose edges are recorded; a pin whose edge detection
+        cannot be enabled is read by its level only, as before.
+        """
+        gpio = self.hw_inputs.GPIO
+        watched = []
+        for key in keys:
+            try:
+                gpio.add_event_detect(key, gpio.FALLING)
+            except RuntimeError:
+                continue
+            watched.append(key)
+        return watched
+
+
+    def _stop_edge_detection(self, keys: list[int]):
+        gpio = self.hw_inputs.GPIO
+        for key in keys:
+            try:
+                gpio.remove_event_detect(key)
+            except RuntimeError:
+                pass
+
+
+    def _pressed_since_last_check(self, keys: list[int], watched: list[int]) -> bool:
+        """
+        True if one of `keys` was pressed since the previous call, even if already
+        released. Reads and clears the recorded edge of every key (no short-circuit).
+        """
+        gpio = self.hw_inputs.GPIO
+        return any([gpio.event_detected(key) for key in keys if key in watched])
+
+
     def _run(self):
         # If the user continues holding the button that brought them into this screen,
         # it must not take the photo: only a click after all buttons were released does.
         is_maybe_still_holding = True
         frame = None
 
-        while True:
-            if self.hw_inputs.check_for_low(HardwareButtonsConstants.KEY_LEFT):
-                # Have to manually update last input time since we're not in a wait_for loop
-                self.hw_inputs.update_last_input_time()
-                self.camera.stop_single_frame_mode()
-                return RET_CODE__BACK_BUTTON
+        click_keys = list(HardwareButtonsConstants.KEYS__ANYCLICK)
+        back_key = HardwareButtonsConstants.KEY_LEFT
+        watched = self._start_edge_detection(click_keys + [back_key])
+        try:
+            while True:
+                back_pressed = self._pressed_since_last_check([back_key], watched)
+                if self.hw_inputs.check_for_low(back_key) or back_pressed:
+                    # Have to manually update last input time since we're not in a wait_for loop
+                    self.hw_inputs.update_last_input_time()
+                    self.camera.stop_single_frame_mode()
+                    return RET_CODE__BACK_BUTTON
 
-            if not self.hw_inputs.check_for_low(keys=HardwareButtonsConstants.KEYS__ANYCLICK):
-                is_maybe_still_holding = False
+                clicked = self._pressed_since_last_check(click_keys, watched)
+                if is_maybe_still_holding:
+                    if not self.hw_inputs.check_for_low(keys=click_keys):
+                        # The opening click is released. Its edges, and those of the
+                        # bounces of its release, are not a new click.
+                        is_maybe_still_holding = False
+                        time.sleep(self.RELEASE_SETTLE_S)
+                        self._pressed_since_last_check(click_keys, watched)
 
-            elif not is_maybe_still_holding:
-                self.hw_inputs.update_last_input_time()
+                elif clicked or self.hw_inputs.check_for_low(keys=click_keys):
+                    self.hw_inputs.update_last_input_time()
 
-                if frame is not None:
-                    with self.renderer.lock:
-                        self._render_frame(frame, GUIConstants.ACCENT_COLOR)
-                        self.renderer.show_image()
+                    if frame is not None:
+                        with self.renderer.lock:
+                            self._render_frame(frame, GUIConstants.ACCENT_COLOR)
+                            self.renderer.show_image()
 
-                return self._capture_photo()
+                    return self._capture_photo()
 
-            frame = self.camera.read_single_frame_preview(self.PREVIEW_RESOLUTION)
-            with self.renderer.lock:
-                self._render_frame(frame, GUIConstants.BODY_FONT_COLOR)
-                self.renderer.show_image()
-
+                frame = self.camera.read_single_frame_preview(self.PREVIEW_RESOLUTION)
+                with self.renderer.lock:
+                    self._render_frame(frame, GUIConstants.BODY_FONT_COLOR)
+                    self.renderer.show_image()
+        finally:
+            self._stop_edge_detection(watched)
 
 
 class _Document:

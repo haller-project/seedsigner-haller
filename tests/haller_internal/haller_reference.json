@@ -1,0 +1,323 @@
+{
+ "s-24-words-code-and-fingerprint.jpg": {
+  "choices": "5772b434cd53d09e",
+  "confirm": "d60a5ff6b3badf27",
+  "images": "0be03b7017dac4cc",
+  "result": "ff7820de3e312ee5",
+  "status": "VERIFIED",
+  "words": "story lawn sand dose milk fame leopard car stone danger guitar valley cool bullet monitor winner simple bench flight token stool debris gap omit"
+ },
+ "s-abbreviated-card-12.jpg": {
+  "choices": "4951acda3555e2d1",
+  "confirm": "31a0e1f7b08e048b",
+  "correct": "ccfe3faa6b8786df",
+  "images": "b37ea49ca8d0b156",
+  "result": "3aa0a53b527a4307",
+  "status": "LOW",
+  "words": "lens power price region empty monitor garment rebuild family daughter sight nation"
+ },
+ "s-abbreviated-card-24.jpg": {
+  "choices": "0fe32b0fdb7017d7",
+  "confirm": "646ef8777499fa66",
+  "correct": "774d3e709c0537ba",
+  "images": "f8903435bb3411f8",
+  "result": "e00feb72b116bf45",
+  "status": "LOW",
+  "words": "add brave clinic cake either replace midnight person verify swallow share park undo net thought eye urge day unusual captain device cool february token"
+ },
+ "s-bands-without-numbers-2.jpg": {
+  "choices": "b57796bb9bd5ffc3",
+  "confirm": "e04aa036407326b9",
+  "images": "a7eafae67e974a4d",
+  "result": "5b305826d775fab1",
+  "status": "HIGH",
+  "words": "credit parade kitchen story panic sorry wife shuffle later wet click eyebrow"
+ },
+ "s-bands-without-numbers.jpg": {
+  "choices": "ea5fc12e0dc3a2e4",
+  "confirm": "f9db5b14ec9a42ec",
+  "images": "793fad2226e7f9c5",
+  "result": "f0a7afd39cfded1a",
+  "status": "HIGH",
+  "words": "more train cloth buddy sight before side music melody comic divert garment"
+ },
+ "s-card-fingerprint-field.jpg": {
+  "choices": "8ffbe6d9f61020ab",
+  "confirm": "3c04934eb88eea59",
+  "images": "b84206ae5b10650f",
+  "result": "51747c2325d88c7d",
+  "status": "VERIFIED",
+  "words": "sheriff furnace dolphin hammer riot dog hedgehog movie song add plate angle"
+ },
+ "s-card-numbers-beyond-frame.jpg": {
+  "choices": "fdad8eef9d1e0beb",
+  "confirm": "09151612f782e55f",
+  "images": "b7526a06d5d7b12a",
+  "result": "545fa652c438f8c0",
+  "status": "LOW",
+  "words": "void home stay fall art youth dentist second nothing market assault retreat"
+ },
+ "s-close-numbered-columns.jpg": {
+  "choices": "8a1a4fa248e2c64b",
+  "confirm": "5394da158b745c93",
+  "correct": "599279114501d721",
+  "images": "f2c0fce0185ab771",
+  "result": "dd0a61ce84860d48",
+  "status": "HIGH",
+  "words": "riot enlist potato alcohol valve weekend luxury own joke kick coral member"
+ },
+ "s-code-and-fingerprint-label.jpg": {
+  "choices": "b8d6166d404f2485",
+  "confirm": "624bef61d78f9fa0",
+  "images": "936b1fba8e9b7097",
+  "result": "f062bb750fccc9bb",
+  "status": "VERIFIED",
+  "words": "hip also lens borrow cigar hat math luxury claw head critic vanish"
+ },
+ "s-fingerprint-after-last-word-2.jpg": {
+  "choices": "5fce4a79abe69594",
+  "confirm": "77ccd8d01d95fc60",
+  "images": "99d8610a0eb6f7a6",
+  "result": "62631d09ae2205c5",
+  "status": "VERIFIED",
+  "words": "begin abuse debris camera promote merry perfect drum make empower envelope sock"
+ },
+ "s-fingerprint-after-last-word.jpg": {
+  "choices": "e8868c6a0daf2139",
+  "confirm": "37b59da797c35cf0",
+  "images": "f6b41f7f87ea2166",
+  "result": "5f981f5d4e66009c",
+  "status": "VERIFIED",
+  "words": "gas illness crime dress avocado long decline wheat ramp industry small nose"
+ },
+ "s-fingerprint-hex-word.jpg": {
+  "choices": "45d49f24b6c68faa",
+  "confirm": "df4f463d0a08c0c8",
+  "images": "d0d478f3270762d0",
+  "result": "d1019218b9b400f7",
+  "status": "VERIFIED",
+  "words": "wine stumble buffalo exercise parent repeat shallow sail reform diet recycle unaware"
+ },
+ "s-fingerprint-hypothesis-12.jpg": {
+  "choices": "b0c4587042524308",
+  "confirm": "1632d546e6beea22",
+  "correct": "fb3bde0f9288d981",
+  "images": "a06a5b0ba0f23b6f",
+  "result": "53cd73193ca6e97d",
+  "status": "LOW",
+  "words": "energy mix pave inspire fire stand wood hundred coach rude toddler afford"
+ },
+ "s-fingerprint-hypothesis-24.jpg": {
+  "choices": "e0720d32915ed880",
+  "confirm": "7da542bcf4d5e1ad",
+  "correct": "91f0482746ce6af9",
+  "images": "a61342984cd9e150",
+  "result": "a9cd3b507a5e6344",
+  "status": "LOW",
+  "words": "raw job board attack capable satisfy alter again luggage turtle rely fortune together grief solid secret law lazy inquiry blood jungle clerk ocean stuff"
+ },
+ "s-fingerprint-loose-margin.jpg": {
+  "choices": "79f0c5636801b992",
+  "confirm": "c725250698efda9c",
+  "images": "6485e71d586ba776",
+  "result": "cf7c57133493b1fd",
+  "status": "VERIFIED",
+  "words": "raccoon imitate kangaroo stadium kiwi uncover echo whip mountain arctic hair want arrest discover trigger consider milk author pigeon shoulder wish cruel crazy grab"
+ },
+ "s-fingerprint-numbered-13.jpg": {
+  "choices": "f7ba7826392ffd51",
+  "confirm": "d25e88fa5013e922",
+  "images": "f77cf0154b4fc533",
+  "result": "f5654b0ac12c6190",
+  "status": "VERIFIED",
+  "words": "harbor quiz green swim gold argue pottery illness ethics crop salon evil"
+ },
+ "s-fingerprint-on-last-row.jpg": {
+  "choices": "7aa8deefdb144158",
+  "confirm": "a2adde9d19e6d679",
+  "images": "0fe848276f3dcd6e",
+  "result": "839a0a79d23418b0",
+  "status": "VERIFIED",
+  "words": "tissue soap happy leave frost carpet wish early myself mistake window auto"
+ },
+ "s-fingerprint-under-two-columns-lowercase.jpg": {
+  "choices": "053457c53dc03701",
+  "confirm": "64aa345ee7669089",
+  "images": "24bf11aa268fd4ef",
+  "result": "a6b84250b7df787e",
+  "status": "VERIFIED",
+  "words": "situate oven quick cave unit horse december vote enact dog shrug capable announce resist term provide spy buffalo type exist opinion pelican gaze detail"
+ },
+ "s-fingerprint-under-two-columns.jpg": {
+  "choices": "ff51ad0980596b25",
+  "confirm": "bbdaf317852cbc32",
+  "images": "2f332c55c9ec8fc3",
+  "result": "ef2e780038496804",
+  "status": "VERIFIED",
+  "words": "smooth faith erupt blouse weapon more worry gauge crater copper crop chicken assault decline suffer property estate alley effort close shift leaf execute uncle"
+ },
+ "s-ink-reach-one-column.jpg": {
+  "choices": "d872d88e4e3e4d1c",
+  "confirm": "eed14090133fcc42",
+  "images": "b32b42a2a642c529",
+  "result": "6f157296ff9b6a4c",
+  "status": "VERIFIED",
+  "words": "firm giraffe raise punch primary tomato tribe detail turkey hole mobile accuse"
+ },
+ "s-ink-reach-word-cut-short.jpg": {
+  "choices": "1fab7c8549941b43",
+  "confirm": "ad98b9f6b4c0b2ca",
+  "images": "f950c94f235195bb",
+  "result": "a2e2f42b434b8319",
+  "status": "VERIFIED",
+  "words": "gauge chat mango stem door absurd history matter illness real hurdle shine foam best problem quality treat robust soul client judge youth license scale"
+ },
+ "s-look-alike-words.jpg": {
+  "choices": "abe3e8a2575b650b",
+  "confirm": "f99293692321395e",
+  "images": "74f46aae790358a2",
+  "result": "4d64c55aa17c4978",
+  "status": "VERIFIED",
+  "words": "sentence hard found fall youth bring regret bright choose eyebrow web february"
+ },
+ "s-narrow-ink-band.jpg": {
+  "choices": "dec3da05cbb2090f",
+  "confirm": "b45015d4cfad9cbc",
+  "images": "2abdff8122eb484a",
+  "result": "06516fcccde3692f",
+  "status": "VERIFIED",
+  "words": "uncover lamp shine twice furnace donor basket harvest nothing spell unfair meat"
+ },
+ "s-numbered-bands-capitals.jpg": {
+  "choices": "d57ab4fbbc64aca7",
+  "confirm": "4cc0af63ce663515",
+  "images": "d3444d54df5c1553",
+  "result": "fdbbc85dcad409fa",
+  "status": "HIGH",
+  "words": "vehicle decrease summer city hockey flush clip sting below lake element degree"
+ },
+ "s-numbered-bands.jpg": {
+  "choices": "b6a83a7f622043b0",
+  "confirm": "e6e1ed21a7e5518a",
+  "images": "3d0c114106e22764",
+  "result": "82ece41dd84fef8e",
+  "status": "HIGH",
+  "words": "strong under license time dignity gorilla raven tomorrow average merit pole raw"
+ },
+ "s-row-order-without-numbers.jpg": {
+  "choices": "d8ac8e85ed4c13c5",
+  "confirm": "66a0638de44d911c",
+  "images": "8f9df9713d0b8778",
+  "result": "c41bf26d920d46c1",
+  "status": "VERIFIED",
+  "words": "chase craft connect say play anger planet force hurry spare high matrix"
+ },
+ "s-rows-of-five.jpg": {
+  "choices": "92c295e5573aeea8",
+  "confirm": "81ff7f09087c23f0",
+  "images": "e62a1b8f4b848717",
+  "result": "e7f0cb8047176798",
+  "status": "HIGH",
+  "words": "wagon focus you tip occur day will hover bamboo curve journey phrase"
+ },
+ "s-safety-bands-read-by-columns.jpg": {
+  "choices": "34cbaf180fb8bcc8",
+  "confirm": "9d79bc43a885e088",
+  "correct": "a957e72df7ab898e",
+  "images": "abde757df2751de8",
+  "result": "c7ffccf0ff91ff90",
+  "status": "LOW",
+  "words": "viable aim fresh attitude travel absent phrase glue cart armor electric almost"
+ },
+ "s-safety-half-card-2.jpg": {
+  "choices": "977f7ce32435227f",
+  "confirm": "ad62eb3f2144dfe2",
+  "images": "d1a62af7a63d7d9c",
+  "result": "f53c375190fc5de8",
+  "status": "MEDIUM",
+  "words": "thing penalty salt magnet loyal atom upper fiber raccoon fluid offer insect"
+ },
+ "s-safety-half-card-high-trust.jpg": {
+  "choices": "cfd0fe24e8ac8e70",
+  "confirm": "525620713207ff6a",
+  "correct": "73ade75888953a96",
+  "images": "0df6677800a0ec5d",
+  "result": "ee1b5366a71ec46b",
+  "status": "LOW",
+  "words": "pass hub rookie used glove dutch hen crush page wine bubble snow"
+ },
+ "s-safety-half-card.jpg": {
+  "choices": "b980463d5460d860",
+  "confirm": "ca0a05c8246df9fd",
+  "images": "26dd0355b706dfc9",
+  "result": "9a818300c8d836b7",
+  "status": "MEDIUM",
+  "words": "crumble power length airport hurry old candy dismiss title autumn slot system"
+ },
+ "s-safety-neighbor-seed-15-2.jpg": {
+  "choices": "77db4bd558beeaaa",
+  "confirm": "ec8f26537294227c",
+  "correct": "29634d74759008a6",
+  "images": "930fba5cc852f9bd",
+  "result": "fc612f497ef8222e",
+  "status": "LOW",
+  "words": "rapid spread jelly fall blood inner brisk obscure utility danger grass host own brain depart"
+ },
+ "s-safety-neighbor-seed-15.jpg": {
+  "choices": "e14cc7c8f4f52d7d",
+  "confirm": "7b12792544a05fa8",
+  "images": "14e7fc148590f954",
+  "result": "499c884dd3c85a6f",
+  "status": "LOW",
+  "words": "fiction party multiply edge thing chapter dog insane mobile topic keen then apart twice exercise"
+ },
+ "s-slanted-card-box-lines.jpg": {
+  "choices": "0202eb04be49b4fc",
+  "confirm": "c65d51ebf50310ea",
+  "images": "e4fb0c6e70797c25",
+  "result": "248de4328efd9110",
+  "status": "HIGH",
+  "words": "prefer fish horn roof caution shrimp discover dentist nation enough ugly hair"
+ },
+ "s-slanted-fingerprint.jpg": {
+  "choices": "f926c51fc95ad70d",
+  "confirm": "c1b80eafc1ae469a",
+  "images": "2db589be48e2c1b0",
+  "result": "d463ddeb081a49b3",
+  "status": "VERIFIED",
+  "words": "cotton crucial borrow pair stairs sample gate kangaroo valve flame flag tool"
+ },
+ "s-tight-numbered-columns.jpg": {
+  "choices": "9efd6f8a81427c9a",
+  "confirm": "c4a176b7cccb93aa",
+  "images": "6cb14e2cbdc4f963",
+  "result": "92e34cfd81a98da2",
+  "status": "HIGH",
+  "words": "luxury wood execute race success rain entry marriage bounce before useful neck"
+ },
+ "s-trust-parasite-lines.jpg": {
+  "choices": "51551ddbe7429450",
+  "confirm": "e83d6c2c05bed1a2",
+  "correct": "1ce83fc7fa17856d",
+  "images": "e0acd120f9f5654a",
+  "result": "fde756f9f7f96667",
+  "status": "LOW",
+  "words": "fog oil valley shaft install rebuild grief friend reward gift tower ignore canoe park fruit"
+ },
+ "s-two-fingerprints.jpg": {
+  "choices": "efd6a611b0f61a6a",
+  "confirm": "f0c03d6ad964c1f5",
+  "images": "bc2fa27b63395382",
+  "result": "4c8f3a37639dbcf9",
+  "status": "VERIFIED",
+  "words": "medal patch device smile right tiny leopard shoulder whisper bird wrist diet"
+ },
+ "s-wide-letters.jpg": {
+  "choices": "be9efbb72a8dbfa8",
+  "confirm": "532047cca358c89f",
+  "images": "0505b28f1c669bdf",
+  "result": "09c988499ab46f43",
+  "status": "HIGH",
+  "words": "abandon source fuel labor lunch sand east alert illness retreat basic trip display rabbit early now maze garden inside above decline century blouse invest"
+ }
+}

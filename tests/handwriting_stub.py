@@ -1,6 +1,6 @@
 """
-A reading of the engine Haller without the engine: `stub_reading` builds the result that `haller.read` returns
-, with `choices` and `confirm` computed in Python, for the tests of the views and the
+A reading of the engine Haller without the engine: `stub_reading` builds the result that `haller.read` returns,
+with `choices` and `confirm` computed in Python, for the tests of the views and the
 screenshots. Its rules are those of the engine for what the views see: a seed stays verified while every word
 confirmed is the word read, the review becomes required again as soon as one differs, the checksum is computed on the
 words.

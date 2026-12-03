@@ -328,8 +328,7 @@ def finish_destination(controller, review: HandwrittenReview) -> Destination:
 
 def offers_check_code(review: HandwrittenReview, seed: Seed) -> bool:
     """
-    The code of the seed loaded is offered to be written with the words (
-    § 3.5) only when the
+    The code of the seed loaded is offered to be written with the words only when the
     user confirmed every word, and when no usable code was read: none on the page
     (LineState.ABSENT) or a line that may hold one, not read (LineState.UNREADABLE). Never
     when the code read matches; nor when it does not match, a sign that something was

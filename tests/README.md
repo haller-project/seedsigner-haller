@@ -21,17 +21,13 @@ pip3 install -e .
 ```
 
 Compile the translations (without them, 5 tests of `test_l10n.py` and
-`test_flows_l10n.py` fail) and build the C library of the handwritten seed
-reader (`tests/test_handwriting_vectors.py` checks it):
+`test_flows_l10n.py` fail) and build the libraries of the handwritten seed
+reader: `libhaller.so`, and `libhaller_tools.so` for its internal tests
+(`tests/haller_internal`, which also build it when missing):
 ```bash
 python setup.py compile_catalog
-make -C src/seedsigner/helpers/handwriting/native
+make -C src/seedsigner/helpers/haller/native libhaller.so tools
 ```
-
-The handwritten seed engine tests (`tests/test_handwriting_core.py`) need numpy,
-which is not in `tests/requirements.txt`; without it they are skipped. To run
-them: `pip3 install numpy` (in a separate command: the requirements files are
-hash-locked).
 
 ## Running all tests, calculating overall test coverage
 tldr: just run the convenience script from the project root:

@@ -13,7 +13,7 @@ from seedsigner.models.seed import Seed
 from seedsigner.models.settings_definition import SettingsConstants
 from seedsigner.views import handwritten_views as hv, seed_views
 
-VECTORS = json.load(open(os.path.join(os.path.dirname(__file__), "handwriting_checkcode_vectors.json")))["vectors"]
+VECTORS = json.load(open(os.path.join(os.path.dirname(__file__), "haller_checkcode_vectors.json")))["vectors"]
 MNEMONIC = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split()
 
 

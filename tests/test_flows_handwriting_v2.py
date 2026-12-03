@@ -243,7 +243,7 @@ class TestHandwritingFlowsV2(FlowTest):
 
 class TestWriteCodeAfterLoad(TestHandwritingFlowsV2):
     """
-    The code to write with the words, after the seed is loaded:
+    The code to write with the words, after the seed is loaded :
     offered, with a warning, only when the user confirmed every word and no usable code was read (LineState.ABSENT or
     UNREADABLE); never after "Load seed", nor when a code was read, matching or not.
     """

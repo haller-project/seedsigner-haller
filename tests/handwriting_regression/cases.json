@@ -1156,8 +1156,7 @@
     "layout": "numbered list, fingerprint below the words"
    },
    "id": "s-native-identity-24",
-   "fix": "accel-c",
-   "task": "",
+   "fix": "C ports of the reading code give the readings of its former Python code",
    "mechanism": "Historical: when the reading code was partly in Python, its C ports had to read this page as the Python code did. The reading code is now in C only; the case checks the reading: 24 words and a fingerprint line read and verified (image of s-fingerprint-under-two-columns)",
    "expected": {
     "words": [
@@ -1205,8 +1204,7 @@
     "layout": "list, with a fingerprint"
    },
    "id": "s-native-identity-12",
-   "fix": "accel-c",
-   "task": "",
+   "fix": "C ports of the reading code give the readings of its former Python code",
    "mechanism": "Historical: when the reading code was partly in Python, its C ports had to read this page as the Python code did. The reading code is now in C only; the case checks the reading: 12 words, uncertain words, fingerprint hypothesis not verified (image of s-fingerprint-hypothesis-12)",
    "expected": {
     "words": [
@@ -1283,13 +1281,14 @@
    "rotation": 0,
    "mechanism": "A line whose ink above the word threshold is only isolated specks has no faint ink once averaged over 3 x 3 pixels: word_columns returned an empty array instead of None and unread_ink raised IndexError, which aborted the reading of a valid seed in guard().",
    "level": "regression",
-   "state": "active",
+   "state": "retired",
    "expected": {
     "unread_ink": 0.0
    },
    "generation": {
     "tool": "numpy: 40 x 200 px at 220, pixels [16:25:3, 20:180:3] at 20 (PNG)"
-   }
+   },
+   "retired": "unread_ink was called only by the guards of the Python reading code of Haller-1, removed with it (2026-12-03)"
   },
   {
    "id": "s-slanted-card-box-lines",

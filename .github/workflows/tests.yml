@@ -60,10 +60,10 @@ jobs:
           pip install -e .
       - name: Compile translations
         run: python setup.py compile_catalog
-      - name: Build the handwriting C library
-        # Required by the handwritten seed reader; tests/test_handwriting_vectors.py
-        # checks it bit for bit (it fails instead of skipping when CI is set)
-        run: make -C src/seedsigner/helpers/handwriting/native
+      - name: Build the libraries of the engine Haller
+        # libhaller.so for the handwritten seed reader, libhaller_tools.so for its
+        # tests (tests/haller_internal: frozen references, weights vectors)
+        run: make -C src/seedsigner/helpers/haller/native libhaller.so tools
       - name: Test with pytest
         run: |
           mkdir -p artifacts

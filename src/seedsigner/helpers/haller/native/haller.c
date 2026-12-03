@@ -1,0 +1,821 @@
+/*
+ * The implementation of haller.h: one entry point to the reading of a seed (hw_read_seed, hw_seed.c), a context on
+ * the memory of the caller, a plain result, and the corrections of the user computed on the readings kept.
+ */
+#if !defined(ESP_PLATFORM) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 199309L   /* clock_gettime: the pace of the progress, display only */
+#endif
+#include "haller.h"
+#include "haller_internal.h"
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "the weights blob is read in place: little-endian targets only"
+#endif
+#ifdef ESP_PLATFORM
+#include "esp_timer.h"
+#else
+#include <time.h>
+#endif
+
+/* ---------- memory ---------- */
+
+/* The parts of the block of a reading: the cache of the outputs of the networks, the work of one call, the objects of
+   the photo (plus SEARCH_PER_PIXEL bytes per pixel: the copy of its region, the reductions read for the ink), and a
+   copy of a photo whose rows are not contiguous. Each may be set at build time (-DMEMO_BYTES=...; the ESP32-P4 sets
+   all three). The cache is emptied when full: its size changes the time of a reading, never its result; 16 MB holds
+   the most measured on the benches (11.7 MB). The work of one call is that of the detector (9.6 MB). The objects of
+   the photo are no cache: too small, the reading fails (HALLER_ERR_MEMORY). */
+#ifndef MEMO_BYTES
+#define MEMO_BYTES ((size_t)16 << 20)
+#endif
+#ifndef SCRATCH_BYTES
+#define SCRATCH_BYTES ((size_t)12 << 20)
+#endif
+#ifndef SEARCH_BYTES
+#define SEARCH_BYTES ((size_t)16 << 20)
+#endif
+#define SEARCH_PER_PIXEL 4
+/* the analysis of the candidates kept (haller_confirm, haller_choices): the state of an analysis of 24 words of 30
+   candidates, 409 KB with the default settings, and the 24 readings it is made of (16 KB) */
+#define REVIEW_BYTES ((size_t)512 << 10)
+#define ALIGN(n) (((n) + 15) & ~(size_t)15)
+
+size_t haller_review_memory_size(void)
+{
+    return ALIGN(sizeof(struct haller_ctx)) + REVIEW_BYTES;
+}
+
+size_t haller_memory_size(int width, int height)
+{
+    if (width <= 0 || height <= 0 || width > HALLER_MAX_SIDE || height > HALLER_MAX_SIDE)
+        return 0;
+    const size_t pixels = (size_t)width * height;
+    return ALIGN(sizeof(struct haller_ctx)) + MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * pixels
+           + ALIGN(pixels);
+}
+
+/* ---------- the weights blob ---------- */
+
+/* HWB1 (seedsigner.helpers.haller.bench, pack): "HWB1", the number of entries (uint32), one row of 48 bytes per entry
+   (name of at most 39 bytes padded with NUL to 40, offset and length as uint32), each array on a multiple of 16 bytes
+   so that int16 and int32 arrays are read in place. Little-endian. */
+struct haller_model_storage {
+    haller_model model;
+    hw_network reader;
+    hw_detector detector;
+    hw_trie trie;
+};
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+} blob_view;
+
+static const uint8_t *entry(blob_view b, const char *name, size_t *length)
+{
+    if (b.size < 8 || memcmp(b.data, "HWB1", 4))
+        return NULL;
+    uint32_t count;
+    memcpy(&count, b.data + 4, 4);
+    if ((size_t)count > (b.size - 8) / 48)
+        return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *e = b.data + 8 + 48 * (size_t)i;
+        char n[41];
+        memcpy(n, e, 40);
+        n[40] = 0;
+        if (strcmp(n, name))
+            continue;
+        uint32_t at, len;
+        memcpy(&at, e + 40, 4);
+        memcpy(&len, e + 44, 4);
+        if ((size_t)at > b.size || (size_t)len > b.size - at || at % 16)
+            return NULL;
+        *length = len;
+        return b.data + at;
+    }
+    return NULL;
+}
+
+/* the array `prefix``name` of the blob, of exactly `bytes` bytes, or NULL */
+static const void *array(blob_view b, const char *prefix, const char *name, size_t bytes)
+{
+    char full[48];
+    size_t len;
+    const size_t p = strlen(prefix), n = strlen(name);
+    if (p + n >= sizeof full)
+        return NULL;
+    memcpy(full, prefix, p);
+    memcpy(full + p, name, n + 1);
+    const uint8_t *a = entry(b, full, &len);
+    return a && len == bytes ? a : NULL;
+}
+
+static size_t length_of(blob_view b, const char *name)
+{
+    size_t len = 0;
+    return entry(b, name, &len) ? len : 0;
+}
+
+/* the weight, bias and multiplier of a layer `name` with `outputs` outputs and `per_output` weights each */
+static int layer(blob_view b, const char *prefix, const char *name, size_t outputs, size_t per_output, const int16_t **w,
+                 const int32_t **bias, const int32_t **mul)
+{
+    char full[16];
+    const size_t n = strlen(name);
+    memcpy(full, name, n);
+    strcpy(full + n, ".weight");
+    *w = array(b, prefix, full, outputs * per_output * 2);
+    strcpy(full + n, ".bias");
+    *bias = array(b, prefix, full, outputs * 4);
+    strcpy(full + n, ".mul");
+    *mul = array(b, prefix, full, outputs * 4);
+    return *w && *bias && *mul ? HALLER_OK : HALLER_ERR_MODEL;
+}
+
+/* the reader (entries R.*): its channels from the biases, its classes from the rows of the output layer */
+static int open_reader(blob_view b, hw_network *net)
+{
+    static const char *const layers[6] = {"b1", "b2", "b3", "b4", "t1", "t2"};
+    const int c1 = (int)(length_of(b, "R.b1.bias") / 4), c2 = (int)(length_of(b, "R.b2.bias") / 4);
+    const int c3 = (int)(length_of(b, "R.b3.bias") / 4), hidden = (int)(length_of(b, "R.t1.bias") / 4);
+    if (c1 <= 0 || c2 <= 0 || c3 <= 0 || hidden <= 0 || c1 % 2 || c2 % 2 || c3 % 2 || hidden % 2)
+        return HALLER_ERR_MODEL;
+    const size_t rows = length_of(b, "R.out.weight") / (2 * (size_t)hidden);
+    const int classes = rows == HW_MAX_CLASSES ? HW_MAX_CLASSES : HW_NUM_CLASSES;
+    const int shapes[6][3] = {{c1, 9, 1}, {c2, 9, c1}, {c3, 9, c2}, {c3, 9, c3}, {hidden, 3, 2 * c3},
+                              {hidden, 3, hidden}};
+    net->c1 = c1, net->c2 = c2, net->c3 = c3, net->hidden = hidden, net->classes = classes;
+    for (int i = 0; i < 6; i++)
+        if (layer(b, "R.", layers[i], (size_t)shapes[i][0], (size_t)shapes[i][1] * shapes[i][2], &net->w[i],
+                  &net->b[i], &net->m[i]))
+            return HALLER_ERR_MODEL;
+    net->wo = array(b, "R.", "out.weight", (size_t)classes * hidden * 2);
+    net->so = array(b, "R.", "out.scale", (size_t)classes * 4);
+    net->bo = array(b, "R.", "out.bias", (size_t)classes * 4);
+    return net->wo && net->so && net->bo ? HALLER_OK : HALLER_ERR_MODEL;
+}
+
+/* the detector (entries D.*): a U-Net of 8 encoder and 4 decoder layers, each decoder layer also reading the output
+   of the encoder layer of its size */
+static int open_detector(blob_view b, hw_detector *det)
+{
+    static const char *const layers[HW_DETECTOR_LAYERS] = {"e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8",
+                                                           "d4", "d3", "d2", "d1"};
+    int ch[HW_DETECTOR_LAYERS];
+    for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
+        char name[16];
+        memcpy(name, "D.", 2);
+        memcpy(name + 2, layers[i], 2);
+        strcpy(name + 4, ".bias");
+        ch[i] = (int)(length_of(b, name) / 4);
+        if (ch[i] <= 0 || ch[i] % 4)
+            return HALLER_ERR_MODEL;
+        det->channels[i] = ch[i];
+    }
+    const int inputs[HW_DETECTOR_LAYERS] = {1, ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[5] + ch[7],
+                                            ch[2] + ch[8], ch[1] + ch[9], ch[0] + ch[10]};
+    for (int i = 0; i < HW_DETECTOR_LAYERS; i++)
+        if (layer(b, "D.", layers[i], (size_t)ch[i], (size_t)9 * inputs[i], &det->w[i], &det->b[i], &det->m[i]))
+            return HALLER_ERR_MODEL;
+    det->wo = array(b, "D.", "head.weight", (size_t)HW_DETECTOR_OUTPUTS * 9 * ch[11] * 2);
+    det->so = array(b, "D.", "head.scale", HW_DETECTOR_OUTPUTS * 4);
+    det->bo = array(b, "D.", "head.bias", HW_DETECTOR_OUTPUTS * 4);
+    return det->wo && det->so && det->bo ? HALLER_OK : HALLER_ERR_MODEL;
+}
+
+/* the dictionary: the prefix tree of the 2 048 words then of their abbreviated forms (their first four letters), and
+   the words that have one */
+static int open_dictionary(blob_view b, hw_trie *trie, hw_engine *e)
+{
+    const size_t nodes = length_of(b, "trie_parent") / 4, ends = length_of(b, "trie_word_end") / 4;
+    const size_t abbreviated = length_of(b, "abbrev") / 4;
+    trie->nodes = (int)nodes;
+    trie->words = (int)ends;
+    trie->parent = array(b, "", "trie_parent", nodes * 4);
+    trie->letter = array(b, "", "trie_letter", nodes * 2);
+    trie->word_end = array(b, "", "trie_word_end", ends * 4);
+    e->abbreviable = array(b, "", "abbrev", abbreviated * 4);
+    e->abbreviated = (int)abbreviated;
+    e->trie = trie;
+    e->words = 2048;
+    return nodes && trie->parent && trie->letter && trie->word_end && e->abbreviable && ends == 2048 + abbreviated
+           ? HALLER_OK : HALLER_ERR_MODEL;
+}
+
+/* the channel of each role in the maps of the detector (word, number, card, height, card kernel, link, fingerprint,
+   code, other text) and the factor of its height map (1 without the entry). A detector without a fingerprint channel
+   is the detector of Haller-1, which the engine does not read. */
+static int open_channels(blob_view b, hw_engine *e)
+{
+    const int32_t *channels = array(b, "", "channels", 9 * 4);
+    if (!channels || channels[HW_CH_FINGERPRINT] < 0)
+        return HALLER_ERR_MODEL;
+    for (int i = 0; i < 9; i++) {
+        if (channels[i] < -1 || channels[i] >= HW_DETECTOR_OUTPUTS)
+            return HALLER_ERR_MODEL;
+        e->channels[i] = channels[i];
+    }
+    e->height_factor = 1.0;
+    const void *factor = array(b, "", "height_factor", sizeof(double));
+    if (factor) {
+        memcpy(&e->height_factor, factor, sizeof(double));
+        if (!(e->height_factor > 0 && e->height_factor < 100))
+            return HALLER_ERR_MODEL;
+    }
+    return HALLER_OK;
+}
+
+/* need not NULL: only the bytes of memory the model needs, in *need (memory then holds the storage only) */
+static int model_open(haller_model **model, const void *data, size_t size, void *memory, size_t memory_size,
+                      size_t *need)
+{
+    const blob_view b = {data, size};
+    if (!model || !data || !memory || memory_size < sizeof(struct haller_model_storage) || ((uintptr_t)data & 15)
+        || (!need && ((uintptr_t)memory & 15)))
+        return HALLER_ERR_ARGUMENT;
+    struct haller_model_storage *st = memory;
+    memset(st, 0, sizeof *st);
+    hw_engine *e = &st->model.engine;
+    if (open_reader(b, &st->reader) || open_detector(b, &st->detector) || open_dictionary(b, &st->trie, e)
+        || open_channels(b, e))
+        return HALLER_ERR_MODEL;
+    /* the weights reordered for the path of the build, after the storage */
+    const size_t reader_pack = hw_network_pack_size(&st->reader), detector_pack = hw_detector_pack_size(&st->detector);
+    if (need) {
+        *need = ALIGN(sizeof *st) + ALIGN(reader_pack) + ALIGN(detector_pack);
+        return HALLER_OK;
+    }
+    if (ALIGN(sizeof *st) + ALIGN(reader_pack) + ALIGN(detector_pack) > memory_size)
+        return HALLER_ERR_MEMORY;
+    uint8_t *packed = (uint8_t *)memory + ALIGN(sizeof *st);
+    if (reader_pack)
+        hw_network_pack(&st->reader, packed);
+    if (detector_pack)
+        hw_detector_pack(&st->detector, packed + ALIGN(reader_pack));
+    e->net = &st->reader;
+    e->classes = st->reader.classes;
+    e->detector = &st->detector;
+    e->beam = 30.0f;   /* states of the decoder more than 30 below the best one are dropped */
+    e->word = (hw_word_settings){HW_INPUT_HEIGHT, 256, 64, 3.0, 1.6};
+    *model = &st->model;
+    return HALLER_OK;
+}
+
+int haller_model_open(haller_model **model, const void *blob, size_t size, void *memory, size_t memory_size)
+{
+    return model_open(model, blob, size, memory, memory_size, NULL);
+}
+
+size_t haller_model_memory_size(const void *blob, size_t size)
+{
+    struct haller_model_storage st;
+    haller_model *model;
+    size_t need = 0;
+    return model_open(&model, blob, size, &st, sizeof st, &need) ? 0 : need;
+}
+
+/* ---------- context ---------- */
+
+int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_t size)
+{
+    if (!ctx || !model || !memory || ((uintptr_t)memory & 15))
+        return HALLER_ERR_ARGUMENT;
+    if (size < haller_review_memory_size())   /* haller_read checks the size it needs */
+        return HALLER_ERR_MEMORY;
+    haller_ctx *c = memory;
+    memset(c, 0, sizeof *c);
+    c->model = model;
+    c->settings = hw_settings_default;
+    c->memory = (uint8_t *)memory + ALIGN(sizeof *c);
+    c->size = size - ALIGN(sizeof *c);
+    *ctx = c;
+    return HALLER_OK;
+}
+
+void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *user)
+{
+    if (!ctx)
+        return;
+    ctx->fingerprint = fn;
+    ctx->fingerprint_user = user;
+}
+
+void haller_wipe(haller_ctx *ctx)
+{
+    if (!ctx)
+        return;
+    /* the whole block, by wide stores (memset); the barrier keeps the compiler from leaving out the stores to memory
+     * that is not read afterwards (a byte loop through a volatile pointer took 0.36 s for 13.6 MB on the ESP32-P4) */
+    memset(ctx->memory, 0, ctx->size);
+    __asm__ __volatile__("" : : "r"(ctx->memory) : "memory");
+    volatile uint8_t *q = (volatile uint8_t *)ctx;
+    for (size_t i = 0; i < sizeof *ctx; i++)
+        q[i] = 0;
+}
+
+/* ---------- progress: one event, for display only ---------- */
+
+/* the clock of the pace of the calls: nothing of the reading depends on it */
+static int64_t now_us(void)
+{
+#ifdef ESP_PLATFORM
+    return esp_timer_get_time();
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+#endif
+}
+
+#define PACE_US 100000   /* the bar alone: at most one call every 0.1 s, never in the loop of a computation */
+
+static void report(haller_ctx *c)
+{
+    if (c->fn) {
+        c->reported = now_us();
+        c->fn(&c->progress, c->user);
+    }
+}
+
+static void on_step(void *user, double cost)
+{
+    haller_ctx *c = user;
+    const double share = c->remaining <= 2 * cost ? 0.5 : cost / c->remaining;
+    c->remaining = c->remaining - cost > 0.0 ? c->remaining - cost : 0.0;
+    c->progress.fraction = (float)(c->progress.fraction + (1 - c->progress.fraction) * share);
+    if (c->fn && now_us() - c->reported >= PACE_US)
+        report(c);
+}
+
+static void quad_points(const double *q, haller_point *out)
+{
+    for (int j = 0; j < 4; j++)
+        out[j].x = (float)q[2 * j], out[j].y = (float)q[2 * j + 1];
+}
+
+/* an attempt, the document it found (outline: the box of its words on the photo), the first reading of a word */
+static void on_event(void *user, int what, const hw_layout *l, int k, const hw_word_reading *w)
+{
+    haller_ctx *c = user;
+    haller_progress *p = &c->progress;
+    if (what == HW_EVENT_ATTEMPT) {
+        p->attempt = ++c->attempts;
+        p->attempt_kind = k;
+        p->document = p->document_kind = p->word = -1;
+        p->document_count = 0;
+        p->document_settled = 0;
+    } else if (what == HW_EVENT_DOCUMENT) {
+        p->document = c->documents++;
+        p->document_kind = l->kind == 1 ? 0 : l->kind == 2 ? 1 : 2;   /* card12, card24, list */
+        p->document_count = l->count;
+        p->document_settled = 0;
+        double x0 = l->quads[0], y0 = l->quads[1], x1 = x0, y1 = y0;
+        for (int i = 0; i < 4 * l->count; i++) {
+            const double x = l->quads[2 * i], y = l->quads[2 * i + 1];
+            x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1, y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+        }
+        const double box[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+        quad_points(box, p->document_outline);
+        p->word = -1;
+    } else {
+        p->document_settled = 1;   /* its words are being read */
+        p->word = k;
+        p->word_read = w->n > 0 ? (uint16_t)w->word[0] : HALLER_NO_WORD;
+        quad_points(l->quads + 8 * k, p->word_outline);
+    }
+    report(c);
+}
+
+static void on_expect(void *user, double remaining)
+{
+    ((haller_ctx *)user)->remaining = remaining;
+}
+
+static void on_stage(void *user, const char *name, int done, int total)
+{
+    static const struct {
+        const char *name;
+        haller_stage stage;
+    } stages[] = {{"find", HALLER_STAGE_FIND}, {"closer", HALLER_STAGE_CLOSER}, {"lines", HALLER_STAGE_LINES},
+                  {"numbers", HALLER_STAGE_NUMBERS}, {"order", HALLER_STAGE_ORDER}, {"words", HALLER_STAGE_WORDS},
+                  {"reread", HALLER_STAGE_REREAD}, {"spare", HALLER_STAGE_FINGERPRINT},
+                  {"fp_read", HALLER_STAGE_FINGERPRINT}, {"fp_check", HALLER_STAGE_FINGERPRINT},
+                  {"code", HALLER_STAGE_CODE}};
+    haller_ctx *c = user;
+    for (size_t i = 0; i < sizeof stages / sizeof stages[0]; i++)
+        if (!strcmp(name, stages[i].name)) {
+            const int changed = c->progress.stage != stages[i].stage;
+            c->progress.stage = stages[i].stage;
+            c->progress.done = done;
+            c->progress.total = total;
+            /* a new stage at once; its counts (numbers, fingerprints) at the pace of the bar; the words: on_event */
+            if (changed || (c->fn && now_us() - c->reported >= PACE_US))
+                report(c);
+            return;
+        }
+}
+
+/* ---------- the private state of a result ---------- */
+
+/* What haller_confirm needs beside the words: the flags of the reading that bound the confidence, the seed of the
+   check code read. Copied in haller_result.state. */
+typedef struct {
+    uint32_t magic;
+    uint32_t doubtful;            /* positions whose crop may miss part of the word: uncertain unless confirmed */
+    uint32_t fit_low;             /* positions read where the reader sees no BIP39 word (fit below WORD_FIT_LOW) */
+    uint8_t verified, mismatch, incoherent, cut_across, ambiguous, code_match;
+    double min_seed_probability;
+    uint16_t code_checked[HALLER_MAX_WORDS];   /* the seed the check code read matches */
+    uint16_t verified_seed[HALLER_MAX_WORDS];  /* the seed verified by the fingerprint, if verified */
+} state;
+
+#define MAGIC 0x48414c52u   /* "HALR" */
+
+typedef char state_fits[sizeof(state) <= sizeof(((haller_result *)0)->state) ? 1 : -1];
+
+/* the state of a result made by haller_read (a seed of 12 to 24 words by 3, its readings in range), or
+   HALLER_ERR_ARGUMENT */
+static int state_of(const haller_result *r, state *st)
+{
+    memcpy(st, r->state, sizeof *st);
+    if (st->magic != MAGIC || r->count < 12 || r->count > HALLER_MAX_WORDS || r->count % 3)
+        return HALLER_ERR_ARGUMENT;
+    for (int k = 0; k < r->count; k++) {
+        const haller_word *w = &r->words[k];
+        if (w->candidates > HALLER_MAX_CANDIDATES)
+            return HALLER_ERR_ARGUMENT;
+        for (int j = 0; j < w->candidates; j++)
+            if (w->candidate[j] >= 2048)
+                return HALLER_ERR_ARGUMENT;
+    }
+    return HALLER_OK;
+}
+
+/* the memory of the analysis of the candidates kept: the start of the block, which holds nothing of a reading once
+   it is read (the crops cached are dropped by the next reading) */
+static void use_review_memory(haller_ctx *c)
+{
+    c->hw.s = &c->settings;
+    c->hw.search_base = c->memory;
+    c->hw.search_size = c->size;
+    c->hw.search = hw_arena_of(c->memory, c->size);
+    c->hw.analysis_whole = 1;   /* one analysis: its state where it is computed, within REVIEW_BYTES */
+}
+
+int haller_review_analysis(haller_ctx *c, const haller_result *r, int free_position, hw_analysis *a)
+{
+    state st;
+    if (state_of(r, &st))
+        return HALLER_ERR_ARGUMENT;
+    uint8_t doubtful[HALLER_MAX_WORDS] = {0};
+    use_review_memory(c);
+    /* the readings in the memory of the review, not on the stack (16 KB: the stack of the ESP32-P4) */
+    hw_word_reading *words = hw_take(&c->hw.search, (size_t)HALLER_MAX_WORDS * sizeof(hw_word_reading));
+    if (!words)
+        return HALLER_ERR_MEMORY;
+    for (int k = 0; k < r->count; k++) {
+        const haller_word *w = &r->words[k];
+        memset(&words[k], 0, sizeof words[k]);
+        if (w->confirmed && k != free_position) {
+            words[k].n = 1;
+            words[k].word[0] = w->word;
+        } else {
+            words[k].n = w->candidates;
+            for (int j = 0; j < w->candidates; j++)
+                words[k].word[j] = w->candidate[j], words[k].score[j] = w->log_likelihood[j];
+        }
+        doubtful[k] = (st.doubtful >> k) & 1;
+    }
+    return hw_analyze(&c->hw, words, r->count, doubtful, st.min_seed_probability, a) ? HALLER_ERR_MEMORY : HALLER_OK;
+}
+
+/* the level of confidence in the words (1 LOW to 3 HIGH) without the fingerprint, from the analysis (status 0
+   invalid, 1 uncertain, 2 valid) and the flags of the reading; *caveat: what bounds it */
+static int unverified_level(const haller_ctx *c, const state *st, int ambiguous, int status, double confidence,
+                            haller_caveat *caveat)
+{
+    const int fit_low = st->fit_low != 0;
+    *caveat = st->mismatch ? HALLER_CAVEAT_FINGERPRINT_MISMATCH : st->cut_across ? HALLER_CAVEAT_CARD_AT_EDGE
+              : ambiguous ? HALLER_CAVEAT_AMBIGUOUS_ORDER : st->incoherent ? HALLER_CAVEAT_NUMBERS_DISAGREE
+              : fit_low ? HALLER_CAVEAT_UNKNOWN_WORD : HALLER_CAVEAT_NO_FINGERPRINT;
+    if (st->mismatch || st->incoherent || st->cut_across || ambiguous || fit_low)
+        return 1;
+    if (status == 2)
+        return 3;
+    return status == 1 && confidence >= c->settings.min_medium_seed_probability ? 2 : 1;
+}
+
+/* the words the code suggests first, then the doubtful ones, then the others */
+static void review_order(haller_result *r)
+{
+    int at = 0;
+    for (int pass = 0; pass < 3; pass++)
+        for (int k = 0; k < r->count; k++) {
+            const int suggested = r->suggestion[k] != HALLER_NO_WORD, doubt = r->words[k].doubtful;
+            if ((pass == 0 && suggested) || (pass == 1 && !suggested && doubt) || (pass == 2 && !suggested && !doubt))
+                r->review_order[at++] = (uint8_t)k;
+        }
+}
+
+/* the result from its words (candidates kept, words confirmed) and its state: the seed proposed and its uncertain
+   words, the status and its caveat, whether the review may be skipped, the order of the review */
+static int finish(haller_ctx *c, haller_result *r)
+{
+    state st;
+    hw_analysis a;
+    const int error = haller_review_analysis(c, r, -1, &a);
+    if (error)
+        return error;
+    state_of(r, &st);
+    const int n = r->count;
+    int confirmed = 0, same_as_verified = 1;
+    for (int k = 0; k < n; k++)
+        if (r->words[k].confirmed) {
+            confirmed++;
+            same_as_verified &= st.verified && r->words[k].word == st.verified_seed[k];
+        }
+    int32_t mnemonic[HALLER_MAX_WORDS], marked, position, others[8];
+    double confidence;
+    const int status = hw_analysis_result(a.state, mnemonic, &confidence, &marked);
+    for (int k = 0; k < n; k++) {
+        r->words[k].word = (uint16_t)mnemonic[k];
+        r->words[k].doubtful = 0;
+    }
+    for (int i = 0; i < marked; i++) {
+        hw_analysis_uncertain(a.state, i, &position, others);
+        r->words[position].doubtful = 1;
+    }
+    r->checksum_valid = status != 0;
+    /* VERIFIED only from a reading verified by its fingerprint, kept while every word confirmed is the word of the
+       verified seed: a confirmation never verifies */
+    static const haller_status levels[5] = {HALLER_LOW, HALLER_LOW, HALLER_MEDIUM, HALLER_HIGH, HALLER_VERIFIED};
+    const int unverified = unverified_level(c, &st, st.ambiguous && confirmed < n, status, confidence, &r->caveat);
+    const int verified = st.verified && same_as_verified;
+    r->status = levels[verified ? 4 : unverified];
+    r->confidence = levels[unverified];
+    if (verified)
+        r->caveat = HALLER_CAVEAT_NONE;
+    /* the review may be skipped when the checksum passes, the seed is verified and the check code read matches it */
+    int same_code = st.code_match && status != 0 && verified;
+    for (int k = 0; k < n && same_code; k++)
+        same_code = st.code_checked[k] == mnemonic[k];
+    r->review_optional = same_code;
+    review_order(r);
+    hw_wipe(mnemonic, sizeof mnemonic);
+    return HALLER_OK;
+}
+
+/* ---------- haller_read ---------- */
+
+/* the context of the reading of `rows` (contiguous rows), its progress started */
+static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int height, size_t copy,
+                         haller_progress_fn progress, void *user)
+{
+    uint8_t *memo = ctx->memory, *scratch = memo + MEMO_BYTES, *search = scratch + SCRATCH_BYTES + copy;
+    const size_t search_size = ctx->size - MEMO_BYTES - SCRATCH_BYTES - copy;
+    if (hw_ctx_init(&ctx->hw, &ctx->settings, &ctx->model->engine, memo, MEMO_BYTES, search, search_size, scratch,
+                    SCRATCH_BYTES)
+        || hw_ctx_photo(&ctx->hw, rows, width, height))
+        return HALLER_ERR_MEMORY;
+    ctx->hw.fingerprint = ctx->fingerprint;
+    ctx->hw.fingerprint_user = ctx->fingerprint_user;
+    ctx->fn = progress;
+    ctx->user = user;
+    memset(&ctx->progress, 0, sizeof ctx->progress);
+    ctx->progress.done = ctx->progress.total = -1;
+    ctx->progress.attempt = 1;
+    ctx->attempts = ctx->documents = 0;
+    ctx->progress.document = ctx->progress.document_kind = ctx->progress.word = -1;
+    ctx->remaining = ctx->settings.detector_cost + 12 * ctx->settings.word_cost;
+    hw_ctx_callbacks(&ctx->hw, on_step, on_stage, ctx);
+    ctx->hw.expect = on_expect;
+    ctx->hw.event = on_event;
+    ctx->progress.stage = HALLER_STAGE_FIND;
+    report(ctx);
+    return HALLER_OK;
+}
+
+static void not_found(const hw_not_found *nf, haller_result *r)
+{
+    r->status = HALLER_NOT_FOUND;
+    r->failure = nf->at_edge && nf->card ? HALLER_FAILURE_CARD_CUT_OFF : nf->at_edge ? HALLER_FAILURE_WORDS_CUT_OFF
+                 : nf->small ? HALLER_FAILURE_TOO_SMALL : nf->line_count ? HALLER_FAILURE_WRONG_COUNT
+                 : HALLER_FAILURE_NO_WORDS;
+    r->found_count = nf->line_count;
+}
+
+/* the words of the reading (in the order read), their candidates and their place on the photo, and the flags of
+   the reading in the state */
+static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_result *r, state *st)
+{
+    const hw_layout *l = s->layout;
+    r->count = s->n;
+    st->min_seed_probability = s->min_seed_probability;
+    st->verified = (uint8_t)s->verified;
+    st->mismatch = s->check && s->check->status == HW_FP_MISMATCH;
+    st->incoherent = (uint8_t)s->numbers_incoherent;
+    for (int i = 0; i < l->cut_after_n; i++)
+        st->cut_across |= l->cut_after[i] == 0;
+    st->ambiguous = (uint8_t)s->ambiguous_order;
+    for (int k = 0; k < s->n; k++) {
+        haller_word *w = &r->words[k];
+        const hw_word_reading *v = &s->words[k];
+        w->candidates = (uint8_t)v->n;
+        for (int j = 0; j < v->n; j++)
+            w->candidate[j] = (uint16_t)v->word[j], w->log_likelihood[j] = v->score[j];
+        quad_points(l->quads + 8 * s->order[k], w->outline);
+        w->paper = (uint8_t)l->fill;
+        if (s->verified)
+            st->verified_seed[k] = (uint16_t)v->word[0];   /* a verified reading keeps its seed alone */
+        st->doubtful |= (uint32_t)(s->doubtful[k] != 0) << k;
+        st->fit_low |= (uint32_t)(v->fit < ctx->settings.word_fit_low) << k;
+    }
+}
+
+/* the fingerprint line and the check code line of the reading */
+static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_result *r, state *st)
+{
+    r->fingerprint = !s->fingerprint && !s->check ? HALLER_LINE_ABSENT
+                     : !s->check ? HALLER_LINE_UNREADABLE
+                     : s->check->status == HW_FP_VERIFIED ? HALLER_LINE_MATCH : HALLER_LINE_MISMATCH;
+    if (s->check)
+        memcpy(r->fingerprint_text, s->check->text, 9);
+    if (s->code) {
+        r->check_code = s->code->status == 1 ? HALLER_LINE_MATCH : HALLER_LINE_MISMATCH;
+        memcpy(r->check_code_text, s->code->text, 8);
+        st->code_match = s->code->status == 1;
+        for (int k = 0; k < s->code->nchecked && k < HALLER_MAX_WORDS; k++)
+            st->code_checked[k] = (uint16_t)s->code->checked[k];
+        if (s->code->has_suggestion)
+            for (int i = 0; i < s->code->npositions; i++)
+                r->suggestion[s->code->positions[i]] = (uint16_t)s->code->suggestion[s->code->positions[i]];
+    } else if (ctx->settings.check_code && s->code_traces) {
+        /* a line at least as likely a check code as other text, not read as one */
+        r->check_code = HALLER_LINE_UNREADABLE;
+    }
+}
+
+int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, haller_progress_fn progress,
+                void *user, haller_result *result)
+{
+    if (result)
+        memset(result, 0, sizeof *result);   /* no part of an earlier result is left on an error */
+    if (!ctx || !gray || !result || width < 8 || height < 8 || width > HALLER_MAX_SIDE || height > HALLER_MAX_SIDE
+        || stride < width || !ctx->fingerprint)
+        return HALLER_ERR_ARGUMENT;
+    const size_t pixels = (size_t)width * height;
+    const size_t copy = stride != width ? ALIGN(pixels) : 0;   /* a copy of a photo whose rows are not contiguous */
+    if (ctx->size < MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * pixels + copy)
+        return HALLER_ERR_MEMORY;
+    const uint8_t *rows = gray;
+    if (copy) {
+        uint8_t *photo = ctx->memory + MEMO_BYTES + SCRATCH_BYTES;
+        for (int y = 0; y < height; y++)
+            memcpy(photo + (size_t)y * width, gray + (size_t)y * stride, (size_t)width);
+        rows = photo;
+    }
+    if (start_reading(ctx, rows, width, height, copy, progress, user))
+        return HALLER_ERR_MEMORY;
+    hw_seed_reading s;
+    hw_not_found nf;
+    const int found = hw_read_seed(&ctx->hw, &s, &nf);
+    hw_ctx_callbacks(&ctx->hw, NULL, NULL, NULL);
+    ctx->hw.expect = NULL;
+    ctx->hw.event = NULL;
+    if (found < 0)
+        return ctx->hw.host_failed ? HALLER_ERR_HOST : HALLER_ERR_MEMORY;
+    for (int k = 0; k < HALLER_MAX_WORDS; k++)
+        result->suggestion[k] = HALLER_NO_WORD;
+    int done = HALLER_OK;
+    if (found) {
+        state st;
+        memset(&st, 0, sizeof st);
+        st.magic = MAGIC;
+        words_of(ctx, &s, result, &st);
+        lines_of(ctx, &s, result, &st);
+        memcpy(result->state, &st, sizeof st);
+        done = finish(ctx, result);
+    } else {
+        not_found(&nf, result);
+    }
+    ctx->progress.fraction = 1.0f;
+    report(ctx);
+    return done;
+}
+
+/* ---------- corrections of the user ---------- */
+
+int haller_confirm(haller_ctx *ctx, const haller_result *in, int position, uint16_t word, haller_result *out)
+{
+    state st;
+    if (!ctx || !in || !out || position < 0 || position >= in->count || word >= 2048 || state_of(in, &st))
+        return HALLER_ERR_ARGUMENT;
+    if (out != in)
+        *out = *in;
+    out->words[position].confirmed = 1;
+    out->words[position].word = word;
+    /* the word confirmed is kept by finish: its readings stay for a later change */
+    const uint16_t keep = word;
+    const int done = finish(ctx, out);
+    out->words[position].word = keep;
+    return done;
+}
+
+int haller_choices(haller_ctx *ctx, const haller_result *result, int position, haller_choice *out, int max)
+{
+    state st;
+    if (!ctx || !result || !out || position < 0 || position >= result->count || max < 0 || state_of(result, &st))
+        return HALLER_ERR_ARGUMENT;
+    hw_analysis a;
+    const int error = haller_review_analysis(ctx, result, position, &a);
+    if (error)
+        return error;
+    int32_t ids[HALLER_MAX_CANDIDATES + 1];
+    double p[HALLER_MAX_CANDIDATES + 1];
+    const int m = hw_analysis_options(a.state, position, max < HALLER_MAX_CANDIDATES ? max : HALLER_MAX_CANDIDATES,
+                                      ids, p);
+    for (int i = 0; i < m; i++)
+        out[i].word = (uint16_t)ids[i], out[i].probability = (float)p[i];
+    return m;
+}
+
+/* ---------- the image of a word, the words ---------- */
+
+int haller_word_image(const uint8_t *gray, int width, int height, int stride, const haller_word *word, uint8_t *out,
+                      int out_width, int out_height)
+{
+    if (!gray || !word || !out || width <= 0 || height <= 0 || stride < width || out_width <= 0 || out_height <= 0)
+        return HALLER_ERR_ARGUMENT;
+    double src[8], dst[8] = {0, 0, out_width, 0, out_width, out_height, 0, out_height}, a[8];
+    for (int j = 0; j < 4; j++)
+        src[2 * j] = word->outline[j].x, src[2 * j + 1] = word->outline[j].y;
+    if (hw_homography(src, dst, a))
+        return HALLER_ERR_ARGUMENT;
+    hw_transform_perspective_rows(gray, width, height, stride, a, out_width, out_height, word->paper, out);
+    return HALLER_OK;
+}
+
+int haller_check_code(const uint16_t *words, int count, char out[8])
+{
+    static const char letters[] = "GHJKMNPQRSTUWXYZ";   /* 16 capitals: no hexadecimal digit, no I, L, O, V */
+    if (!words || !out || count < 12 || count > HALLER_MAX_WORDS || count % 3)
+        return HALLER_ERR_ARGUMENT;
+    int32_t indices[HALLER_MAX_WORDS], parity[2];
+    for (int k = 0; k < count; k++) {
+        if (words[k] >= 2048)
+            return HALLER_ERR_ARGUMENT;
+        indices[k] = words[k];
+    }
+    if (hw_cc_parity(indices, count, 2, parity))
+        return HALLER_ERR_ARGUMENT;
+    /* each parity symbol of 12 bits: three letters of 4 bits, most significant first */
+    int at = 0;
+    for (int g = 0; g < 2; g++) {
+        if (g)
+            out[at++] = ' ';
+        for (int shift = 8; shift >= 0; shift -= 4)
+            out[at++] = letters[(parity[g] >> shift) & 15];
+    }
+    out[at] = 0;
+    hw_wipe(indices, sizeof indices);
+    return HALLER_OK;
+}
+
+const char *haller_bip39_word(uint16_t index)
+{
+    return index < 2048 ? hw_bip39_words[index] : "";
+}
+
+int haller_bip39_index(const char *word)
+{
+    if (!word)
+        return -1;
+    int lo = 0, hi = 2047;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2, c = strcmp(hw_bip39_words[mid], word);
+        if (!c)
+            return mid;
+        if (c < 0)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return -1;
+}
+
+const char *haller_error_text(int error)
+{
+    switch (error) {
+    case HALLER_OK:
+        return "ok";
+    case HALLER_ERR_ARGUMENT:
+        return "invalid argument";
+    case HALLER_ERR_MEMORY:
+        return "memory block too small";
+    case HALLER_ERR_HOST:
+        return "the fingerprint function of the host failed";
+    case HALLER_ERR_MODEL:
+        return "weights of another format or version";
+    }
+    return "unknown error";
+}

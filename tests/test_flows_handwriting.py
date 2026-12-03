@@ -162,7 +162,151 @@ class TestHandwrittenScanScreen(HandwrittenScreenTestBase):
 
         screen.hw_inputs = MagicMock()
         screen.hw_inputs.check_for_low.side_effect = check_for_low
+        # No recorded edge unless a test scripts some
+        screen.hw_inputs.GPIO.event_detected.return_value = False
         return screen
+
+
+    def build_edge_screen(self, mock_camera: MagicMock, levels: list, edges: dict, edge_detection: bool = True):
+        """
+        Screen with concrete key numbers. `levels`: level of the click keys at each
+        check (False once exhausted); `edges`: key -> list of results of
+        `event_detected` for that key, one per read (False once exhausted).
+        """
+        from seedsigner.gui.screens import handwritten_screens
+
+        keys = MagicMock()
+        keys.KEYS__ANYCLICK = [33, 40, 38, 36]
+        keys.KEY_LEFT = 29
+        self.keys_patch = patch.object(handwritten_screens, "HardwareButtonsConstants", keys)
+        self.keys_patch.start()
+
+        with self.renderer_patch:
+            with patch.object(Camera, "get_instance", return_value=mock_camera):
+                screen = handwritten_screens.HandwrittenScanScreen()
+
+        level_feed = list(levels)
+        edge_feed = {key: list(results) for key, results in edges.items()}
+
+        def check_for_low(key=None, keys=None):
+            if keys is None:
+                return False
+            return level_feed.pop(0) if level_feed else False
+
+        def event_detected(key):
+            feed = edge_feed.get(key)
+            return feed.pop(0) if feed else False
+
+        def add_event_detect(key, edge):
+            if not edge_detection:
+                raise RuntimeError("Failed to add edge detection")
+
+        screen.hw_inputs = MagicMock()
+        screen.hw_inputs.check_for_low.side_effect = check_for_low
+        screen.hw_inputs.GPIO.event_detected.side_effect = event_detected
+        screen.hw_inputs.GPIO.add_event_detect.side_effect = add_event_detect
+        screen.RELEASE_SETTLE_S = 0
+        return screen
+
+
+    def edge_camera(self) -> MagicMock:
+        mock_camera = MagicMock()
+        mock_camera.read_single_frame_preview.return_value = Image.new("RGB", (240, 320))
+        mock_camera.capture_jpeg.return_value = make_photo()
+        return mock_camera
+
+
+    def test_brief_click_between_two_checks(self):
+        """
+        A click pressed and released while a preview frame was read and drawn is seen
+        by its recorded edge: the photo is taken although no check saw the key low.
+        """
+        mock_camera = self.edge_camera()
+        try:
+            # Opening click already released; KEY1 (40) clicked during the third frame.
+            # Edge reads of KEY1: release drain, then one per loop turn.
+            screen = self.build_edge_screen(mock_camera, levels=[False], edges={40: [False, False, False, False, True]})
+            result = screen._run()
+        finally:
+            self.keys_patch.stop()
+
+        assert result is mock_camera.capture_jpeg.return_value
+        assert mock_camera.read_single_frame_preview.call_count == 3
+        # Edge detection asked on the four click keys and the back key, removed at the end
+        gpio = screen.hw_inputs.GPIO
+        assert sorted(c.args[0] for c in gpio.add_event_detect.call_args_list) == [29, 33, 36, 38, 40]
+        assert sorted(c.args[0] for c in gpio.remove_event_detect.call_args_list) == [29, 33, 36, 38, 40]
+
+
+    def test_opening_click_and_its_release_bounces_do_not_take_the_photo(self):
+        """
+        Edges recorded while the opening click is held, and those of the bounces of its
+        release, do not take the photo; a click after it does.
+        """
+        mock_camera = self.edge_camera()
+        try:
+            # KEY_PRESS (33): held for two turns with bounces, released on the third
+            # (edge of the release bounce read by the drain), then nothing for two
+            # turns, then a brief click.
+            screen = self.build_edge_screen(
+                mock_camera,
+                levels=[True, True, False],
+                edges={33: [True, True, True, True, False, False, True]},
+            )
+            result = screen._run()
+        finally:
+            self.keys_patch.stop()
+
+        assert result is mock_camera.capture_jpeg.return_value
+        # Photo at the 7th edge read: turns 1 to 3 (holding, release and drain), 4, 5, 6
+        assert mock_camera.read_single_frame_preview.call_count == 5
+
+
+    def test_brief_back_press(self):
+        """A brief press of KEY_LEFT between two checks goes back."""
+        mock_camera = self.edge_camera()
+        try:
+            screen = self.build_edge_screen(mock_camera, levels=[False], edges={29: [False, False, True]})
+            result = screen._run()
+        finally:
+            self.keys_patch.stop()
+
+        assert result == RET_CODE__BACK_BUTTON
+        mock_camera.capture_jpeg.assert_not_called()
+        mock_camera.stop_single_frame_mode.assert_called_once()
+        assert len(screen.hw_inputs.GPIO.remove_event_detect.call_args_list) == 5
+
+
+    def test_without_edge_detection_the_level_is_read(self):
+        """
+        When the GPIO library cannot record edges, the screen reads the level of the
+        keys as before and removes no edge detection.
+        """
+        mock_camera = self.edge_camera()
+        try:
+            screen = self.build_edge_screen(mock_camera, levels=[True, False, False, True], edges={},
+                                            edge_detection=False)
+            result = screen._run()
+        finally:
+            self.keys_patch.stop()
+
+        assert result is mock_camera.capture_jpeg.return_value
+        screen.hw_inputs.GPIO.event_detected.assert_not_called()
+        screen.hw_inputs.GPIO.remove_event_detect.assert_not_called()
+
+
+    def test_edge_detection_removed_on_error(self):
+        """An error while the preview runs still removes the edge detection."""
+        mock_camera = self.edge_camera()
+        mock_camera.read_single_frame_preview.side_effect = OSError("camera")
+        try:
+            screen = self.build_edge_screen(mock_camera, levels=[False], edges={})
+            with pytest.raises(OSError):
+                screen._run()
+        finally:
+            self.keys_patch.stop()
+
+        assert len(screen.hw_inputs.GPIO.remove_event_detect.call_args_list) == 5
 
 
     def test_click_captures_full_resolution_photo(self):

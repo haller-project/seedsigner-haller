@@ -19,6 +19,7 @@ if not isinstance(np, types.ModuleType):  # replaced by a mock in tests/base.py
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 from seedsigner.helpers.handwriting import native  # noqa: E402
+from seedsigner.helpers.handwriting.channels import HALLER_1  # noqa: E402
 
 try:
     native.load()
@@ -67,6 +68,8 @@ def test_mismatching_fingerprint_leaves_every_word_uncertain(monkeypatch, path):
             raise WordsNotFound("no word crossed out")
         return layout_with_fingerprint(path)
     monkeypatch.setattr(hw.detector, "find_words", find)
+    # the layout is given: reading in Python, as with a detector of the Haller-1 channels, whatever the detector shipped
+    monkeypatch.setattr(hw.detector, "channels", lambda: HALLER_1)
     reading = hw.read_seed(Image.new("L", (10, 10)))
     assert reading.fingerprint is not None and reading.fingerprint.status == "mismatch"
     assert not reading.verified

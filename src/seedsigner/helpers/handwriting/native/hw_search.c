@@ -385,6 +385,14 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     if (!maps || !nwork)
         return HW_FAIL;
     hw_detector_maps(e->detector, canvas, nwork, maps);
+    if (e->height_factor > 0 && e->height_factor != 1.0) {
+        /* the height map brought to the scale of the reference (detector.detect): float32 product, as
+           numpy multiplies a float32 array by a Python float */
+        const float f = (float)e->height_factor;
+        float *hm = maps + (size_t)e->channels[HW_CH_HEIGHT] * d->mh * d->mw;
+        for (int i = 0; i < d->mh * d->mw; i++)
+            hm[i] = hm[i] * f;
+    }
     d->maps = maps;
     d->s = s;
     d->ox = ox;

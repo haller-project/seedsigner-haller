@@ -5,6 +5,8 @@
 
     Layout: "HWB1", the number of entries (uint32), then one row of 48 bytes per entry (name of at most 39 bytes, NUL
     padded to 40, offset and length as uint32), each array starting on a multiple of 16 bytes. Little-endian.
+    height_factor (float64): the factor of the height map of the detector (detector_height_factor of the manifest);
+    a blob without it reads as 1.
 
     python -m seedsigner.helpers.haller.blob OUT.bin
 """
@@ -33,6 +35,7 @@ def entries() -> list:
     ch = detector.channels()   # -1: a channel the detector does not give
     out.append(("channels", np.array([-1 if getattr(ch, n) is None else getattr(ch, n) for n in CHANNEL_NAMES],
                                      "<i4").tobytes()))
+    out.append(("height_factor", np.array([detector.height_factor()], "<f8").tobytes()))
     return out
 
 

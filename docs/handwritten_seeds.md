@@ -138,7 +138,7 @@ The engine is `seedsigner.helpers.handwriting`:
 |---|---|
 | `page.py` | the layout found on a photo (`WordLayout`: crops and outline of each word, reading orders) and the geometry shared by the detector (homography, spare lines of a list) |
 | `preprocess.py` | turns a word crop into an ink map 32 pixels high |
-| `word_model.py` | small convolutional network (about 160 000 parameters, CTC), run in 16-bit integers; two sets of weights, see [The Haller-1 model](#the-haller-1-model) |
+| `word_model.py` | small convolutional network (about 160 000 parameters, CTC), run in 16-bit integers; one multitask reader, see [The Haller-2 model](#the-haller-2-model) |
 | `decoder.py` | log-likelihood of each of the 2 048 BIP39 words (prefix tree, beam pruning); a line number before the word is accepted; probability of each line number |
 | `detector.py` | word detector of Haller-1: finds the words, the line numbers and the cards on every photo, groups them into documents, lines and columns, and cuts out one crop per word, see [Word detector](#word-detector) |
 | `checksum.py` | combinations of plausible words, BIP39 checksum, probability of the seed and of each word given the checksum, uncertain words |
@@ -668,8 +668,7 @@ installed (`requirements-raspi.txt`).
 
 Each set of weights comes with reference vectors written with it by
 `haller.vectors` (Haller repository, also run by `haller.quantize`):
-`resources/handwriting/haller-1-capitals-vectors.json` and
-`haller-1-lowercase-vectors.json`. Each file holds 62 word strips, all
+`resources/handwriting/haller-2-reader-vectors.json`. The file holds 62 word strips, all
 synthetic (20 in capitals from simulated photos, 20 mixed-case words of the
 training generator, 20 cursive words, an empty strip and a strip of noise of
 the maximum width), and for each one the output of the C library: SHA-256 of
@@ -687,7 +686,7 @@ elsewhere, and on a constant table for the log-add of the decoder:
 `log1pf`/`expf` of glibc differ in the last bit between x86-64 and armhf on
 12 of its 1,025 values. Only the log-softmax calls `libm` (`expf`, `logf`).
 
-The word detector has its own vectors, `haller-1-detector-vectors.json`,
+The word detector has its own vectors, `haller-2-detector-vectors.json`,
 written with its weights by `haller.detector_export` (Haller repository):
 two synthetic images (a page of strokes, a card with
 printed lines) and the SHA-256 of the output maps of the C library, which
@@ -1005,35 +1004,30 @@ before: 1.1 s, and 0.6 to 1.1 s to compare them with the line). About 2 to
 5 s in all, plus the readings of the line as 7 and 9 digits (2 passes); a
 photo without a fingerprint line takes the same time as before.
 
-## The Haller-1 model
+## The Haller-2 model
 
-The words are read by Haller-1, the first version of the Haller word
-recognizer. It is made of two networks of the same architecture, combined as
-described in [How it works](#how-it-works):
+The words are read by Haller-2, the second version of the Haller word
+recognizer. A single multitask reader reads the words, the line numbers and
+the fingerprint line; it replaces the two word networks and the fingerprint
+network of Haller-1. Its output has 38 classes: the CTC blank, the letters,
+the digits and a space class (37) between two written tokens, so that a line
+number and its word can be read in one strip.
 
 | Weights (`src/seedsigner/resources/handwriting/`) | Role | SHA-256 |
 |---|---|---|
-| `haller-1-capitals.npz` | reads every photo; trained mostly on capitals | `2e9275f1acd0d347437e856160430e96a283ec484a48ab96a2ea1ca91531fe14` |
-| `haller-1-lowercase.npz` | second reading; more lowercase and cursive writing | `5d340b354ced032992cb474f03bcc0b063f24ee8e1446d2953203b778652e509` |
-| `haller-1-detector.npz` | word, line number and card detector: finds the words on every photo | `b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc` |
-| `haller-1-fingerprint.npz` | reads the fingerprint line that is checked; same architecture as the word networks | `b92cca552dc0a718d309a98b3e5f7ed6f20ee0be32f92aec8df1804d809de454` |
+| `haller-2-reader.npz` | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, check code | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
+| `haller-2-detector.npz` | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): word, line number, card, fingerprint, check code, other text, crossed-out word, height, card kernel, link and cut maps (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
 
-The fingerprint network was fine-tuned from the float capitals network
-(`train --init`) in two steps, each the first epoch of a longer learning-rate
-schedule (4 epochs at 5e-4, then 3 epochs at 3e-4), on 8 synthetic shards of
-50 000 lines, half of them fingerprints (`generate --hex-share 0.5`: 8
-hexadecimal digits, sometimes in two groups, after an optional "fp",
-"xfp", "fingerprint"…, in capitals or lowercase; two shards in cursive
-fonts), and the filtered GNHK words. The first epoch of the second step was
-kept, chosen on 4 000 separate fingerprint lines (two more epochs read the
-words worse and the fingerprints no better). The data, both float models, the
-commands and the content digests are in `recipes/haller-1-fingerprint` of the
-Haller repository; its quantization gives this file byte for byte. On
-those lines, the probability of the right fingerprint reaches the match
-threshold of 1e-4 then in use for 80 % of them (43 % with the two word networks), 69 %
-in cursive fonts (29 %); the 8 digits are read exactly in 35 % of them (9 %).
-Its reference vectors were written without the comparison with the float
-model, which disagreed on the best word of one strip close to a tie.
+The reader was first trained from scratch on 1.2 million synthetic and public
+strips: multitask strips (numbered words, fingerprints with or without a
+prefix, words alone; handwriting fonts, NIST SD19 and composed fonts), GNHK
+words, cursive fonts and Emuru. It was then fine-tuned for 2 epochs of 1.2
+million strips with 12 % strips of the 6-letter check code (filtered letter by
+letter), a learning rate of 1e-4 and the batch normalization frozen, so that
+it also reads the check code below the words. The sections above
+still describe the reading with the two word networks of Haller-1 (blend,
+second reading, fingerprint network); they are rewritten when Haller-2 is
+released.
 
 The detector was trained for 10 epochs on 136 shards of 1,000 photos and on
 the GNHK windows: 120 shards of simulated pages (lists, sheets, printed seed
@@ -1055,12 +1049,12 @@ photos remain the property of their holders and are not covered by the MIT
 License.
 
 They are produced, from scratch and reproducibly, by the separate
-[Haller](https://github.com/haller-project/haller) repository (tag
-`haller-1`): synthetic words, real handwritten words, training, then
-quantization. Photos taken by users are never used.
+[Haller](https://github.com/haller-project/haller) repository (branch
+`multitache`, tag `haller-2` at release): synthetic words, real handwritten
+words, training, then quantization. Photos taken by users are never used.
 
 `resources/handwriting/haller-weights.json` names the Haller version of the
-weights (`haller-1`), the SHA-256 of each weight file and its release page;
+weights (`haller-2`), the SHA-256 of each weight file and its release page;
 `tests/test_handwriting_weights.py` checks that every weight file is listed
 there, matches its digest, has its reference vectors and is the one the
 engine loads, and that this page quotes the same digests. The device checks
@@ -1074,11 +1068,9 @@ gives an error rather than a read beyond the end of an array; the constants
 of `handwriting.h` are tested against those of `native/__init__.py`
 (`tests/test_handwriting_native_checks.py`). The weights stay in
 this repository, since the device works offline; the
-[Haller-1 release](https://github.com/haller-project/haller/releases/tag/haller-1)
-carries the same files with the model card, the recipe
-and the evaluation report. New weights (Haller-2, or Haller-1.1 without
-retraining) replace the files, the manifest, the reference vectors and the
-table above together.
+[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
+(not published yet) carries the same files with the model card, the recipe
+and the evaluation report.
 
 Haller is named after Neil M. Haller of Bellcore, author of RFC 1760, "The
 S/KEY One-Time Password System" (1995). S/KEY, designed with Phil Karn and

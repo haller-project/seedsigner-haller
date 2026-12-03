@@ -30,6 +30,7 @@ typedef struct {
     const hw_detector *detector;  /* detector.load_detector (NULL: no search in C) */
     int channels[9];              /* channels.Channels: word, number, card, height, card_kernel, link, fingerprint,
                                      code, other_text (-1: not given by the detector) */
+    double height_factor;         /* detector.height_factor (manifest key detector_height_factor); 0 is read as 1 */
 } hw_engine;
 
 enum { HW_CH_WORD, HW_CH_NUMBER, HW_CH_CARD, HW_CH_HEIGHT, HW_CH_CARD_KERNEL, HW_CH_LINK, HW_CH_FINGERPRINT,
@@ -525,7 +526,7 @@ int hw_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int cou
 void hw_sort_longest_first(hw_ctx *ctx, hw_ids *ids);
 int hw_in_document(const hw_ctx *ctx, const hw_det *d, double x, double y, int g);
 int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *columns, int loose, int role,
-                           const double (*margins)[3], int nm, hw_fp_line *found);
+                           const double (*margins)[3], int nm, int left_out, hw_fp_line *found);
 int hw_code_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int count, hw_cols *out, int *line,
                         hw_crop **crop);
 

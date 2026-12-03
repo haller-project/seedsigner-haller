@@ -39,7 +39,7 @@ struct haller_ctx {
 /* the parts of the block: the cache of the outputs of the networks, the work of a
    call, the objects of the photo (and a copy of a photo whose rows are not contiguous) */
 #define MEMO_BYTES ((size_t)4 << 20)
-#define SCRATCH_BYTES ((size_t)8 << 20)
+#define SCRATCH_BYTES ((size_t)12 << 20) /* the work of the Haller-2 detector: 9.6 MB; a narrower detector: 6.5 MB */
 #define SEARCH_BYTES ((size_t)16 << 20)
 #define SEARCH_PER_PIXEL 4
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
@@ -232,6 +232,16 @@ int haller_model_open(haller_model **model, const void *blob_, size_t size, void
     e->detector = det;
     for (int i = 0; i < 9; i++)
         e->channels[i] = channels[i];
+    /* the factor of the height map of the detector (detector_height_factor of the manifest): 1 without the entry */
+    const double *factor = array(blob, size, "", "height_factor", sizeof(double));
+    e->height_factor = 1.0;
+    if (factor) {
+        double f;
+        memcpy(&f, factor, sizeof f);
+        if (!(f > 0 && f < 100))
+            return HALLER_ERR_MODEL;
+        e->height_factor = f;
+    }
     *model = &st->model;
     return HALLER_OK;
 }

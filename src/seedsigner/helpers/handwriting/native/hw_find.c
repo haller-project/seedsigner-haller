@@ -693,13 +693,71 @@ int hw_in_document(const hw_ctx *ctx, const hw_det *d, double x, double y, int g
     return card == g || card == -1;
 }
 
+/* a box among the words of the layout: covered by one of its lines, or holding the center of one of its words */
+static int among_words(hw_ctx *ctx, const hw_ids *words, int b)
+{
+    if (hw_covered(ctx, words, b))
+        return 1;
+    for (int w = 0; w < words->n; w++) {
+        double x, y;
+        hw_box_center(&ctx->boxes[words->id[w]], &x, &y);
+        if (hw_covers(&ctx->boxes[b], x, y, 0.2, 0.6))
+            return 1;
+    }
+    return 0;
+}
+
+/* the boxes of the columns of `groups` outside the words of the layout, appended to `out` */
+static void outside_words(hw_ctx *ctx, const hw_cols *groups, const hw_ids *words, hw_ids *out)
+{
+    for (int c = 0; c < groups->n; c++)
+        for (int j = 0; j < groups->col[c].n; j++)
+            if (!among_words(ctx, words, groups->col[c].id[j]))
+                out->id[out->n++] = groups->col[c].id[j];
+}
+
+/* join_rows(lines, extra): the lines of extra reached by a line of lines on its row merged into it, in place; the
+   lines of extra left appended to `left` */
+static void join_rows(hw_ctx *ctx, const hw_ids *lines, const hw_ids *extra, hw_ids *left)
+{
+    const hw_settings *s = ctx->s;
+    for (int i = 0; i < extra->n; i++) {
+        const hw_obox *e = &ctx->boxes[extra->id[i]];
+        int joined = 0;
+        for (int k = 0; k < lines->n && !joined; k++) {
+            hw_obox *l = &ctx->boxes[lines->id[k]];
+            const double h = e->h > l->h ? e->h : l->h;   /* max(line.h, e.h) */
+            const double across = e->c > l->c ? e->c - l->c : l->c - e->c;
+            if (across < s->same_line * h && e->a0 <= l->a1 + s->ink_digit_gap * h
+                && e->a1 >= l->a0 - s->ink_digit_gap * h) {
+                /* Box.merge (min, max as Python's) */
+                if (e->a0 < l->a0)
+                    l->a0 = e->a0;
+                if (e->a1 > l->a1)
+                    l->a1 = e->a1;
+                const int64_t n = l->pixels + e->pixels;
+                l->c = (l->c * (double)l->pixels + e->c * (double)e->pixels) / (double)n;
+                if (e->h > l->h)
+                    l->h = e->h;
+                l->pixels = n;
+                joined = 1;
+            }
+        }
+        if (!joined)
+            left->id[left->n++] = extra->id[i];
+    }
+}
+
 /*
- * channel_fingerprint(fp, det, g, columns, loose, role, margins): the fingerprint line of document g from the lines
- * of the channel `role`. margins: NULL for FINGERPRINT_CROPS (and the widening to the numbers), else nm margins.
+ * channel_fingerprint(fp, det, g, columns, loose, role, margins, left_out): the fingerprint line of document g from
+ * the lines of the channel `role`. margins: NULL for FINGERPRINT_CROPS (and the widening to the numbers), else nm
+ * margins. left_out: the word boxes left out of the layout (left_out_words) are grouped into lines, extended by the
+ * ink of their row, merged into a line of the channel that reaches them on its row (join_rows) or tried as lines of
+ * their own; nothing is tried when no word box is left out.
  * Returns 0 (found filled, its line -1 when none), < 0 on error.
  */
 int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *columns, int loose, int role,
-                           const double (*margins)[3], int nm, hw_fp_line *found)
+                           const double (*margins)[3], int nm, int left_out, hw_fp_line *found)
 {
     memset(found, 0, sizeof *found);
     found->line = found->loose = found->other_line = -1;
@@ -714,6 +772,22 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
     for (int c = 0; c < columns->n; c++)
         for (int j = 0; j < columns->col[c].n; j++)
             words.id[words.n++] = columns->col[c].id[j];
+    /* left_out_words: the word boxes of the document on no line of the layout and holding none of its words */
+    hw_ids extra = {NULL, 0};
+    if (left_out) {
+        extra = hw_ids_take(ctx, d->words.n);
+        if (extra.n < 0)
+            return HW_FAIL;
+        for (int i = 0; i < d->words.n; i++) {
+            const int b = d->words.id[i];
+            double x, y;
+            hw_box_center(&ctx->boxes[b], &x, &y);
+            if (ctx->boxes[b].score > 0 && hw_in_document(ctx, d, x, y, g) && !among_words(ctx, &words, b))
+                extra.id[extra.n++] = b;
+        }
+        if (!extra.n)
+            return 0;
+    }
     /* channel_lines: the lines of the channel on the document, grouped into lines (on copies) */
     const hw_ids *channel = &d->lines[role];
     hw_ids on_doc = hw_ids_take(ctx, channel->n);
@@ -730,33 +804,35 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
     if (hw_copies(ctx, &on_doc, &copies) || hw_group_boxes(ctx, &copies, &grouped))
         return HW_FAIL;
     /* a line kept among the words of the layout (a word partly covered by the channel) is a word */
-    hw_ids lines = hw_ids_take(ctx, hw_word_count(&grouped));
+    hw_ids extra_lines = {NULL, 0};
+    hw_cols extra_grouped = {NULL, 0};
+    if (extra.n) {
+        hw_ids extra_copies;
+        if (hw_copies(ctx, &extra, &extra_copies) || hw_group_boxes(ctx, &extra_copies, &extra_grouped))
+            return HW_FAIL;
+        extra_lines = hw_ids_take(ctx, hw_word_count(&extra_grouped));
+        if (extra_lines.n < 0)
+            return HW_FAIL;
+        outside_words(ctx, &extra_grouped, &words, &extra_lines);
+    }
+    hw_ids lines = hw_ids_take(ctx, hw_word_count(&grouped) + extra_lines.n);
     if (lines.n < 0)
         return HW_FAIL;
-    for (int c = 0; c < grouped.n; c++)
-        for (int j = 0; j < grouped.col[c].n; j++) {
-            const int b = grouped.col[c].id[j];
-            if (hw_covered(ctx, &words, b))
-                continue;
-            int covers_word = 0;
-            for (int w = 0; w < words.n && !covers_word; w++) {
-                double x, y;
-                hw_box_center(&ctx->boxes[words.id[w]], &x, &y);
-                covers_word = hw_covers(&ctx->boxes[b], x, y, 0.2, 0.6);
-            }
-            if (!covers_word)
-                lines.id[lines.n++] = b;
-        }
-    if (!lines.n)
+    outside_words(ctx, &grouped, &words, &lines);
+    if (!lines.n && !extra_lines.n)
         return 0;
     /* each line extended by the ink of its row up to the words, numbers and other lines around it */
     const hw_ids *code = &d->lines[HW_LINE_CODE], *other = &d->lines[HW_LINE_OTHER_TEXT];
     hw_ids around = hw_ids_take(ctx, d->words.n + d->numbers.n + words.n + code->n + other->n);
     if (around.n < 0)
         return HW_FAIL;
-    for (int i = 0; i < d->words.n; i++)
-        if (ctx->boxes[d->words.id[i]].score > 0)
+    for (int i = 0; i < d->words.n; i++) {
+        int is_extra = 0;   /* the word boxes left out no longer stop the ink of a line */
+        for (int k = 0; k < extra.n && !is_extra; k++)
+            is_extra = extra.id[k] == d->words.id[i];
+        if (ctx->boxes[d->words.id[i]].score > 0 && !is_extra)
             around.id[around.n++] = d->words.id[i];
+    }
     for (int i = 0; i < d->numbers.n; i++)
         around.id[around.n++] = d->numbers.id[i];
     for (int i = 0; i < words.n; i++)
@@ -765,10 +841,20 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
         around.id[around.n++] = code->id[i];
     for (int i = 0; i < other->n; i++)
         around.id[around.n++] = other->id[i];
-    hw_cols one = {&lines, 1};
-    const int e = hw_ink_extend(ctx, d, &one, &around, NULL, ctx->s->ink_digit_gap);
-    if (e)
-        return e;
+    if (lines.n) {
+        hw_cols one = {&lines, 1};
+        const int e = hw_ink_extend(ctx, d, &one, &around, NULL, ctx->s->ink_digit_gap);
+        if (e)
+            return e;
+    }
+    if (extra_lines.n) {
+        hw_cols one = {&extra_lines, 1};
+        const int e = hw_ink_extend(ctx, d, &one, &around, NULL, ctx->s->ink_digit_gap);
+        if (e)
+            return e;
+        const hw_ids channel_lines = lines;   /* lines + join_rows(lines, extra_lines) */
+        join_rows(ctx, &channel_lines, &extra_lines, &lines);
+    }
     hw_ids tried = hw_ids_take(ctx, lines.n);
     if (tried.n < 0)
         return HW_FAIL;

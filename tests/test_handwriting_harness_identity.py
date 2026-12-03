@@ -23,6 +23,22 @@ np = pytest.importorskip("numpy")
 Image = pytest.importorskip("PIL.Image")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _shipped_detector_reassigned() -> bool:
+    """ True if the detector shipped gives reassigned channels: the reading then runs in C and never calls
+    detector.find_words, whose layouts this file records (they were written with the detector of Haller-1). The C
+    reading is checked by test_handwriting_harness_ref.py, test_handwriting_read_c.py and the regression set. """
+    try:
+        from seedsigner.helpers.handwriting import detector
+        return detector.channels().reassigned
+    except Exception:
+        return False
+
+
+if _shipped_detector_reassigned():
+    pytest.skip("layouts of detector.find_words written with the Haller-1 detector; the shipped detector reads in C",
+                allow_module_level=True)
 EXPECTED = os.path.join(HERE, "handwriting_harness_identity.json")
 PAGES = ("s-ink-reach-one-column.jpg", "s-two-fingerprints.jpg", "s-numbered-bands.jpg", "s-tight-numbered-columns.jpg",
          "s-fingerprint-hypothesis-12.jpg", "s-24-words-code-and-fingerprint.jpg", "s-safety-half-card-high-trust.jpg",

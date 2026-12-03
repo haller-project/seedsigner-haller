@@ -7,12 +7,14 @@
 
     The targets haller (haller.h end to end) and model (haller_model_open) read the weights blob named by
     HW_FUZZ_BLOB (seedsigner.helpers.haller.blob, packed from an engine whose detector gives the reassigned channels:
-    the C does not read the detector of Haller-1); without it they are skipped. They run HW_FUZZ_RUNS_HALLER inputs
+    the C does not read the detector of Haller-1); without it, the blob is packed from the shipped weights when their
+    detector gives the reassigned channels, else they are skipped. They run HW_FUZZ_RUNS_HALLER inputs
     (4 by default: a few seconds each under the sanitizers).
 """
 import os
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 
@@ -28,13 +30,37 @@ def build(target: str, clang: str = None):
     assert done.returncode == 0, f"make {target} failed: {done.stderr[-2000:]}"
 
 
+_shipped_blob = []
+
+
+def shipped_blob() -> str | None:
+    """ Weights blob packed once from the shipped weights, in a temporary directory; None if their detector gives
+    the Haller-1 channels (the C does not read it) or numpy is missing. """
+    if not _shipped_blob:
+        path = None
+        try:
+            from seedsigner.helpers.haller import blob
+            from seedsigner.helpers.handwriting import detector
+            if detector.channels().reassigned:
+                path = os.path.join(tempfile.mkdtemp(prefix="hw-fuzz-"), "haller.bin")
+                with open(path, "wb") as f:
+                    f.write(blob.pack())
+        except ImportError:
+            path = None
+        _shipped_blob.append(path)
+    return _shipped_blob[0]
+
+
 def environment(target: str) -> dict:
     if target not in WITH_BLOB:
         return dict(os.environ)
     blob = os.environ.get("HW_FUZZ_BLOB")
-    if not blob or not os.path.isfile(blob):
+    if blob and os.path.isfile(blob):
+        return dict(os.environ)
+    blob = shipped_blob()
+    if blob is None:
         pytest.skip("HW_FUZZ_BLOB: no weights blob of a detector with reassigned channels")
-    return dict(os.environ)
+    return dict(os.environ, HW_FUZZ_BLOB=blob)
 
 
 @pytest.mark.skipif(shutil.which("gcc") is None or shutil.which("make") is None, reason="gcc and make needed")

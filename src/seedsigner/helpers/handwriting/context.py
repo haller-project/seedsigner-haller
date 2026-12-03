@@ -19,7 +19,7 @@ from .native import hw_settings
 MEMORY = 32 << 20     # memo of the crops of one photo (emptied if exhausted: a cache)
 SEARCH = 24 << 20     # objects of the reading of one photo (boxes, detections, layouts), plus SEARCH_PER_PIXEL bytes
 SEARCH_PER_PIXEL = 4  # per pixel of the photo (copy of its region, reductions read by the ink)
-SCRATCH = 8 << 20     # work of one call (networks, decoder, lattices)
+SCRATCH = 12 << 20 # work of one call (networks, decoder, lattices); the Haller-2 detector takes 9.6 MB, a narrower detector 6.5 MB
 
 _context = []
 _on_network = [None]
@@ -44,7 +44,7 @@ class Context:
                              ("hw_line_memo_sizeof", native.LineMemo)):
             if getattr(lib, name)() != ctypes.sizeof(struct):
                 raise RuntimeError(f"{struct.__name__} does not match the library ({name})")
-        from .detector import load_detector
+        from .detector import height_factor, load_detector
         network, decoder = load_engine()
         assert isinstance(decoder, Decoder)
         _, self.detector, _, ch = load_detector()
@@ -57,7 +57,8 @@ class Context:
             self.abbreviable.ctypes.data, len(self.abbreviable), decoder.beam,
             native.WordSettings(int(NUMPY_2), INPUT_HEIGHT, MAX_INPUT_WIDTH, WORKING_HEIGHT, RULE_TEXT_HEIGHTS,
                                 RULE_CROP_HEIGHTS),
-            ctypes.addressof(self.detector), (ctypes.c_int * 9)(*[-1 if c is None else c for c in channels]))
+            ctypes.addressof(self.detector), (ctypes.c_int * 9)(*[-1 if c is None else c for c in channels]),
+            height_factor())
         self.settings = hw_settings.fill()
         self.ctx = ctypes.create_string_buffer(lib.hw_ctx_sizeof())
         self.memory = np.empty(MEMORY, np.uint8)

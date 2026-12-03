@@ -62,9 +62,10 @@ def test_perfect_word():
 
 
 def test_shipped_weights():
-    """ The shipped weights are those listed in the manifest: the detector of Haller-1 and the multitask reader. """
+    """ The shipped weights are those listed in the manifest: the detector of Haller-2 (reassigned channels) and
+    the multitask reader. """
     expected = {
-        "haller-2-detector.npz": "b33f6d02f1af87a4aff1cecc73368cc2230c2fa68d0eda977a112df437d501cc",
+        "haller-2-detector.npz": "327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e",
     }
     for name, sha256 in expected.items():
         with open(os.path.join(os.path.dirname(MODEL_PATH), name), "rb") as f:
@@ -115,6 +116,16 @@ def fake_find(words: list[str]):
 
 
 
+def haller_1_path(monkeypatch):
+    """ The reading in Python of a detector with the Haller-1 channels, whatever the detector shipped: the tests that
+    give the layout (fake_find) check this path; with a detector of reassigned channels the whole reading runs in C
+    and does not call detector.find_words. """
+    import seedsigner.helpers.handwriting as hw
+    from seedsigner.helpers.handwriting.channels import HALLER_1
+    monkeypatch.setattr(hw.detector, "channels", lambda: HALLER_1)
+
+
+
 def counting_networks(monkeypatch) -> dict[str, int]:
     """ Counts the calls to the reader of the engine. """
     import seedsigner.helpers.handwriting as hw
@@ -148,6 +159,7 @@ def test_one_reading_whatever_the_seed(monkeypatch):
     """ Each crop is read once, whether the seed is valid or not (no second network). """
     import seedsigner.helpers.handwriting as hw
     valid = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split()
+    haller_1_path(monkeypatch)
     for words in (valid, valid[:-1] + ["zoo"]):
         calls = counting_networks(monkeypatch)
         monkeypatch.setattr(hw.detector, "find_words", fake_find(words))
@@ -177,6 +189,7 @@ def test_read_seed_reports_progress(monkeypatch):
     """ The progress goes forward from 0 to 1, and each word read is reported. """
     import seedsigner.helpers.handwriting as hw
     words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split()
+    haller_1_path(monkeypatch)
     monkeypatch.setattr(hw.detector, "find_words", fake_find(words))
     fractions, read = [], []
     hw.read_seed(Image.new("L", (10, 10)), progress=fractions.append,

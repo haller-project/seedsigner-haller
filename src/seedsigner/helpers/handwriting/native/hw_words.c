@@ -1217,15 +1217,22 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         return HW_FAIL;
     if (!found.crop && ctx->judge) {
         /* the fingerprint line from its channel, on the strict thresholds, then on the loose margin */
-        if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_FINGERPRINT, NULL, 0, &found))
+        if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_FINGERPRINT, NULL, 0, 0, &found))
             return HW_FAIL;
+        if (!found.crop) {
+            /* the word boxes left out of the layout joined to the lines of the channel, on the strict thresholds, one
+               crop each: a fingerprint whose digits were taken by the word channel, or seen by it only */
+            const double (*one)[3] = (const double (*)[3])s->fingerprint_crops;
+            if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_FINGERPRINT, one, 1, 1, &found))
+                return HW_FAIL;
+        }
         if (!found.crop && d->cards) {
             /* on a card, the fingerprint under the check code may be seen by the other-text channel only */
             const double (*one)[3] = (const double (*)[3])s->fingerprint_crops;
-            if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_OTHER_TEXT, one, 1, &found))
+            if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_OTHER_TEXT, one, 1, 0, &found))
                 return HW_FAIL;
         }
-        if (!found.crop && hw_channel_fingerprint(ctx, d, g, &columns, 1, HW_LINE_FINGERPRINT, NULL, 0, &found))
+        if (!found.crop && hw_channel_fingerprint(ctx, d, g, &columns, 1, HW_LINE_FINGERPRINT, NULL, 0, 0, &found))
             return HW_FAIL;
     }
     /* lines kept out: the fingerprint (unless an optional line outside the rows), the second line, the code */

@@ -101,7 +101,8 @@ class Engine(ctypes.Structure):
     """ hw_engine of hw_read.h: the reader and the decoder of engine.load_engine. """
     _fields_ = [("net", ctypes.c_void_p), ("classes", ctypes.c_int), ("trie", ctypes.c_void_p), ("words", ctypes.c_int),
                 ("abbreviable", ctypes.c_void_p), ("abbreviated", ctypes.c_int), ("beam", ctypes.c_float),
-                ("word", WordSettings), ("detector", ctypes.c_void_p), ("channels", ctypes.c_int * 9)]
+                ("word", WordSettings), ("detector", ctypes.c_void_p), ("channels", ctypes.c_int * 9),
+                ("height_factor", ctypes.c_double)]
 
 
 

@@ -302,8 +302,13 @@ def test_two_searches_check_three_seeds_at_most(monkeypatch):
     monkeypatch.setattr(handwriting.detector, "find_words",
                         lambda *a, **k: searches.append(k.get("crossed")) or find_words(*a, **k))
     reading = handwriting.read_seed(rendered_list(words + [fingerprint.seed_fingerprint(other)]))
-    assert True in searches and False in searches
     assert not reading.verified and reading.fingerprint.status == "mismatch"
+    if handwriting.detector.channels().reassigned:
+        # the whole reading runs in C (native/hw_seed.c): neither detector.find_words nor seed_fingerprint is called;
+        # the seeds compared are those the C reports
+        assert 1 <= reading.fingerprint.checked <= handwriting.settings.FINGERPRINT_CANDIDATES
+        return
+    assert True in searches and False in searches
     assert 1 <= len(compared) <= handwriting.settings.FINGERPRINT_CANDIDATES
 
 

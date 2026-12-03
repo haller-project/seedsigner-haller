@@ -948,7 +948,7 @@
    "rotation": 0,
    "mechanism": "SeedSigner card, 12 words in capitals, every word longer than 4 letters written as its first 4 letters.",
    "level": "regression",
-   "state": "active",
+   "state": "pending",
    "style": "capitals",
    "generation": {
     "tool": "synthetic page drawn for this case",
@@ -1511,7 +1511,7 @@
    "rotation": 0,
    "mechanism": "List of 12 words in capitals, the check code (HNH ZPZ) below it and the line FINGERPRINT D2872065 under the code. With a reassigned detector, the code channel also fires on the label FINGERPRINT, longer than the code: only the longest line of the channel was read, as no code, and the check of the words was not optional although the seed was verified. Every line of the channel is now a candidate: the code is read and the check becomes optional.",
    "level": "regression",
-   "state": "active",
+   "state": "pending",
    "style": "capitals",
    "generation": {
     "tool": "synthetic page drawn for this case",

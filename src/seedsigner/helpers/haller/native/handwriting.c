@@ -98,6 +98,65 @@ static inline int32_t dot_pairs(const int16_t *a, const int16_t *b, int n, int32
 #endif
 
 
+/* ESP32-P4 vector path (PIE, chosen when the compiler targets it: __riscv_xespv): sums of int16 products with
+ * esp.vmulas.s16.xacc, accumulated in the 40-bit XACC register, whose low 32 bits are read back. The products are at
+ * most 2047 * 32768 and a sum has at most 9 * 256 terms, below 2^39: XACC holds the exact sum, and its low 32 bits
+ * are that sum modulo 2^32, as smlad gives. The convolutions go pixel by pixel (every output channel of a pixel while
+ * its neighbourhood is in the cache), fused with the pooling and the requantization; the detector keeps its
+ * activations with the channels padded to a multiple of 8 with zeros, and reads a copy of its weights padded in the
+ * same way (hw_detector_pack). HW_PARALLEL: the rows of a layer in two halves, one per core, through hw_parallel2,
+ * given by the program. The same bits as the scalar code. HW_GENERIC forces the scalar code. */
+#if !defined(HW_GENERIC) && !defined(HW_SIMD) && defined(__riscv_xespv)
+#define HW_SIMD 1
+#define HW_SIMD_PIE 1
+/* unaligned 128-bit loads (bit 1 of the PIE configuration register, one per core, not saved with the context of a
+ * task): set by every function that runs the vector code, on the core that runs it */
+static inline void pie_setup(void)
+{
+    __asm__ volatile("esp.movx.r.cfg t5\n\tori t5, t5, 2\n\tesp.movx.w.cfg t5" : : : "t5");
+}
+
+/* XACC += sum of a[i] * b[i] over n8 groups of 8 int16 (n8 > 0) */
+#define PIE_MACS(A, B, N8)                                                      \
+    do {                                                                        \
+        const int16_t *pa_ = (A), *pb_ = (B);                                   \
+        int n_ = (N8);                                                          \
+        __asm__ volatile(                                                       \
+            "mv t3, %0\n\t"                                                    \
+            "mv t4, %1\n\t"                                                    \
+            "mv t5, %2\n\t"                                                    \
+            "esp.lp.setup 0, t5, 2f\n\t"                                       \
+            "esp.vld.128.ip q0, t3, 16\n\t"                                    \
+            "esp.vld.128.ip q1, t4, 16\n\t"                                    \
+            "2: esp.vmulas.s16.xacc q0, q1\n\t"                                \
+            : : "r"(pa_), "r"(pb_), "r"(n_) : "t3", "t4", "t5", "memory");      \
+    } while (0)
+
+static inline void pie_zero(void) { __asm__ volatile("esp.zero.xacc"); }
+
+static inline int32_t pie_low(void)
+{
+    int32_t r;
+    __asm__ volatile("esp.movx.r.xacc.l t5\n\tmv %0, t5" : "=r"(r) : : "t5");
+    return r;
+}
+
+/* acc + sum of a[i] * b[i], i < n (n even), modulo 2^32 */
+static inline int32_t dot_pairs(const int16_t *a, const int16_t *b, int n, int32_t acc)
+{
+    const int n8 = n >> 3;
+    if (n8) {
+        pie_zero();
+        PIE_MACS(a, b, n8);
+        acc = (int32_t)((uint32_t)acc + (uint32_t)pie_low());
+    }
+    for (int c = n8 * 8; c < n; c += 2)
+        acc = smlad(pair(a + c), pair(b + c), acc);
+    return acc;
+}
+#endif
+
+
 /* ReLU and requantization of an accumulator to the 12-bit activation range */
 static inline int16_t requant(int32_t acc, int32_t mul)
 {
@@ -175,8 +234,16 @@ static void conv_first(const int16_t *in, int Hc, int W, const int16_t *w, const
 
 
 /* Channel loop of CONV3X3 for one tap: scalar, or vector accumulators
- * (CONV_START, CONV_END) on x86; CC is a multiple of 8. */
-#if defined(HW_SIMD)
+ * (CONV_START, CONV_END) on x86, or the dot products of PIE; CC is a multiple of 8. */
+#if defined(HW_SIMD_PIE)
+#define CONV_START
+#define CONV_TAP(CC)                                                            \
+        s0 = dot_pairs(p, w0 + kk, (CC), s0);                                   \
+        s1 = dot_pairs(p, w1 + kk, (CC), s1);                                   \
+        s2 = dot_pairs(p, w2 + kk, (CC), s2);                                   \
+        s3 = dot_pairs(p, w3 + kk, (CC), s3);
+#define CONV_END
+#elif defined(HW_SIMD)
 #if defined(__AVX2__)
 #define CONV_START __m256i v0 = _mm256_setzero_si256(), v1 = v0, v2 = v0, v3 = v0; \
     __m128i u0 = _mm_setzero_si128(), u1 = u0, u2 = u0, u3 = u0;
@@ -346,6 +413,115 @@ static void pool(const int32_t *acc, int Hc, int W, int O, int ph, int pw, const
 }
 
 
+#if defined(HW_SIMD_PIE)
+/* PIE, fused layers: the accumulator of a pixel (bias + sum modulo 2^32, as conv) is used at once, without the int32
+ * buffer: max over the ph x pw window and requantization (as pool), or accumulator * scale + bias for the output
+ * layer of the detector. Same values, same order of operations. The input holds the rows [yoff, ...) of a layer of
+ * Hc rows (a band of rows of a concatenation: the rows next to it are there), C channels per pixel (a multiple of
+ * 8; first: one channel, zero-padded input of (Hc + 2) x (W + 2)). Weights [O][3][3][C]. The output holds Op channels
+ * per pixel, the channels O..Op-1 set to 0. */
+typedef struct {
+    const int16_t *in; int Hc, W, C, yoff; const int16_t *w; const int32_t *b; int O, Op;
+    int ph, pw; const int32_t *mul; int16_t *out;   /* pooling */
+    const float *so, *bo; float *fout;              /* output layer (fout not NULL) */
+    int first, Y0, Y1;                              /* rows [Y0, Y1) of the output */
+} fused_job;
+
+static inline int32_t pie_pixel(const fused_job *j, const int16_t *wk, int32_t bias, int y, int x)
+{
+    const int C = j->C, W = j->W, ya = y > 0 ? -1 : 0, yb = y < j->Hc - 1 ? 1 : 0;
+    pie_zero();
+    if (x > 0 && x < W - 1) {
+        /* the three taps of a row are contiguous in the input and in the weights: one run of 3 C products */
+        const int16_t *p = j->in + ((size_t)(y + ya - j->yoff) * W + (x - 1)) * C;
+        const int16_t *k = wk + (ya + 1) * 3 * C;
+        for (int dy = ya; dy <= yb; dy++, p += (size_t)W * C, k += 3 * C)
+            PIE_MACS(p, k, 3 * C / 8);
+    } else {
+        const int xa = x > 0 ? -1 : 0, xb = x < W - 1 ? 1 : 0;
+        for (int dy = ya; dy <= yb; dy++)
+            for (int dx = xa; dx <= xb; dx++)
+                PIE_MACS(j->in + ((size_t)(y + dy - j->yoff) * W + (x + dx)) * C, wk + ((dy + 1) * 3 + dx + 1) * C,
+                         C / 8);
+    }
+    return (int32_t)((uint32_t)bias + (uint32_t)pie_low());
+}
+
+static void conv_pool_rows(const fused_job *j, int Y0, int Y1)
+{
+    const int W2 = j->W / j->pw, K = 9 * j->C, O = j->O, WB = j->W + 2;
+    int32_t m[256];   /* O <= 256 (checked by fused_run) */
+    for (int Y = Y0; Y < Y1; Y++)
+        for (int X = 0; X < W2; X++) {
+            for (int o = 0; o < O; o++)
+                m[o] = INT32_MIN;
+            for (int dy = 0; dy < j->ph; dy++)
+                for (int dx = 0; dx < j->pw; dx++) {
+                    const int y = Y * j->ph + dy, x = X * j->pw + dx;
+                    if (j->first) {
+                        const int16_t *r0 = j->in + (size_t)(y - j->yoff) * WB, *r1 = r0 + WB, *r2 = r1 + WB;
+                        const int32_t a0 = r0[x], a1 = r0[x + 1], a2 = r0[x + 2], a3 = r1[x], a4 = r1[x + 1],
+                                      a5 = r1[x + 2], a6 = r2[x], a7 = r2[x + 1], a8 = r2[x + 2];
+                        for (int o = 0; o < O; o++) {
+                            const int16_t *k = j->w + o * 9;
+                            const int32_t v = j->b[o]
+                                + k[0] * a0 + k[1] * a1 + k[2] * a2
+                                + k[3] * a3 + k[4] * a4 + k[5] * a5
+                                + k[6] * a6 + k[7] * a7 + k[8] * a8;
+                            m[o] = v > m[o] ? v : m[o];
+                        }
+                    } else
+                        for (int o = 0; o < O; o++) {
+                            const int32_t v = pie_pixel(j, j->w + (size_t)o * K, j->b[o], y, x);
+                            m[o] = v > m[o] ? v : m[o];
+                        }
+                }
+            int16_t *q = j->out + ((size_t)Y * W2 + X) * j->Op;
+            for (int o = 0; o < O; o++)
+                q[o] = requant(m[o], j->mul[o]);
+            for (int o = O; o < j->Op; o++)
+                q[o] = 0;
+        }
+}
+
+static void conv_head_rows(const fused_job *j, int y0, int y1)
+{
+    const int K = 9 * j->C, n = j->Hc * j->W;
+    for (int y = y0; y < y1; y++)
+        for (int x = 0; x < j->W; x++)
+            for (int o = 0; o < j->O; o++) {
+                const int32_t a = pie_pixel(j, j->w + (size_t)o * K, 0, y, x);
+                j->fout[(size_t)o * n + (size_t)y * j->W + x] = (float)a * j->so[o] + j->bo[o];
+            }
+}
+
+static void fused_part(void *ctx, int part)
+{
+    const fused_job *j = ctx;
+    const int mid = j->Y0 + (j->Y1 - j->Y0) / 2, r0 = part ? mid : j->Y0, r1 = part ? j->Y1 : mid;
+    pie_setup();
+    if (j->fout)
+        conv_head_rows(j, r0, r1);
+    else
+        conv_pool_rows(j, r0, r1);
+}
+
+static void fused_run(const fused_job *j)
+{
+    if (j->O > 256)
+        return;   /* not used by the networks of handwriting.h (at most 128 channels) */
+#if defined(HW_PARALLEL)
+    if (j->Y1 - j->Y0 >= 2) {
+        hw_parallel2(fused_part, (void *)j);
+        return;
+    }
+#endif
+    fused_part((void *)j, 0);
+    fused_part((void *)j, 1);
+}
+#endif
+
+
 /* 1D convolution, kernel 3, dilation dil, zero padding ("same"): input T x C,
  * output T x O requantized, weights [O][3][C] */
 static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int32_t *b, const int32_t *mul,
@@ -398,6 +574,70 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
             out[(size_t)t * O + o] = requant(s, mul[o]);
         }
 }
+
+
+#if defined(HW_SIMD_PIE)
+/* PIE: the 1D convolutions and the output layer of the word network, the frames in two halves (one per core). An
+ * output is bias + the sum of its three taps modulo 2^32, accumulated in XACC: the same values as conv1d. */
+typedef struct {
+    const int16_t *in; int T, C; const int16_t *w; const int32_t *b, *mul; int O, dil; int16_t *out;  /* conv1d */
+    const hw_network *net; int classes; float *logits;                                              /* output */
+} frames_job;
+
+static void conv1d_pie_rows(const frames_job *j, int t0, int t1)
+{
+    const int C = j->C, K = 3 * C;
+    for (int t = t0; t < t1; t++) {
+        int16_t *q = j->out + (size_t)t * j->O;
+        for (int o = 0; o < j->O; o++) {
+            const int16_t *wo = j->w + (size_t)o * K;
+            pie_zero();
+            for (int k = 0; k < 3; k++) {
+                const int tt = t + (k - 1) * j->dil;
+                if (tt >= 0 && tt < j->T)
+                    PIE_MACS(j->in + (size_t)tt * C, wo + k * C, C / 8);
+            }
+            q[o] = requant((int32_t)((uint32_t)j->b[o] + (uint32_t)pie_low()), j->mul[o]);
+        }
+    }
+}
+
+static void output_rows(const frames_job *j, int t0, int t1)
+{
+    const hw_network *net = j->net;
+    const int d = net->hidden, T = j->T;
+    for (int t = t0; t < t1; t++) {
+        const int16_t *p = j->in + (size_t)t * d;
+        for (int k = 0; k < j->classes; k++) {
+            const int32_t s = dot_pairs(p, net->wo + (size_t)k * d, d, 0);
+            j->logits[(size_t)k * T + t] = (float)s * net->so[k] + net->bo[k];
+        }
+    }
+}
+
+static void frames_part(void *ctx, int part)
+{
+    const frames_job *j = ctx;
+    const int mid = j->T / 2, t0 = part ? mid : 0, t1 = part ? j->T : mid;
+    pie_setup();
+    if (j->logits)
+        output_rows(j, t0, t1);
+    else
+        conv1d_pie_rows(j, t0, t1);
+}
+
+static void frames_run(const frames_job *j)
+{
+#if defined(HW_PARALLEL)
+    if (j->T >= 2) {
+        hw_parallel2(frames_part, (void *)j);
+        return;
+    }
+#endif
+    frames_part((void *)j, 0);
+    frames_part((void *)j, 1);
+}
+#endif
 
 
 /* Layer i of the word network: output channels, input channels, taps. */
@@ -594,6 +834,21 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
         for (int x = 0; x < width; x++)
             b[(y + 1) * (W + 2) + x + 1] = (int16_t)(img[y * width + x] << 3);
 
+#if defined(HW_SIMD_PIE)
+    pie_setup();
+    if (c1 % 8 == 0 && c2 % 8 == 0 && c3 % 8 == 0 && c1 <= 256 && c2 <= 256 && c3 <= 256) {
+        /* the four 2D layers fused with their pooling (rows of their outputs: 16, 8, 4, 2) */
+        const fused_job l0 = {b, H, W, 1, 0, net->w[0], net->b[0], c1, c1, 2, 2, net->m[0], a, 0, 0, 0, 1, 0, H / 2};
+        fused_run(&l0);
+        const fused_job l1 = {a, 16, W2, c1, 0, net->w[1], net->b[1], c2, c2, 2, 2, net->m[1], b, 0, 0, 0, 0, 0, 8};
+        fused_run(&l1);
+        const fused_job l2 = {b, 8, W4, c2, 0, net->w[2], net->b[2], c3, c3, 2, 1, net->m[2], a, 0, 0, 0, 0, 0, 4};
+        fused_run(&l2);
+        const fused_job l3 = {a, 4, W4, c3, 0, net->w[3], net->b[3], c3, c3, 2, 1, net->m[3], b, 0, 0, 0, 0, 0, 2};
+        fused_run(&l3);
+    } else
+#endif
+    {
     conv_first(b, H, W, net->w[0], net->b[0], net->c1, acc);
     pool(acc, H, W, c1, 2, 2, net->m[0], a);
 #if defined(HW_SIMD)
@@ -610,11 +865,24 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
     pool(acc, 8, W4, c3, 2, 1, net->m[2], a);
     CONV_LAYER(3, a, 4, W4, c3, c3);
     pool(acc, 4, W4, c3, 2, 1, net->m[3], b);
+    }
 
     /* columns: a[t][h * c3 + c] = b[h][t][c] */
     for (int t = 0; t < W4; t++)
         for (int h = 0; h < 2; h++)
             memcpy(a + (size_t)t * 2 * c3 + h * c3, b + ((size_t)h * W4 + t) * c3, sizeof(int16_t) * c3);
+#if defined(HW_SIMD_PIE)
+    if ((2 * c3) % 8 == 0 && d % 8 == 0) {
+        const frames_job j4 = {a, W4, 2 * c3, net->w[4], net->b[4], net->m[4], d, 1, b, NULL, 0, NULL};
+        frames_run(&j4);
+        const frames_job j5 = {b, W4, d, net->w[5], net->b[5], net->m[5], d, 2, a, NULL, 0, NULL};
+        frames_run(&j5);
+        /* output layer: the frames t < T of a (T <= W4) */
+        const frames_job jo = {a, T, d, NULL, NULL, NULL, 0, 0, NULL, net, classes, out};
+        frames_run(&jo);
+        return T;
+    }
+#endif
 #if defined(HW_SIMD)
     conv1d(a, W4, 2 * c3, net->w[4], net->b[4], net->m[4], d, 1, b);
     conv1d(b, W4, d, net->w[5], net->b[5], net->m[5], d, 2, a);
@@ -983,6 +1251,13 @@ typedef struct {
 } det_layout;
 
 
+/* channels of an activation of the detector: padded to a multiple of 8 with zeros on the PIE path */
+#if defined(HW_SIMD_PIE)
+#define DET_PAD(c) (((c) + 7) & ~7)
+#else
+#define DET_PAD(c) (c)
+#endif
+
 static void detector_layout(const hw_detector *net, det_layout *l)
 {
     size_t acc = (size_t)band_rows(HW_DETECTOR_HEIGHT) * HW_DETECTOR_WIDTH * net->channels[0], act = 0, cat = 0;
@@ -995,12 +1270,15 @@ static void detector_layout(const hw_detector *net, det_layout *l)
         const int rows = a < 0 ? band_rows(hi) : band_rows_in(hi);
         acc = max_size(acc, (size_t)rows * wi * net->channels[i]);
         if (b >= 0)
-            cat = max_size(cat, (size_t)rows * wi * (net->channels[a] + net->channels[b]));
+            cat = max_size(cat, (size_t)rows * wi * (DET_PAD(net->channels[a]) + DET_PAD(net->channels[b])));
         l->out[i] = act;
-        act += ((size_t)l->h[i] * l->w[i] * net->channels[i] + 1) / 2 * 2;
+        act += ((size_t)l->h[i] * l->w[i] * DET_PAD(net->channels[i]) + 1) / 2 * 2;
     }
     const int last = HW_DETECTOR_LAYERS - 1;
     l->acc = max_size(acc, (size_t)band_rows_in(l->h[last]) * l->w[last] * HW_DETECTOR_OUTPUTS);
+#if defined(HW_SIMD_PIE)
+    l->acc = 0;   /* every layer fused with its pooling: no accumulators */
+#endif
     l->input = (size_t)(HW_DETECTOR_HEIGHT + 2) * (HW_DETECTOR_WIDTH + 2);
     l->cat = (cat + 1) / 2 * 2;
     l->act = act;
@@ -1027,6 +1305,106 @@ static void gather(const int16_t *t, int c, int up, int y0, int y1, int w, int C
 }
 
 
+#if defined(HW_SIMD_PIE)
+/* PIE: the weights of layers 1-11 and of the output layer with their input channels padded with zeros as the
+ * activations ([O][3][3][Cp], Cp = DET_PAD(ca) + DET_PAD(cb) for a concatenation of ca and cb channels); wp[i] points
+ * to those of layer i (int16), the output layer follows layer 11. Returns the number of int16. */
+static size_t pad_layer(const int16_t *w, int O, int ca, int cb, int16_t *out)
+{
+    const int C = ca + cb, pa = DET_PAD(ca), Cp = pa + DET_PAD(cb);
+    if (out) {
+        memset(out, 0, (size_t)O * 9 * Cp * sizeof(int16_t));
+        for (int k = 0; k < O * 9; k++) {
+            memcpy(out + (size_t)k * Cp, w + (size_t)k * C, (size_t)ca * sizeof(int16_t));
+            if (cb)
+                memcpy(out + (size_t)k * Cp + pa, w + (size_t)k * C + ca, (size_t)cb * sizeof(int16_t));
+        }
+    }
+    return (size_t)O * 9 * Cp;
+}
+
+/* input channels of layer i (before the concatenation) */
+static void layer_inputs(const hw_detector *net, int i, int *ca, int *cb)
+{
+    const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b;
+    *ca = a < 0 ? 1 : net->channels[a];
+    *cb = b < 0 ? 0 : net->channels[b];
+}
+
+static size_t detector_pad(hw_detector *net, int16_t *out)
+{
+    size_t n = 0;
+    for (int i = 1; i < HW_DETECTOR_LAYERS; i++) {
+        int ca, cb;
+        layer_inputs(net, i, &ca, &cb);
+        if (out)
+            net->wp[i] = (const uint32_t *)(out + n);
+        n += pad_layer(net->w[i], net->channels[i], ca, cb, out ? out + n : NULL);
+    }
+    n += pad_layer(net->wo, HW_DETECTOR_OUTPUTS, net->channels[HW_DETECTOR_LAYERS - 1], 0, out ? out + n : NULL);
+    return n;
+}
+
+size_t hw_detector_pack_size(const hw_detector *net)
+{
+    return detector_pad((hw_detector *)net, NULL) * sizeof(int16_t);
+}
+
+
+void hw_detector_pack(hw_detector *net, void *buf)
+{
+    net->wp[0] = NULL;
+    detector_pad(net, buf);
+}
+
+
+/* the detector on the PIE path: every layer fused with its pooling; a concatenation by bands of rows (its copy holds a
+ * band and the row above and below it, only the rows of the band are computed) */
+static void detector_maps_pie(const hw_detector *net, const det_layout *l, const int16_t *input, int16_t *act,
+                              int16_t *cat, float *out)
+{
+    const int HI = HW_DETECTOR_HEIGHT, WI = HW_DETECTOR_WIDTH;
+    pie_setup();
+    for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
+        const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b, p = DET_LAYERS[i].pool ? 2 : 1;
+        const int O = net->channels[i], Op = DET_PAD(O);
+        int16_t *o = act + l->out[i];
+        if (a < 0) {
+            const fused_job j = {input, HI, WI, 1, 0, net->w[i], net->b[i], O, Op, p, p, net->m[i], o, NULL, NULL,
+                                 NULL, 1, 0, HI / p};
+            fused_run(&j);
+            continue;
+        }
+        const int16_t *w16 = (const int16_t *)net->wp[i];
+        const int h = l->h[a], w = l->w[a], ca = DET_PAD(net->channels[a]);
+        if (b < 0) {
+            const fused_job j = {act + l->out[a], h, w, ca, 0, w16, net->b[i], O, Op, p, p, net->m[i], o, NULL, NULL,
+                                 NULL, 0, 0, h / p};
+            fused_run(&j);
+            continue;
+        }
+        const int cb = DET_PAD(net->channels[b]);
+        for (int y0 = 0, n = band_rows(h); y0 < h; y0 += n) {
+            const int y1 = y0 + n < h ? y0 + n : h;
+            const int ya = y0 > 0 ? y0 - 1 : 0, yb = y1 < h ? y1 + 1 : h;
+            gather(act + l->out[a], ca, 1, ya, yb, w, ca + cb, 0, cat);
+            gather(act + l->out[b], cb, 2, ya, yb, w, ca + cb, ca, cat);
+            const fused_job j = {cat, h, w, ca + cb, ya, w16, net->b[i], O, Op, p, p, net->m[i], o, NULL, NULL, NULL,
+                                 0, y0 / p, y1 / p};
+            fused_run(&j);
+        }
+    }
+    /* output layer: accumulator * scale + bias, maps channel-major */
+    const int last = HW_DETECTOR_LAYERS - 1, h = l->h[last], w = l->w[last];
+    int ca, cb;
+    layer_inputs(net, last, &ca, &cb);
+    const int16_t *wo = (const int16_t *)net->wp[last] + (size_t)net->channels[last] * 9 * (DET_PAD(ca) + DET_PAD(cb));
+    static const int32_t zero[HW_DETECTOR_OUTPUTS];
+    const fused_job j = {act + l->out[last], h, w, DET_PAD(net->channels[last]), 0, wo, zero, HW_DETECTOR_OUTPUTS,
+                         HW_DETECTOR_OUTPUTS, 1, 1, NULL, NULL, net->so, net->bo, out, 0, 0, h};
+    fused_run(&j);
+}
+#else
 /* Input channels of layer i of the detector (0 for the first layer); 0 also
  * when the layer is not packed (x86 vector path, or sizes that do not fit). */
 static int detector_packable_inputs(const hw_detector *net, int i)
@@ -1068,6 +1446,9 @@ void hw_detector_pack(hw_detector *net, void *buf)
 }
 
 
+#endif
+
+
 void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, float *out)
 {
     det_layout l;
@@ -1082,6 +1463,11 @@ void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, fl
         for (int x = 0; x < WI; x++)
             input[(y + 1) * (WI + 2) + x + 1] = (int16_t)(img[y * WI + x] << 3);
 
+#if defined(HW_SIMD_PIE)
+    detector_maps_pie(net, &l, input, act, cat, out);
+    (void)acc;
+    return;
+#endif
     for (int i = 0; i < HW_DETECTOR_LAYERS; i++) {
         const int a = DET_LAYERS[i].a, b = DET_LAYERS[i].b, p = DET_LAYERS[i].pool ? 2 : 1;
         const int O = net->channels[i];

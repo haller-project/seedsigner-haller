@@ -2,13 +2,19 @@
 Loads a seed from a photo of its handwritten words: a SeedSigner 12-word or 24-word
 seed card, or a free list of words.
 
-Flow: photo (HandwrittenScanView), reading (HandwrittenReadView), result
-(HandwrittenStatusView: verified by the fingerprint written with the words, or else a
-trust level), review of the words (HandwrittenReviewView, HandwrittenWordView,
-HandwrittenWordEntryView): unless the seed was verified, every word is confirmed by the
-user, one after the other in the order shown; then, when the seed was not verified, its
-fingerprint (HandwrittenFingerprintView), and the standard SeedFinalizeView.
+Flow: photo (HandwrittenScanView), reading (HandwrittenReadView),
+result (HandwrittenStatusView: checksum, fingerprint written with the words, check code
+below the last word, and the confidence of the reader for information), check of the
+words (HandwrittenCheckView: one word at a time, the words pointed at by the check code
+or marked by the reader first), then, when the seed was not verified by its
+fingerprint, its fingerprint (HandwrittenFingerprintView), when every word was confirmed
+and the page shows no trace of a check code, the code to write under the last word
+(HandwrittenWriteCodeView), and the standard SeedFinalizeView. Checking the words is
+always required, except when the checksum, the fingerprint and the check code all agree
+(`Reading.review_optional`): it is then offered.
 
+The reading is the engine Haller, behind `seedsigner.helpers.haller` (one call,
+`haller.read`, and an immutable result, `haller.Reading`).
 The photo is only kept in memory (as JPEG data), and only until the reading is done.
 """
 import threading
@@ -18,69 +24,59 @@ from gettext import gettext as _
 from seedsigner.gui.components import FontAwesomeIconConstants, GUIConstants, SeedSignerIconConstants
 from seedsigner.gui.screens import (RET_CODE__BACK_BUTTON, ButtonListScreen, DireWarningScreen,
     LargeIconStatusScreen, WarningScreen)
-from seedsigner.gui.screens.handwritten_screens import (HandwrittenNoticeScreen, HandwrittenReadingScreen,
-    HandwrittenScanScreen, HandwrittenWordScreen)
+from seedsigner.gui.screens.handwritten_screens import (HandwrittenCheckCodeScreen, HandwrittenChecksScreen,
+    HandwrittenNoticeScreen, HandwrittenReadingScreen, HandwrittenScanScreen, HandwrittenWordCheckScreen)
 from seedsigner.gui.screens.screen import ButtonOption, ButtonOptionWithoutTranslation
 from seedsigner.gui.screens.seed_screens import SeedMnemonicEntryScreen
 from seedsigner.hardware.camera import Camera
 from seedsigner.helpers.l10n import mark_for_translation as _mft
 from seedsigner.models.seed import InvalidSeedException, Seed
+from seedsigner.models.settings import SettingsConstants
 from seedsigner.views.view import BackStackView, Destination, MainMenuView, View
 
 
 
 class HandwrittenReview:
     """
-    The reading of the photo and the words confirmed by the user so far, shared by the
-    review Views through their `view_args`. The default `repr()` keeps the words out of
-    the Controller's back_stack logs.
+    The reading of the photo, shared by the review Views through their `view_args`, so
+    that going back finds the words already confirmed. `reading` is the only state that
+    changes: each word confirmed replaces it by `reading.confirm(k, word)`. `first` is the
+    reading as made from the photo; it fixes the order of the check and the seed that
+    its fingerprint verified. The default `repr()` keeps the words out of the
+    Controller's back_stack logs.
     """
     def __init__(self, reading):
+        self.first = reading
         self.reading = reading
-        self.confirmed: dict[int, str] = {}
-        self._analyses = {}
 
 
-    def analyze(self, excluded_index: int = None):
+    @property
+    def order(self) -> tuple:
         """
-        Checksum analysis of the reading with the confirmed words fixed, except the
-        word at `excluded_index`. Each analysis is computed once (up to a few seconds
-        on a Pi Zero for 24 uncertain words).
+        Positions in the order they are checked, set by the reading: the words pointed
+        at by the check code, then the words the reader is unsure of, then the others.
         """
-        confirmed = {index: word for index, word in self.confirmed.items() if index != excluded_index}
-        key = frozenset(confirmed.items())
-        if key not in self._analyses:
-            self._analyses[key] = self.reading.analyze(confirmed)
-        return self._analyses[key]
+        return self.first.review_order
 
 
-    def next_unconfirmed(self, after: int = -1):
+    def verified_fingerprint(self) -> str:
         """
-        Index of the first word after `after`, in the order shown, that the user has not
-        confirmed yet, or None.
+        The fingerprint of the seed verified by the reading (the one written on the
+        paper, read with at most a doubtful character), or None if no seed was verified.
         """
-        return next((index for index in range(after + 1, len(self.reading.words)) if index not in self.confirmed), None)
-
-
-
-def load_engine():
-    """
-    Loads the word models (about a second on a Pi Zero). Errors are left to the
-    reading, which loads them again.
-    """
-    try:
-        from seedsigner.helpers.handwriting import load_engine
-        load_engine()
-    except Exception:
-        pass
+        if not self.first.verified:
+            return None
+        return Seed(list(self.first.words)).get_fingerprint()
 
 
 
 class HandwrittenScanView(View):
     def run(self):
-        # The word models are loaded while the photo is framed: the preview is limited by
-        # the camera, not by the processor
-        threading.Thread(target=load_engine, daemon=True).start()
+        # The networks are loaded while the photo is framed: the preview is limited by
+        # the camera, not by the processor. A failure is left to the reading, which
+        # loads them again.
+        from seedsigner.helpers import haller
+        threading.Thread(target=haller.preload, daemon=True).start()
 
         photo = self.run_screen(HandwrittenScanScreen)
 
@@ -104,20 +100,18 @@ class HandwrittenReadView(View):
 
 
     def run(self):
-        # The word models are loaded by HandwrittenScanView, or else by read_seed in the
-        # reading thread, while the reading screen is displayed.
-        from seedsigner.helpers.handwriting import WordsNotFound, read_seed
+        from seedsigner.helpers import haller
 
         def read_function(screen):
             photo = Camera.get_instance().decode_frame(self.photo, expand=True, grayscale=True)
             screen.show_photo(photo)
-            return read_seed(photo, progress=screen.report_progress, on_word=screen.show_word, on_stage=screen.show_stage)
+            return haller.read(photo, on_progress=screen.show_progress)
 
-        try:
-            reading = self.run_screen(HandwrittenReadingScreen, read_function=read_function)
-        except WordsNotFound as e:
-            return Destination(HandwrittenReadFailedView, view_args={"at_edge": e.at_edge, "line_count": e.line_count, "card": e.card,
-                                                                     "small": getattr(e, "small", False)}, skip_current_view=True)
+        reading = self.run_screen(HandwrittenReadingScreen, read_function=read_function)
+        if reading.status is haller.Status.NOT_FOUND:
+            return Destination(HandwrittenReadFailedView, view_args={"failure": reading.failure.name,
+                                                                     "found": reading.found_count},
+                               skip_current_view=True)
 
         return Destination(HandwrittenStatusView, view_args={"review": HandwrittenReview(reading)}, skip_current_view=True)
 
@@ -125,34 +119,31 @@ class HandwrittenReadView(View):
 
 class HandwrittenReadFailedView(View):
     """
-    `at_edge`: the words reach the edge of the photo, so some are probably cut off.
-    `line_count`: number of words found, when it is not a valid seed length.
-    `card`: the words are those of a seed card, part of which is out of the photo.
-    `small`: faint writing was seen, too small in the photo to be read.
+    `failure`: name of the haller.Failure of the reading (NO_WORDS, WORDS_CUT_OFF,
+    CARD_CUT_OFF, TOO_SMALL, WRONG_COUNT).
+    `found`: number of words found, for WRONG_COUNT.
     """
     RETAKE = ButtonOption("Retake photo", FontAwesomeIconConstants.CAMERA)
     CANCEL = ButtonOption("Cancel")
 
-    def __init__(self, at_edge: bool = False, line_count: int = 0, card: bool = False, small: bool = False):
+    def __init__(self, failure: str = "NO_WORDS", found: int = 0):
         super().__init__()
-        self.at_edge = at_edge
-        self.line_count = line_count
-        self.card = card
-        self.small = small
+        self.failure = failure
+        self.found = found
 
 
     def run(self):
-        if self.at_edge and self.card:
+        if self.failure == "CARD_CUT_OFF":
             status_headline = _("Card cut off")
             text = _("Move the camera back so the whole card fits in the photo.")
-        elif self.at_edge:
+        elif self.failure == "WORDS_CUT_OFF":
             status_headline = _("Words cut off")
             text = _("Move the camera back so all the words fit in the photo.")
-        elif self.small:
+        elif self.failure == "TOO_SMALL":
             status_headline = _("Words too small")
             text = _("Move the camera closer so the words fill more of the photo, with good light and no blur.")
-        elif self.line_count:
-            status_headline = _("{} words found").format(self.line_count)
+        elif self.failure == "WRONG_COUNT" and self.found:
+            status_headline = _("{} words found").format(self.found)
             text = _("A seed has 12, 15, 18, 21 or 24 words. Check that none is missing.")
         else:
             status_headline = _("Words not found")
@@ -178,19 +169,23 @@ class HandwrittenReadFailedView(View):
 
 class HandwrittenStatusView(View):
     """
-    A seed whose fingerprint, written with the words, matches them is announced as
-    verified. Any other reading is never called valid: a full screen notice shows its
-    trust level and explains what to do, and must be scrolled through before going on
-    to the review.
+    Result of the reading: a neutral title, one row per check
+    (checksum, fingerprint written with the words, check code below the last word), the
+    confidence of the reader, for information only and left out when every check
+    passes, and a line in the color of the state (verified, not verified, not a valid
+    seed).
+    The words are then checked, unless the checksum, the fingerprint and the check code
+    all agree (`reading.review_optional`): loading the seed is then the button selected,
+    checking the words the other one.
     """
-    REVIEW = ButtonOption("Review words")
-    UNDERSTAND = ButtonOption("I understand")
+    CHECK = ButtonOption("Check words")
+    LOAD = ButtonOption("Load seed")
 
-    # Label of each trust level below "verified" (see handwriting.TRUST_RATES)
-    TRUST_LABELS = {
-        1: _mft("Confidence: low"),
-        2: _mft("Confidence: medium"),
-        3: _mft("Confidence: high"),
+    # Value of each level of confidence of the reader in the words (haller.Status LOW to HIGH)
+    CONFIDENCE_VALUES = {
+        1: _mft("Low"),
+        2: _mft("Medium"),
+        3: _mft("High"),
     }
 
     def __init__(self, review: HandwrittenReview):
@@ -198,207 +193,277 @@ class HandwrittenStatusView(View):
         self.review = review
 
 
-    def run(self):
-        analysis = self.review.analyze()
-        trust = self.review.reading.trust()
-        # TRANSLATOR_NOTE: Inserts the number of words read (e.g. "12 words read")
-        title = _("{} words read").format(len(analysis.mnemonic))
-
-        fingerprint = getattr(self.review.reading, "fingerprint", None)
-        if trust.verified:
-            self.run_screen(
-                LargeIconStatusScreen,
-                title=title,
-                status_headline=_("Verified"),
-                # TRANSLATOR_NOTE: Inserts the fingerprint written with the words (e.g. "73c5da0a")
-                text=_("The fingerprint {} written with your words matches them.").format(fingerprint.matched),
-                show_back_button=False,
-                button_data=[self.REVIEW],
-            )
-            return Destination(HandwrittenReviewView, view_args={"review": self.review}, skip_current_view=True)
-
-        if analysis.status == "invalid":
-            status_color = GUIConstants.DIRE_WARNING_COLOR
-            what = _("Some words were misread: this is not a valid seed.")
+    def checks(self) -> list:
+        """
+        One row per check: (label, "ok" | "bad" | "none", detail, detail in fixed width).
+        First, the confidence of the reader in the words of the photo, before any
+        verification (Reading.confidence of the first reading): information on how well
+        the words are written, it decides nothing.
+        """
+        from seedsigner.helpers.haller import LineState, Status
+        reading = self.review.reading
+        confidence = int(self.review.first.confidence)
+        rows = [(_("Words confidence"), "ok" if confidence == Status.HIGH else "bad",
+                 _(self.CONFIDENCE_VALUES[confidence]), False),
+                (_("Checksum"), "ok" if reading.checksum_valid else "bad",
+                 # TRANSLATOR_NOTE: Inserts the number of words read (e.g. "12 words")
+                 _("{} words").format(len(reading.words)), False)]
+        if reading.verified:
+            rows.append((_("Fingerprint"), "ok", self.review.verified_fingerprint(), True))
+        elif self.review.first.verified:
+            # the user changed a word of the seed that the fingerprint verified
+            rows.append((_("Fingerprint"), "bad", self.review.verified_fingerprint(), True))
+        elif reading.fingerprint is LineState.MISMATCH:
+            rows.append((_("Fingerprint"), "bad", reading.fingerprint_text, True))
+        elif reading.fingerprint is LineState.UNREADABLE:
+            rows.append((_("Fingerprint"), "none", _("unreadable"), False))
         else:
-            status_color = GUIConstants.WARNING_COLOR
-            if fingerprint is not None and fingerprint.status == "mismatch":
-                # TRANSLATOR_NOTE: Inserts the fingerprint as read (e.g. "73c5da0a")
-                what = _("The fingerprint read, {}, does not match these words: a word or a character may be "
-                         "misread. The fingerprint must be the one of the words alone.").format(fingerprint.text)
-            elif getattr(self.review.reading, "cut_after_text", lambda: False)():
-                what = _("Your card reaches the edge of the photo: some of its words may be out of the photo. "
-                         "Take the photo again with the whole card.")
-            elif self.review.reading.ambiguous_order:
-                what = _("Your words are in two columns that can be read in two orders. "
-                         "Check the order of every word.")
-            else:
-                what = _("No fingerprint was found with your words to verify them.")
+            rows.append((_("Fingerprint"), "none", _("not found"), False))
+        if reading.check_code is LineState.MATCH:
+            rows.append((_("Check code"), "ok", reading.check_code_text, True))
+        elif reading.check_code is LineState.MISMATCH:
+            rows.append((_("Check code"), "bad", reading.check_code_text, True))
+        elif reading.check_code is LineState.UNREADABLE:
+            rows.append((_("Check code"), "none", _("unreadable"), False))
+        else:
+            rows.append((_("Check code"), "none", _("not found"), False))
+        return rows
 
-        paragraphs = [
-            (None, what),
-            (None, _("Compare every word with your paper and confirm each one, in order.")),
-        ]
-        if analysis.uncertain:
-            if len(analysis.uncertain) == len(analysis.mnemonic):
-                marks = _("Every word is marked like this: choose the right reading or type the word.")
-            else:
-                marks = _("The least sure words are marked like this: choose the right reading or type the word.")
-            paragraphs.append((SeedSignerIconConstants.WARNING, marks))
-        paragraphs.append((None, _("Unmarked words can be wrong too. Never use this seed without checking it.")))
 
-        self.run_screen(
-            HandwrittenNoticeScreen,
-            title=title,
-            status_headline=_("Not verified"),
-            status_color=status_color,
-            gauge=(trust.level, _(self.TRUST_LABELS[trust.level])),
-            paragraphs=paragraphs,
-            button_data=[self.UNDERSTAND],
+    def note(self) -> tuple:
+        """ The line below the checks, in the color of the state: (text or None, color) """
+        from seedsigner.helpers.haller import Caveat, LineState
+        reading = self.review.reading
+        code_mismatch = reading.check_code is LineState.MISMATCH
+        if not reading.checksum_valid:
+            return _("Not a valid seed: some words were misread."), GUIConstants.DIRE_WARNING_COLOR
+        if reading.review_optional:
+            return None, GUIConstants.SUCCESS_COLOR
+        if reading.verified:
+            if code_mismatch:
+                return _("Verified, but the code does not match: check each word."), GUIConstants.SUCCESS_COLOR
+            return _("Verified by the fingerprint. Still check each word."), GUIConstants.SUCCESS_COLOR
+        if code_mismatch and reading.suggestions:
+            # TRANSLATOR_NOTE: Inserts the number of the word pointed at by the check code (e.g. "7")
+            text = _("Not verified. The code points at word {}: shown first.").format(min(reading.suggestions) + 1)
+        elif reading.caveat is Caveat.FINGERPRINT_MISMATCH or self.review.first.verified:
+            text = _("Not verified: a word or a digit may be misread.")
+        elif reading.caveat is Caveat.CARD_AT_EDGE:
+            text = _("Not verified. The card reaches the edge of the photo.")
+        elif reading.caveat is Caveat.AMBIGUOUS_ORDER:
+            text = _("Not verified. Two orders are possible: check the numbers.")
+        elif reading.check_code is LineState.MATCH:
+            text = _("Not verified: code matches, no fingerprint. Check each word.")
+        else:
+            text = _("Not verified: no fingerprint. Check each word.")
+        return text, GUIConstants.WARNING_COLOR
+
+
+    def run(self):
+        reading = self.review.reading
+        checks = self.checks()
+        note, color = self.note()
+        if reading.review_optional:
+            button_data = [self.LOAD, self.CHECK]
+        else:
+            # TRANSLATOR_NOTE: Inserts the number of words to check (e.g. "Check 12 words")
+            button_data = [ButtonOptionWithoutTranslation(_("Check {} words").format(len(reading.words)))]
+        selected_menu_num = self.run_screen(
+            HandwrittenChecksScreen,
+            title=_("Scan result"),
+            checks=checks,
+            note=note,
+            note_color=color,
+            button_data=button_data,
+            selected_button=0,
         )
 
-        return Destination(HandwrittenReviewView, view_args={"review": self.review}, skip_current_view=True)
+        if reading.review_optional and button_data[selected_menu_num] == self.LOAD:
+            return finish_destination(self.controller, self.review)
+        return Destination(HandwrittenCheckView, view_args={"review": self.review, "step": 0}, skip_current_view=True)
 
 
 
-class HandwrittenReviewView(View):
+def finish_destination(controller, review: HandwrittenReview) -> Destination:
     """
-    Every word read, with a warning icon on the uncertain words and a check icon on the
-    words confirmed by the user. Selecting a word opens its HandwrittenWordView, which then
-    goes on to the next word not yet confirmed.
-
-    "Done" is only offered once every word has been confirmed, unless the seed was
-    verified by the fingerprint written with the words.
+    Once the words are checked (or the check skipped): the seed of the words confirmed is
+    loaded, through the fingerprint screen when it was not verified by the fingerprint
+    written with the words.
     """
-    DONE = ButtonOption("Done")
+    try:
+        seed = Seed(list(review.reading.words))
+    except InvalidSeedException:
+        return Destination(HandwrittenInvalidView)
+    controller.storage.set_pending_seed(seed)
+    if not review.reading.verified:
+        return Destination(HandwrittenFingerprintView, view_args={"review": review})
+    return loaded_destination(controller, review)
 
-    def __init__(self, review: HandwrittenReview):
+
+
+def offers_check_code(review: HandwrittenReview, seed: Seed) -> bool:
+    """
+    The code of the seed loaded is offered to be written with the words (
+    § 3.5) only when the
+    user confirmed every word, and when no usable code was read: none on the page
+    (LineState.ABSENT) or a line that may hold one, not read (LineState.UNREADABLE). Never
+    when the code read matches; nor when it does not match, a sign that something was
+    misread, maybe a word: no other code is offered then.
+    """
+    from seedsigner.helpers.haller import LineState
+    every_word_confirmed = len(review.reading.confirmed) == len(review.reading.words)
+    return (every_word_confirmed and review.first.check_code in (LineState.ABSENT, LineState.UNREADABLE)
+            and HandwrittenCheckCodeView.available(seed))
+
+
+
+def loaded_destination(controller, review: HandwrittenReview) -> Destination:
+    """ Once the seed is loaded (pending): the code to write, when offered, then SeedFinalizeView. """
+    from seedsigner.views.seed_views import SeedFinalizeView
+    if offers_check_code(review, controller.storage.get_pending_seed()):
+        return Destination(HandwrittenWriteCodeView)
+    return Destination(SeedFinalizeView)
+
+
+
+def next_step_destination(controller, review: HandwrittenReview, step: int) -> Destination:
+    """
+    After the word of `step` is confirmed: the next word, or the seed once the last word
+    is confirmed.
+    """
+    if step + 1 >= len(review.order):
+        return finish_destination(controller, review)
+    return Destination(HandwrittenCheckView, view_args={"review": review, "step": step + 1}, skip_current_view=True)
+
+
+
+def confirm_word(review: HandwrittenReview, k: int, word: str):
+    """ Word k confirmed (the word read) or corrected (another one) by the user """
+    review.reading = review.reading.confirm(k, word)
+
+
+
+class HandwrittenCheckView(View):
+    """
+    One step of the check of the words (HandwrittenReview.order): one word on its own
+    screen (HandwrittenWordCheckScreen), its photographed crop and the readings proposed,
+    the most likely selected: one click confirms it and goes on to the next word.
+    KEY_LEFT goes back one step; after the last one, the seed is loaded.
+    """
+    OTHER = ButtonOption("Other word")
+    TYPE_WORD = ButtonOption("Type the word", FontAwesomeIconConstants.KEYBOARD)
+
+    def __init__(self, review: HandwrittenReview, step: int):
         super().__init__()
         self.review = review
+        self.step = step
+
+
+    def back(self) -> Destination:
+        if self.step == 0:
+            return Destination(HandwrittenStatusView, view_args={"review": self.review}, skip_current_view=True)
+        return Destination(HandwrittenCheckView, view_args={"review": self.review, "step": self.step - 1}, skip_current_view=True)
+
+
+    def word_options(self, k: int) -> list[str]:
+        """
+        The readings proposed for word k, most likely first, with the word suggested by
+        the check code: first if the reader had it among its readings, else second. A
+        word already confirmed comes first.
+        """
+        reading = self.review.reading
+        words = [word for word, _p in reading.choices(k, count=5)]
+        suggested = reading.suggestions.get(k)
+        if suggested is not None:
+            if suggested in words:
+                words.remove(suggested)
+                words.insert(0, suggested)
+            else:
+                words.insert(min(1, len(words)), suggested)
+        if k in reading.confirmed:
+            current = reading.words[k]
+            if current in words:
+                words.remove(current)
+            words.insert(0, current)
+        return words
 
 
     def run(self):
-        analysis = self.review.analyze()
-
-        button_data = []
-        for index, word in enumerate(analysis.mnemonic):
-            if index in self.review.confirmed:
-                icon_name, icon_color = SeedSignerIconConstants.CHECK, GUIConstants.SUCCESS_COLOR
-            elif index in analysis.uncertain:
-                icon_name, icon_color = SeedSignerIconConstants.WARNING, GUIConstants.WARNING_COLOR
-            else:
-                icon_name, icon_color = None, None
-            button_data.append(ButtonOptionWithoutTranslation(f"{index + 1}. {word}", icon_name=icon_name, icon_color=icon_color))
-
-        # "Done" is only offered once every word has been confirmed, in the order shown,
-        # or when the fingerprint written with the words verified them
-        verified = self.review.reading.trust(self.review.confirmed).verified
-        next_index = self.review.next_unconfirmed()
-        if verified or next_index is None:
-            button_data.append(self.DONE)
-
+        k = self.review.order[self.step]
+        reading = self.review.reading
+        words = self.word_options(k)
+        shown = words[:2]
+        # The word proposed, selected, carries a check mark: one click confirms it
+        button_data = [ButtonOptionWithoutTranslation(word, return_data=word,
+                                                      icon_name=SeedSignerIconConstants.CHECK if i == 0 else None)
+                       for i, word in enumerate(shown)]
+        button_data.append(self.OTHER if len(words) > 2 else self.TYPE_WORD)
+        flagged = k in self.review.first.doubtful or k in self.review.first.suggestions
         selected_menu_num = self.run_screen(
-            ButtonListScreen,
-            title=_("Review words"),
-            is_button_text_centered=False,
+            HandwrittenWordCheckScreen,
+            # TRANSLATOR_NOTE: Inserts the word number and the number of words (e.g. "Word 5 of 12")
+            position=_("Word {} of {}").format(k + 1, len(reading.words)),
+            flag=_("Unsure") if flagged else None,
+            word_image=reading.images[k],
+            note=_("Suggested by the check code") if reading.suggestions.get(k) in shown else None,
             button_data=button_data,
-            # The next word to confirm, or "Done" once every word is confirmed
-            selected_button=0 if verified else (next_index if next_index is not None else len(button_data) - 1),
         )
-
         if selected_menu_num == RET_CODE__BACK_BUTTON:
-            return Destination(BackStackView)
-
-        if button_data[selected_menu_num] == self.DONE:
-            try:
-                seed = Seed(analysis.mnemonic)
-            except InvalidSeedException:
-                return Destination(HandwrittenInvalidView)
-
-            self.controller.storage.set_pending_seed(seed)
-            if not verified:
-                return Destination(HandwrittenFingerprintView, view_args={"review": self.review})
-            from seedsigner.views.seed_views import SeedFinalizeView
-            return Destination(SeedFinalizeView)
-
-        return Destination(HandwrittenWordView, view_args={"review": self.review, "word_index": selected_menu_num})
+            return self.back()
+        choice = button_data[selected_menu_num]
+        if choice == self.OTHER:
+            return Destination(HandwrittenWordOptionsView, view_args={"review": self.review, "step": self.step,
+                                                                      "word_index": k, "words": words[2:]})
+        if choice == self.TYPE_WORD:
+            return Destination(HandwrittenWordEntryView, view_args={"review": self.review, "step": self.step, "word_index": k})
+        confirm_word(self.review, k, choice.return_data)
+        return next_step_destination(self.controller, self.review, self.step)
 
 
 
-class HandwrittenWordView(View):
+class HandwrittenWordOptionsView(View):
     """
-    The photographed word with its most likely readings, the word read first and
-    selected: one click confirms it. The selected word is confirmed, the checksum
-    analysis is run again with it, and the next word not yet confirmed is shown, or the
-    review once there is none after this one.
+    The other readings of a word, then the keyboard.
     """
     TYPE_WORD = ButtonOption("Type the word", FontAwesomeIconConstants.KEYBOARD)
 
-    def __init__(self, review: HandwrittenReview, word_index: int):
+    def __init__(self, review: HandwrittenReview, step: int, word_index: int, words: list[str]):
         super().__init__()
         self.review = review
+        self.step = step
         self.word_index = word_index
+        self.words = words
 
 
     def run(self):
-        analysis = self.review.analyze(excluded_index=self.word_index)
-
-        options = analysis.options(self.word_index)
-        button_data = [
-            ButtonOptionWithoutTranslation(f"{word}  {probability:.0%}", return_data=word)
-            for word, probability in options
-        ]
-        button_data.append(self.TYPE_WORD)
-
-        # The word of the seed is selected: one click confirms it
-        current_word = self.review.confirmed.get(self.word_index, analysis.mnemonic[self.word_index])
-        selected_button = next((i for i, (word, _p) in enumerate(options) if word == current_word), 0)
-
+        button_data = [ButtonOptionWithoutTranslation(word, return_data=word) for word in self.words] + [self.TYPE_WORD]
         selected_menu_num = self.run_screen(
-            HandwrittenWordScreen,
-            # TRANSLATOR_NOTE: Inserts the word number (e.g. "Seed Word #6")
-            title=_("Seed Word #{}").format(self.word_index + 1),  # Human-readable 1-indexing!
+            HandwrittenWordCheckScreen,
+            # TRANSLATOR_NOTE: Inserts the word number and the number of words (e.g. "Word 5 of 12")
+            position=_("Word {} of {}").format(self.word_index + 1, len(self.review.reading.words)),
+            word_image=self.review.reading.images[self.word_index],
             button_data=button_data,
-            selected_button=selected_button,
-            word_image=self.review.reading.words[self.word_index].image,
         )
-
         if selected_menu_num == RET_CODE__BACK_BUTTON:
             return Destination(BackStackView)
-
         if button_data[selected_menu_num] == self.TYPE_WORD:
-            return Destination(
-                HandwrittenWordEntryView,
-                view_args={"review": self.review, "word_index": self.word_index},
-                skip_current_view=True
-            )
-
-        self.review.confirmed[self.word_index] = button_data[selected_menu_num].return_data
-        return next_word_destination(self.review, self.word_index)
-
-
-
-def next_word_destination(review: HandwrittenReview, word_index: int) -> Destination:
-    """
-    After the word at `word_index` is confirmed: the next word not yet confirmed, in
-    place of the current View, or back to the review.
-    """
-    next_index = review.next_unconfirmed(word_index)
-    if next_index is None:
-        return Destination(BackStackView)
-    return Destination(HandwrittenWordView, view_args={"review": review, "word_index": next_index}, skip_current_view=True)
+            return Destination(HandwrittenWordEntryView, view_args={"review": self.review, "step": self.step,
+                                                                    "word_index": self.word_index}, skip_current_view=True)
+        confirm_word(self.review, self.word_index, button_data[selected_menu_num].return_data)
+        return next_step_destination(self.controller, self.review, self.step)
 
 
 
 class HandwrittenWordEntryView(View):
-    def __init__(self, review: HandwrittenReview, word_index: int):
+    def __init__(self, review: HandwrittenReview, step: int, word_index: int):
         super().__init__()
         self.review = review
+        self.step = step
         self.word_index = word_index
 
 
     def run(self):
-        current_word = self.review.analyze().mnemonic[self.word_index]
+        current_word = self.review.reading.words[self.word_index]
 
         word = self.run_screen(
             SeedMnemonicEntryScreen,
@@ -409,14 +474,10 @@ class HandwrittenWordEntryView(View):
         )
 
         if word == RET_CODE__BACK_BUTTON:
-            return Destination(
-                HandwrittenWordView,
-                view_args={"review": self.review, "word_index": self.word_index},
-                skip_current_view=True
-            )
+            return Destination(HandwrittenCheckView, view_args={"review": self.review, "step": self.step}, skip_current_view=True)
 
-        self.review.confirmed[self.word_index] = word
-        return next_word_destination(self.review, self.word_index)
+        confirm_word(self.review, self.word_index, word)
+        return next_step_destination(self.controller, self.review, self.step)
 
 
 
@@ -442,28 +503,28 @@ class HandwrittenFingerprintView(View):
 
     def written_fingerprint(self):
         """
-        The fingerprint written with the words, as read and checked by the reading, or
-        None if none was read.
+        The fingerprint written with the words, as checked by the reading, or None if none
+        was read.
         """
-        fingerprint = getattr(self.review.reading, "fingerprint", None)
-        if fingerprint is None:
-            return None
-        if fingerprint.status == "verified":
+        from seedsigner.helpers.haller import LineState
+        first = self.review.first
+        if first.verified:
             # Verified seed in which the user changed a word
-            return fingerprint.matched
-        if fingerprint.status == "mismatch":
-            return fingerprint.text
+            return self.review.verified_fingerprint()
+        if first.fingerprint is LineState.MISMATCH:
+            return first.fingerprint_text
         return None
 
 
     def run(self):
+        from seedsigner.helpers.haller import LineState
         # Fingerprint of the words alone
         pending_seed = self.controller.storage.get_pending_seed()
         seed_fingerprint = Seed(pending_seed.mnemonic_list, wordlist_language_code=pending_seed.wordlist_language_code).get_fingerprint()
         written = self.written_fingerprint()
 
         if written is None:
-            if getattr(self.review.reading, "fingerprint_crop", None) is not None:
+            if self.review.first.fingerprint is LineState.UNREADABLE:
                 # A fingerprint line was found but could not be read
                 text = _("For the words you confirmed: compare it with the fingerprint written with them.")
             else:
@@ -480,8 +541,7 @@ class HandwrittenFingerprintView(View):
             )
             if selected_menu_num == RET_CODE__BACK_BUTTON:
                 return Destination(BackStackView)
-            from seedsigner.views.seed_views import SeedFinalizeView
-            return Destination(SeedFinalizeView)
+            return loaded_destination(self.controller, self.review)
 
         if written == seed_fingerprint:
             # A fingerprint read that matched none of the seeds read matches the words as
@@ -499,8 +559,7 @@ class HandwrittenFingerprintView(View):
             )
             if selected_menu_num == RET_CODE__BACK_BUTTON:
                 return Destination(BackStackView)
-            from seedsigner.views.seed_views import SeedFinalizeView
-            return Destination(SeedFinalizeView)
+            return loaded_destination(self.controller, self.review)
 
         self.run_screen(
             HandwrittenNoticeScreen,
@@ -515,7 +574,7 @@ class HandwrittenFingerprintView(View):
             ],
             button_data=[self.NEXT],
         )
-        return Destination(HandwrittenFingerprintChoiceView, skip_current_view=True)
+        return Destination(HandwrittenFingerprintChoiceView, view_args={"review": self.review}, skip_current_view=True)
 
 
 
@@ -527,6 +586,11 @@ class HandwrittenFingerprintChoiceView(View):
     REVIEW = ButtonOption("Review words")
     CONTINUE = ButtonOption("Continue anyway")
 
+    def __init__(self, review: HandwrittenReview):
+        super().__init__()
+        self.review = review
+
+
     def run(self):
         button_data = [self.REVIEW, self.CONTINUE]
         selected_menu_num = self.run_screen(
@@ -536,8 +600,7 @@ class HandwrittenFingerprintChoiceView(View):
             show_back_button=False,
         )
         if button_data[selected_menu_num] == self.CONTINUE:
-            from seedsigner.views.seed_views import SeedFinalizeView
-            return Destination(SeedFinalizeView)
+            return loaded_destination(self.controller, self.review)
         return Destination(BackStackView)
 
 
@@ -563,3 +626,51 @@ class HandwrittenInvalidView(View):
 
         elif button_data[selected_menu_num] == self.DISCARD:
             return Destination(MainMenuView)
+
+
+
+class HandwrittenCheckCodeView(View):
+    """
+    The check code of a seed (experimental: helpers.haller.check_code), shown only on
+    request from the backup options. Like the words, it is never shown on an export screen
+    nor in a QR code.
+    """
+    def __init__(self, seed: Seed):
+        super().__init__()
+        self.seed = seed
+
+    @staticmethod
+    def available(seed: Seed) -> bool:
+        """ A check code is defined for 12 to 24 English words. """
+        return (seed.wordlist_language_code == SettingsConstants.WORDLIST_LANGUAGE__ENGLISH
+                and len(seed.mnemonic_list) in (12, 15, 18, 21, 24))
+
+    def run(self):
+        from seedsigner.helpers import haller
+        self.run_screen(HandwrittenCheckCodeScreen, code=haller.check_code(self.seed.mnemonic_list))
+        return Destination(BackStackView)
+
+
+
+class HandwrittenWriteCodeView(View):
+    """
+    After every word was confirmed by the user and the seed loaded, when no usable check
+    code was read (offers_check_code): the code of the seed, to write with the words
+    (experimental), with a warning, since a code may be on the page
+    and not read. Shown on this screen only, like on request from the backup options;
+    never on an export screen nor in a QR code.
+    """
+    NEXT = ButtonOption("Next")
+    WARNING = _mft("Already a code on your card? It could not be read: check it and your words.")
+
+    def run(self):
+        from seedsigner.helpers import haller
+        from seedsigner.views.seed_views import SeedFinalizeView
+        self.run_screen(
+            HandwrittenCheckCodeScreen,
+            code=haller.check_code(self.controller.storage.get_pending_seed().mnemonic_list),
+            warning=self.WARNING,
+            show_back_button=False,
+            button_data=[self.NEXT],
+        )
+        return Destination(SeedFinalizeView, skip_current_view=True)

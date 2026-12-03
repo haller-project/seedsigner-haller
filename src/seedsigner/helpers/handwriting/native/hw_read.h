@@ -194,6 +194,19 @@ int hw_fail(const char *file, int line);
 int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores, hw_line_memo **out);
 
 /*
+ * A memo entry is valid until the next call that may read a crop (the memo is a cache, emptied when exhausted).
+ * hw_memo_keep copies its outputs (frames, log_probs) in the objects of the photo, for a reading kept longer;
+ * NULL if that memory is exhausted.
+ */
+const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m);
+
+/* tests: the memo bounded to `bytes` (0: the whole buffer) from its next emptying; the times it was emptied */
+void hw_test_memo_bound(size_t bytes);
+long hw_test_memo_clears(void);
+/* tests: the most bytes of the memo used before an emptying since the last reset (reset != 0: then set to 0) */
+size_t hw_test_memo_used(int reset);
+
+/*
  * line_roles.line_llr: 1 and *llr if the crop has ink, 0 if not, -1 on error; ctx->on_network is called after the
  * network reading (display only). (line_roles.line_role and label_margins serve only the detector of Haller-1:
  * not ported, § 7 bis.)
@@ -321,6 +334,8 @@ typedef struct {
     int ncode_crops;
     int disputed, extra_lines, numbers_incoherent;
     struct hw_code_check *code;   /* the check code read (code_lines.attach_check_code), or NULL */
+    int code_traces;              /* candidate lines of the check code not read as a code but at least as likely a
+                                     code as other text (0 <= llr < code_llr): a code that may be there, not read */
 } hw_seed_reading;
 
 /* checkcode.CodeReading of a line and its CodeCheck */

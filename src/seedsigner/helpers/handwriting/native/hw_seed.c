@@ -138,7 +138,9 @@ static int read_code(hw_ctx *ctx, hw_crop *crop, hw_code_check *c)
     hw_line_memo *m;
     if (hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, &m) <= 0)
         return HW_FAIL;
-    c->memo = m;
+    c->memo = hw_memo_keep(ctx, m);   /* kept for the check (the memo may be emptied meanwhile) */
+    if (!c->memo)
+        return HW_FAIL;
     c->crop = crop;
     /* the most probable letter at each position, written in two groups ("RGN KXR") */
     for (int j = 0, at = 0; j < 6; j++) {
@@ -268,6 +270,7 @@ static int attach_check_code(hw_ctx *ctx, hw_seed_reading *r)
     hw_code_check *best = NULL, c;
     hw_crop **lists[2] = {r->code_crops, r->layout ? r->layout->code_more : NULL};
     const int counts[2] = {r->ncode_crops, r->layout ? r->layout->codes_more : 0};
+    r->code_traces = 0;
     for (int t = 0; t < 2 && !best; t++) {
         if (t == 1 && !r->verified)
             break;
@@ -275,6 +278,7 @@ static int attach_check_code(hw_ctx *ctx, hw_seed_reading *r)
             const int f = read_code(ctx, lists[t][i], &c);
             if (f < 0)
                 return HW_FAIL;
+            r->code_traces += !f && c.llr >= 0.0;
             if (f && (!best || c.llr > best->llr)) {
                 if (!best && !(best = hw_take(&ctx->search, sizeof c)))
                     return HW_FAIL;
@@ -295,6 +299,7 @@ static int attach_check_code(hw_ctx *ctx, hw_seed_reading *r)
             const int f = read_code(ctx, crop, &c);
             if (f < 0)
                 return HW_FAIL;
+            r->code_traces += !f && c.llr >= 0.0;
             if (f) {
                 if (!(best = hw_take(&ctx->search, sizeof c)))
                     return HW_FAIL;

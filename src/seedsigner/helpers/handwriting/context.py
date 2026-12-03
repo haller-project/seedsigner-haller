@@ -16,7 +16,7 @@ from . import native
 from .boxes import gray
 from .native import hw_settings
 
-MEMORY = 32 << 20     # memo of the crops of one photo (emptied if exhausted: a cache)
+MEMORY = 16 << 20     # memo of the crops of one photo (emptied if exhausted: a cache), as MEMO_BYTES of haller.c
 SEARCH = 24 << 20     # objects of the reading of one photo (boxes, detections, layouts), plus SEARCH_PER_PIXEL bytes
 SEARCH_PER_PIXEL = 4  # per pixel of the photo (copy of its region, reductions read by the ink)
 SCRATCH = 12 << 20 # work of one call (networks, decoder, lattices); the Haller-2 detector takes 9.6 MB, a narrower detector 6.5 MB

@@ -5,13 +5,14 @@ from gettext import gettext as _
 from typing import Callable
 from PIL import Image, ImageDraw
 
-from seedsigner.gui.components import Button, FontAwesomeIconConstants, Fonts, GUIConstants, SeedSignerIconConstants
+from seedsigner.gui.components import (Button, FontAwesomeIconConstants, Fonts, GUIConstants, SeedSignerIconConstants,
+                                       TextArea)
 from seedsigner.hardware.buttons import HardwareButtonsConstants
 from seedsigner.hardware.camera import Camera
 from seedsigner.helpers.l10n import mark_for_translation as _mft
 from seedsigner.models.threads import BaseThread
 
-from .screen import RET_CODE__BACK_BUTTON, BaseScreen, BaseTopNavScreen, ButtonListScreen, ButtonOption
+from .screen import RET_CODE__BACK_BUTTON, BaseScreen, BaseTopNavScreen, ButtonListScreen, ButtonOption, ButtonOptionWithoutTranslation
 
 
 
@@ -124,26 +125,38 @@ class HandwrittenScanScreen(BaseScreen):
 
 
 
+class _Document:
+    """
+    A document found by the reading (haller.Document), as the reading screen draws it:
+    its outline on the photo and the outline of each word read so far.
+    """
+    def __init__(self, document):
+        self.id = document.id
+        self.kind = document.kind
+        self.count = document.count
+        self.outline = document.outline
+        self.words = {}         # index of a word: its quad on the photo
+
+
+
 @dataclass
 class HandwrittenReadingScreen(BaseTopNavScreen):
     """
-    Runs `read_function(screen)` in a background thread, which reports to the screen
-    the photo (`show_photo`), each word read (`show_word`), what the reading does
-    (`show_stage`, see handwriting.STAGES) and the progress (`report_progress`).
+    Runs `read_function(screen)` in a background thread, which shows the photo to the
+    screen (`show_photo`) and passes it each event of the reading (`show_progress`,
+    haller.Progress).
 
     Above the bar, two lines say what is being done: the hypothesis on the page (the
-    document found, or "Try 2: another layout" when the reading goes back to try
-    another one) and the step under way, with its counter ("Reading the words 5/12").
-    The photo is shown while the words are searched, then the area of the words with
+    document found, or "Try 2: as a list" when the reading goes back to try another
+    one) and the step under way, with its counter ("Reading the words 5/12"). The
+    photo is shown while the words are searched, then the area of the document with
     the word being read outlined, next to its number and its first reading; a new
-    layout gets its own area.
+    document gets its own area.
 
-    The bar never goes back: a new hypothesis is said in words, not by the bar. Each
-    attempt fills at most ATTEMPT_SHARE of what is left of the bar (the progress
-    reported is mapped onto that part), so that a later attempt still has room to
-    move; the bar is filled at the end. Its ribs move to the left on each redraw, at
-    least every IDLE_INTERVAL seconds, so that the screen changes even during a long
-    step that reports nothing (detection, ink of the lines).
+    The bar shows the fraction of the reading given by the engine, which never goes
+    back: a new hypothesis is said in words, not by the bar. Its ribs move to the left
+    on each redraw, at least every IDLE_INTERVAL seconds, so that the screen changes
+    even during a long step that reports nothing (detection, ink of the lines).
 
     While the words are read, the words already read in the current pass stay
     outlined in a dimmer color (TRAIL), so that every word read shows even when several
@@ -151,9 +164,7 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
     changes if WORD_INTERVAL seconds have passed (a word is read every 0.15-0.4s on a
     Pi Zero). Otherwise it is redrawn at most every RENDER_INTERVAL seconds: a redraw
     costs the reading about 30ms on a Pi Zero (6ms of drawing, 24ms of conversion and
-    transfer to the display, during which the reading thread does not run). The text of a word read on a layout that is not confirmed (see
-    confirmed) is shown as UNCONFIRMED_WORD says: words read in stains or lines of
-    another text while a wrong layout is tried are not shown as words.
+    transfer to the display, during which the reading thread does not run).
 
     Returns the value returned by `read_function`; re-raises the exception it raised.
     """
@@ -166,37 +177,29 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
     WORD_INTERVAL = 0.35        # shortest time between two redraws when the word outlined changes
     TRAIL = True                # words already read in the current pass stay outlined, in TRAIL_COLOR
     TRAIL_COLOR = "#6E4A14"
-    UNCONFIRMED_WORD = "show"   # text of a word on a layout not confirmed: "show", "dim" (gray) or "hide"
     TEXT_WIDTH = 100            # width left for the word read, right of the words area
     BAR_HEIGHT = 8
     RIB_PERIOD = 8              # ribs of the bar: one every RIB_PERIOD pixels, moved by RIB_STEP per redraw
     RIB_STEP = 3
     MIN_FONT_SIZE = 12          # a text too long for the screen (translations) is drawn smaller, down to this size
-    ATTEMPT_SHARE = 0.85        # share of the rest of the bar an attempt can fill
     MAX_TEXTS = 100             # text images kept
 
-    # Step under way (handwriting.STAGES)
+    # Step under way, by name of haller.Stage
     STAGE_TEXTS = {
-        "load": _mft("Loading the reader"),
-        "find": _mft("Finding the words"),
-        "closer": _mft("Looking closer"),
-        "lines": _mft("Sorting the lines"),
-        "numbers": _mft("Reading line numbers"),
-        "order": _mft("Checking the order"),
-        "guard": _mft("Checking the words"),
-        "spare": _mft("Looking for a fingerprint"),
-        "rows": _mft("Checking extra rows"),
-        "words": _mft("Reading the words"),
-        "words2": _mft("Second reading"),
-        "words3": _mft("Third reading"),
-        "reread": _mft("Re-reading unclear words"),
-        "fp_read": _mft("Reading the fingerprint"),
-        "fp_check": _mft("Checking the fingerprint"),
+        "LOAD": _mft("Loading the reader"),
+        "FIND": _mft("Finding the words"),
+        "CLOSER": _mft("Looking closer"),
+        "LINES": _mft("Sorting the lines"),
+        "NUMBERS": _mft("Reading line numbers"),
+        "ORDER": _mft("Checking the order"),
+        "WORDS": _mft("Reading the words"),
+        "REREAD": _mft("Re-reading unclear words"),
+        "FINGERPRINT": _mft("Reading the fingerprint"),
+        "CODE": _mft("Reading the check code"),
     }
-    # Hypothesis tried again on the page (handwriting.ATTEMPTS), with its number
+    # Hypothesis tried again on the page (haller.Progress.attempt_kind), with its number
     ATTEMPT_TEXTS = {
         "list": _mft("Try {}: as a list"),
-        "extra": _mft("Try {}: another layout"),
         "crossed": _mft("Try {}: no crossed-out words"),
     }
     LIST_TEXT = _mft("{} lines found")
@@ -206,31 +209,30 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
     def __post_init__(self):
         super().__post_init__()
         self.fraction = 0.0     # fraction of the bar shown
-        self.reported = 0.0     # progress reported by the reading
-        self.segment = (0.0, 0.0, self.ATTEMPT_SHARE)  # (progress, bar) at the start of the attempt, end of its part
         self.photo = None       # the photo, while the words are being read
         self.whole = None       # thumbnail of the photo
-        self.sheets = {}        # id of a layout: (layout, thumbnail of its words area, its origin and scale on the photo)
-        self.outlined = None    # (layout, index) of the word outlined, None for the whole photo
+        self.documents = {}     # id of a document: _Document
+        self.sheets = {}        # id of a document: (thumbnail of its area, its origin and scale on the photo)
+        self.outlined = None    # (document, index) of the word outlined, None for the whole photo
         self.image = None       # image shown above the bar, made from self.outlined when drawn
         self.image_of = None    # the self.outlined it was made from
         self.word = None        # (index, count, text) of the word outlined
         self.texts = {}         # (text, font, color): image of the text (see _text)
         self.fonts = {}         # (text, width): font of the text (see _fit)
-        self.first_readings = {}  # (id of the layout, index): word of the first reading
+        self.first_readings = {}  # (id of the document, index): word of the first reading
         self.context = ""       # first line: the document found, or the hypothesis tried again
-        self.step = ("find", None, None)  # second line: the step under way (STAGE_TEXTS) and its counter
+        self.step = ("FIND", None, None)  # second line: the step under way (STAGE_TEXTS) and its counter
         self.translated = {}    # text: its translation (gettext looks for files on each call)
         self.described = None   # (kind, count) of the document described on the first line
-        self.attempt = None     # (name, number) of the hypothesis tried
+        self.attempt_number = None  # number of the attempt of the last event
+        self.attempt = None     # (kind, number shown) of the hypothesis tried again, None for the first one
         self.tries = 1
-        self.try_numbers = {}   # name of an attempt: its number
-        self.views = {}         # name of an attempt left: (outlined, word, context) shown then
+        self.try_numbers = {}   # kind of an attempt: its number shown
+        self.views = {}         # kind of an attempt left: (outlined, word, context) shown then
         self.ribs = 0           # offset of the ribs of the bar
         self.version = 0        # incremented by the reading thread on each change
-        self.trail = (None, [])  # ((id of the layout, pass), indices of the words outlined in the pass so far)
+        self.trail = (None, [])  # ((id of the document, stage), indices of the words outlined in the stage so far)
         self.trail_image = (None, None, 0)  # (key of the trail, thumbnail with its words outlined, how many)
-        self.confirmations = {}  # id of a layout: confirmed(layout)
 
         self.bar_top = self.canvas_height - GUIConstants.EDGE_PADDING - self.BAR_HEIGHT
         line_height = GUIConstants.LABEL_FONT_SIZE + GUIConstants.LIST_ITEM_PADDING
@@ -255,23 +257,6 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
         return image.reduce(factor).convert("RGB")
 
 
-    def report_progress(self, fraction: float):
-        """
-        Called from the reading thread; the screen redraws on its next loop. The
-        progress is mapped onto the part of the bar of the current attempt.
-        """
-        self.reported = min(max(fraction, 0.0), 1.0)
-        start, bar, end = self.segment
-        share = (self.reported - start) / (1 - start) if start < 1 else 1.0
-        self.fraction = max(self.fraction, bar + (end - bar) * share)
-        self.version += 1
-
-
-    def _new_segment(self):
-        """ A new attempt: it fills ATTEMPT_SHARE of what is left of the bar from here """
-        self.segment = (self.reported, self.fraction, self.fraction + (1 - self.fraction) * self.ATTEMPT_SHARE)
-
-
     def show_photo(self, photo: Image.Image):
         """ Called from the reading thread with the upright photo, before the reading """
         left, top, right, bottom = self.area
@@ -280,35 +265,34 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
         self.version += 1
 
 
-    def _sheet(self, layout) -> tuple:
-        """ (layout, thumbnail of its words area, origin and scale on the photo), made once per layout """
-        sheet = self.sheets.get(id(layout))
-        if sheet is None or sheet[0] is not layout:
+    def _sheet(self, document) -> tuple:
+        """ (thumbnail of the area of the document, its origin and scale on the photo), made once per document """
+        sheet = self.sheets.get(document.id)
+        if sheet is None:
             # Thumbnail of the area of the words, with a margin
-            corners = [p for i in range(layout.count) for p in layout.outline(i)]
-            x0, y0 = min(x for x, _ in corners), min(y for _, y in corners)
-            x1, y1 = max(x for x, _ in corners), max(y for _, y in corners)
+            x0, y0 = min(x for x, _ in document.outline), min(y for _, y in document.outline)
+            x1, y1 = max(x for x, _ in document.outline), max(y for _, y in document.outline)
             margin = 0.05 * max(x1 - x0, y1 - y0)
             box = tuple(int(v) for v in (max(0, x0 - margin), max(0, y0 - margin),
                                          min(self.photo.width, x1 + margin), min(self.photo.height, y1 + margin)))
             left, top, right, bottom = self.area
             thumbnail = self.thumbnail(self.photo.crop(box), right - left - self.TEXT_WIDTH, bottom - top)
-            sheet = self.sheets[id(layout)] = (layout, thumbnail, box[:2], thumbnail.width / (box[2] - box[0]))
+            sheet = self.sheets[document.id] = (thumbnail, box[:2], thumbnail.width / (box[2] - box[0]))
         return sheet
 
 
-    def _outline(self, layout, k: int, trail_key=None, passed: list = ()) -> Image.Image:
+    def _outline(self, document, k: int, trail_key=None, passed: list = ()) -> Image.Image:
         """
-        The area of the words of `layout`, word `k` outlined, and with TRAIL the words
-        `passed` in the pass `trail_key` outlined in TRAIL_COLOR (drawn once each on a
-        thumbnail kept for the pass).
+        The area of `document`, word `k` outlined, and with TRAIL the words `passed` in
+        the stage `trail_key` outlined in TRAIL_COLOR (drawn once each on a thumbnail
+        kept for the stage).
         """
-        _, thumbnail, (x0, y0), scale = self._sheet(layout)
+        thumbnail, (x0, y0), scale = self._sheet(document)
 
         def corners(i):
-            return [((x - x0) * scale, (y - y0) * scale) for x, y in layout.outline(i)]
+            return [((x - x0) * scale, (y - y0) * scale) for x, y in document.words[i]]
 
-        if self.TRAIL and passed and trail_key is not None and trail_key[0] == id(layout):
+        if self.TRAIL and passed and trail_key is not None and trail_key[0] == document.id:
             key, base, count = self.trail_image
             if key != trail_key or base is None:
                 base, count = thumbnail.copy(), 0
@@ -339,9 +323,63 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
         return self.image
 
 
-    def _pass(self, layout, k: int, name: str):
-        """ Notes word `k` of `layout` as read in pass `name` (reading thread): the trail of the pass """
-        key = (id(layout), name)
+    def show_progress(self, event):
+        """
+        Called from the reading thread with each event of the reading (haller.Progress):
+        a new attempt changes the first line, a new stage the second one, a new word is
+        outlined with its first reading; the bar follows the fraction of the engine.
+        """
+        if event.attempt != self.attempt_number:
+            self.attempt_number = event.attempt
+            self._start_attempt(event.attempt_kind)
+        document = None
+        if event.document is not None:
+            document = self.documents.get(event.document.id)
+            if document is None:
+                document = self.documents[event.document.id] = _Document(event.document)
+            if self.attempt is None:
+                self._describe(document)
+        # only noted here: called often by the reading thread; the texts are made when drawn
+        stage = event.stage.name
+        if stage in self.STAGE_TEXTS:
+            self.step = (stage, event.done, event.total)
+        if document is not None and event.word is not None and self.outlined != (document, event.word):
+            k = event.word
+            document.words[k] = event.word_outline
+            text = self.first_readings.setdefault((document.id, k), event.word_text or "…")
+            self.outlined = (document, k)
+            self.word = (k, document.count, text)
+            self._pass(document, k, stage)
+        self.fraction = max(self.fraction, min(max(event.fraction, 0.0), 1.0))
+        self.version += 1
+
+
+    def _start_attempt(self, kind: str):
+        """ A new attempt of the reading: "first", or a hypothesis tried again (ATTEMPT_TEXTS) """
+        # what the attempt left showed is kept; one taken up again shows it again, a new one starts from the photo
+        self.views[self.attempt[0] if self.attempt else "first"] = (self.outlined, self.word, self.context)
+        if kind in self.views:
+            self.outlined, self.word, self.context = self.views[kind]
+        else:
+            self.outlined, self.word = None, None
+        self.trail = (None, [])
+        if kind in self.ATTEMPT_TEXTS:
+            # numbered once, at its first try
+            if kind not in self.try_numbers:
+                self.tries += 1
+                self.try_numbers[kind] = self.tries
+            self.attempt = (kind, self.try_numbers[kind])
+            self.context = _(self.ATTEMPT_TEXTS[kind]).format(self.attempt[1])
+            self.described = None
+        else:
+            self.attempt = None
+            if self.outlined is not None:
+                self._describe(self.outlined[0])
+
+
+    def _pass(self, document, k: int, stage: str):
+        """ Notes word `k` of `document` as read in `stage` (reading thread): the trail of the stage """
+        key = (document.id, stage)
         trail_key, trail = self.trail
         if key != trail_key:
             self.trail = (key, [k])
@@ -349,90 +387,12 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
             trail.append(k)
 
 
-    def confirmed(self, layout) -> bool:
-        """
-        True if the layout is not a mere hypothesis, for the text of its words: a card,
-        or a list with a number linked to every line, or a list without any number
-        whose text is complete and whose numbers read do not contradict its order.
-        A list with numbers on some of its lines only (lines taken from stains or from
-        another text) is not. For display only.
-        """
-        key = id(layout)
-        if key not in self.confirmations:
-            linked = getattr(layout, "numbers_linked", None)
-            if getattr(layout, "kind", "list") != "list" or not isinstance(linked, int):
-                found = True
-            elif getattr(layout, "numbers_incoherent", False) is True:
-                found = False
-            else:
-                found = linked >= layout.count or (linked == 0 and getattr(layout, "complete", True) is True)
-            self.confirmations[key] = found
-        return self.confirmations[key]
-
-
-    def show_word(self, layout, k: int, reading):
-        """ Called from the reading thread after the first reading of each word """
-        self.outlined = (layout, k)
-        text = reading.candidates[0][0]
-        self.first_readings[(id(layout), k)] = text
-        self.word = (k, layout.count, text)
-        self._pass(layout, k, "words")
-        self.version += 1
-
-
-    def show_stage(self, name: str, done: int = None, total: int = None, layout=None, k: int = None):
-        """
-        Called from the reading thread with what the reading does (handwriting.STAGES):
-        an attempt ("attempt:<name>") changes the first line, a step the second one; the
-        word `k` of `layout` is outlined.
-        """
-        if name.startswith("attempt:"):
-            attempt = name[len("attempt:"):]
-            if self.reported > 0:
-                self._new_segment()
-            # what the attempt left showed is kept; one taken up again shows it again, a new one starts from the photo
-            self.views[self.attempt[0] if self.attempt else "first"] = (self.outlined, self.word, self.context)
-            if attempt in self.views:
-                self.outlined, self.word, self.context = self.views[attempt]
-            else:
-                self.outlined, self.word = None, None
-            self.trail = (None, [])
-            if attempt in self.ATTEMPT_TEXTS:
-                # numbered once, at its first try (a card read as a list is tried again with each network)
-                if attempt not in self.try_numbers:
-                    self.tries += 1
-                    self.try_numbers[attempt] = self.tries
-                self.attempt = (attempt, self.try_numbers[attempt])
-                self.context = _(self.ATTEMPT_TEXTS[attempt]).format(self.attempt[1])
-                self.described = None
-            else:
-                self.attempt = None
-                if self.outlined is not None:
-                    self._describe(self.outlined[0])
-            self.version += 1
-            return
-
-        # only noted here: called often by the reading thread; the texts are made when drawn
-        if name in self.STAGE_TEXTS:
-            self.step = (name, done, total)
-        if layout is not None:
-            if self.attempt is None:
-                self._describe(layout)
-            if k is not None and name != "words":
-                # second readings and re-readings: the word outlined, with its first reading (show_word outlines
-                # each word of the first reading once read)
-                self.outlined = (layout, k)
-                self.word = (k, layout.count, self.first_readings.get((id(layout), k), "…"))
-                self._pass(layout, k, name)
-        self.version += 1
-
-
-    def _describe(self, layout):
+    def _describe(self, document):
         """ The first line for the first attempt: the document found """
-        key = (layout.kind, layout.count)
+        key = (document.kind, document.count)
         if key != self.described:
             self.described = key
-            self.context = _(self.LIST_TEXT if layout.kind == "list" else self.CARD_TEXT).format(layout.count)
+            self.context = _(self.LIST_TEXT if document.kind == "list" else self.CARD_TEXT).format(document.count)
 
 
     @property
@@ -515,13 +475,8 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
                 x, y = int((left + image.width + right) / 2), int((top + bottom) / 2)
                 number = self._text(f"{k + 1}/{count}", self.label_font, GUIConstants.LABEL_FONT_COLOR)
                 self.renderer.canvas.paste(number, (x - number.width // 2, y - GUIConstants.LIST_ITEM_PADDING - number.height))
-                shown = self.UNCONFIRMED_WORD
-                if self.outlined is not None and self.confirmed(self.outlined[0]):
-                    shown = "show"
-                if shown != "hide":
-                    color = GUIConstants.BODY_FONT_COLOR if shown == "show" else GUIConstants.LABEL_FONT_COLOR
-                    word_image = self._text(text, self.word_font, color)
-                    self.renderer.canvas.paste(word_image, (x - word_image.width // 2, y + GUIConstants.LIST_ITEM_PADDING))
+                word_image = self._text(text, self.word_font, GUIConstants.BODY_FONT_COLOR)
+                self.renderer.canvas.paste(word_image, (x - word_image.width // 2, y + GUIConstants.LIST_ITEM_PADDING))
 
         context, action, counter = lines
         canvas = self.renderer.canvas
@@ -627,35 +582,6 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
             except Exception as e:
                 # Re-raised by the screen in the main thread
                 self.error = e
-
-
-
-@dataclass
-class HandwrittenWordScreen(ButtonListScreen):
-    """
-    Candidate words as a bottom button list, with the photographed handwritten word
-    displayed above it.
-    """
-    word_image: Image.Image = None
-
-
-    def __post_init__(self):
-        self.is_bottom_list = True
-        super().__post_init__()
-
-        # Scale the word image to the space between the top nav and the buttons
-        top = self.top_nav.height
-        max_width = self.canvas_width - 2*GUIConstants.EDGE_PADDING
-        max_height = self.buttons[0].screen_y - top - 2*GUIConstants.LIST_ITEM_PADDING
-        scale = min(max_width / self.word_image.width, max_height / self.word_image.height)
-        image = self.word_image.convert("RGB").resize(
-            (max(1, int(self.word_image.width * scale)), max(1, int(self.word_image.height * scale))),
-            Image.Resampling.LANCZOS
-        )
-        self.paste_images.append((
-            image,
-            (int((self.canvas_width - image.width)/2), top + int((self.buttons[0].screen_y - top - image.height)/2))
-        ))
 
 
 
@@ -840,3 +766,279 @@ class HandwrittenNoticeScreen(BaseTopNavScreen):
 
                 self._render()
                 self.renderer.show_image()
+
+
+
+def _font(name: str, size: int):
+    return Fonts.get_font(name, size)
+
+
+def _icon_font(size: int = GUIConstants.ICON_INLINE_FONT_SIZE):
+    return Fonts.get_font(GUIConstants.ICON_FONT_NAME__SEEDSIGNER, size, file_extension="otf")
+
+
+def fit_word_image(image: Image.Image, width: int, height: int) -> Image.Image:
+    """
+    The photographed word scaled to fit (width, height), black ink on white,
+    centered on a white box of that size: the paper as the camera saw it.
+    """
+    word = image.convert("RGB")
+    scale = min(width / word.width, height / word.height)
+    word = word.resize((max(1, int(word.width * scale)), max(1, int(word.height * scale))), Image.Resampling.LANCZOS)
+    # the margins take the color of the paper: the median of the edge pixels of the crop
+    gray = image.convert("L")
+    edges = [gray.getpixel((x, y)) for x in range(gray.width) for y in (0, gray.height - 1)] + \
+            [gray.getpixel((x, y)) for y in range(gray.height) for x in (0, gray.width - 1)]
+    paper = sorted(edges)[len(edges) // 2]
+    box = Image.new("RGB", (width, height), (paper, paper, paper))
+    box.paste(word, (int((width - word.width) / 2), int((height - word.height) / 2)))
+    return box
+
+
+
+@dataclass
+class HandwrittenSelectScreen(BaseScreen):
+    """
+    A drawn panel at the top (`_draw_panel`, subclasses) and a list of
+    selectable items below it: KEY_UP and KEY_DOWN move the selection, a
+    click returns the index of the selected item, KEY_LEFT returns
+    RET_CODE__BACK_BUTTON (when `allow_back`). Items are buttons
+    (`button_data`) unless a subclass draws its own (`_item_boxes`).
+    """
+    button_data: list = None
+    selected_button: int = 0
+    allow_back: bool = True
+    button_top: int = None          # y of the first button; default: as low as the list allows
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.buttons = []
+        height, gap = GUIConstants.BUTTON_HEIGHT, GUIConstants.LIST_ITEM_PADDING
+        count = len(self.button_data or [])
+        top = self.button_top if self.button_top is not None else \
+            self.canvas_height - GUIConstants.EDGE_PADDING - count * height - (count - 1) * gap
+        for i, option in enumerate(self.button_data or []):
+            label = option.button_label if isinstance(option, ButtonOptionWithoutTranslation) else _(option.button_label)
+            self.buttons.append(Button(
+                text=label,
+                icon_name=option.icon_name,
+                icon_color=option.icon_color or GUIConstants.BUTTON_FONT_COLOR,
+                is_icon_inline=True,
+                screen_x=GUIConstants.EDGE_PADDING,
+                screen_y=top + i * (height + gap),
+                width=self.canvas_width - 2 * GUIConstants.EDGE_PADDING,
+                height=height,
+                font_name=GUIConstants.get_button_font_name(),
+                font_size=GUIConstants.get_button_font_size(),
+                font_color=option.button_label_color or GUIConstants.BUTTON_FONT_COLOR,
+                is_scrollable_text=False,
+            ))
+        self.list_top = top
+        self.components.extend(self.buttons)
+        self.selected = self.selected_button
+        self._select()
+
+
+    def item_count(self) -> int:
+        return len(self.buttons)
+
+
+    def _select(self):
+        for i, button in enumerate(self.buttons):
+            button.is_selected = (i == self.selected - (self.item_count() - len(self.buttons)))
+
+
+    def _draw_panel(self):
+        pass
+
+
+    def _render(self):
+        super()._render()
+        self._draw_panel()
+
+
+    def _run(self):
+        while True:
+            keys = [HardwareButtonsConstants.KEY_UP, HardwareButtonsConstants.KEY_DOWN] + HardwareButtonsConstants.KEYS__ANYCLICK
+            if self.allow_back:
+                keys.append(HardwareButtonsConstants.KEY_LEFT)
+            user_input = self.hw_inputs.wait_for(keys)
+            with self.renderer.lock:
+                if user_input == HardwareButtonsConstants.KEY_LEFT:
+                    return RET_CODE__BACK_BUTTON
+                if user_input in HardwareButtonsConstants.KEYS__ANYCLICK:
+                    return self.selected
+                if user_input == HardwareButtonsConstants.KEY_UP and self.selected > 0:
+                    self.selected -= 1
+                elif user_input == HardwareButtonsConstants.KEY_DOWN and self.selected + 1 < self.item_count():
+                    self.selected += 1
+                else:
+                    continue
+                self._select()
+                self._render()
+                self.renderer.show_image()
+
+
+
+@dataclass
+class HandwrittenChecksScreen(HandwrittenSelectScreen):
+    """
+    Result of a reading: a neutral `title` (e.g. "Scan result"), one row per
+    check of `checks`, (label, state, detail, mono) with state "ok" (passed),
+    "bad" (failed) or "none" (nothing to check) and `mono` true for a detail
+    drawn in fixed width (a fingerprint, a code), and `note`, an optional text
+    below them in `note_color` (the color of the state of the reading).
+    """
+    title: str = ""
+    checks: list = None
+    note: str = None
+    note_color: str = GUIConstants.BODY_FONT_COLOR
+    allow_back: bool = False
+
+    ROW_HEIGHT = 23
+
+    def _draw_panel(self):
+        draw = self.image_draw
+        width = self.canvas_width
+        title_font = _font(GUIConstants.get_button_font_name(), GUIConstants.get_top_nav_title_font_size())
+        body = _font(GUIConstants.get_body_font_name(), GUIConstants.get_body_font_size())
+        label = _font(GUIConstants.get_body_font_name(), GUIConstants.LABEL_FONT_SIZE)
+        detail = _font(GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME, GUIConstants.get_body_font_size() + 1)
+        icons = _icon_font(GUIConstants.ICON_FONT_SIZE - 2)
+        y = 6
+        draw.text((width // 2, y), self.title, font=title_font, fill=GUIConstants.BODY_FONT_COLOR, anchor="ma")
+        y += 32
+        x0 = GUIConstants.EDGE_PADDING + 4
+        for text, state, value, mono in self.checks or []:
+            icon, color = {
+                "ok": (SeedSignerIconConstants.CHECK, GUIConstants.SUCCESS_COLOR),
+                "bad": (SeedSignerIconConstants.ERROR, GUIConstants.DIRE_WARNING_COLOR),
+            }.get(state, (None, GUIConstants.LABEL_FONT_COLOR))
+            if icon:
+                draw.text((x0, y + 1), icon, font=icons, fill=color)
+            else:
+                draw.line((x0 + 4, y + 11, x0 + 14, y + 11), fill=color, width=2)
+            draw.text((x0 + 28, y + 2), text, font=body,
+                      fill=GUIConstants.BODY_FONT_COLOR if state != "none" else GUIConstants.LABEL_FONT_COLOR)
+            if value:
+                draw.text((width - x0, y + 2), value, font=detail if mono else label,
+                          fill=color if state == "bad" or mono else GUIConstants.LABEL_FONT_COLOR, anchor="ra")
+            y += self.ROW_HEIGHT
+        if self.note:
+            for line in _wrap(self.note, label, width - 2 * x0)[:max(0, (self.list_top - 2 - y) // 18)]:
+                draw.text((x0, y), line, font=label, fill=self.note_color)
+                y += 18
+
+
+
+def _wrap(text: str, font, width: int) -> list[str]:
+    lines = []
+    for word in text.split():
+        if lines and font.getlength(lines[-1] + " " + word) <= width:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines
+
+
+
+@dataclass
+class HandwrittenWordCheckScreen(HandwrittenSelectScreen):
+    """
+    One word to check: its position, a mark when the reader is unsure of
+    it, the photographed word as large as the screen allows, an optional
+    `note` (e.g. the word suggested by the check code), and the readings
+    as buttons, the most likely selected: one click confirms it.
+    """
+    position: str = ""              # e.g. "Word 5 of 12"
+    flag: str = None                # e.g. "Unsure", drawn in the warning color
+    word_image: Image.Image = None
+    note: str = None
+
+    HEADER = 24
+
+    def __post_init__(self):
+        super().__post_init__()
+        top = self.HEADER
+        bottom = self.list_top - (22 if self.note else 6)
+        self.word_box = fit_word_image(self.word_image, self.canvas_width - 2 * 4, bottom - top)
+        self.paste_images.append((self.word_box, (4, top)))
+
+
+    def _draw_panel(self):
+        draw = self.image_draw
+        label = _font(GUIConstants.get_body_font_name(), GUIConstants.LABEL_FONT_SIZE + 1)
+        draw.text((6, 3), self.position, font=label, fill=GUIConstants.BODY_FONT_COLOR)
+        if self.flag:
+            icons = _icon_font(16)
+            text_w = label.getlength(self.flag)
+            draw.text((self.canvas_width - 6, 3), self.flag, font=label, fill=GUIConstants.WARNING_COLOR, anchor="ra")
+            draw.text((self.canvas_width - 6 - text_w - 20, 4), SeedSignerIconConstants.WARNING, font=icons,
+                      fill=GUIConstants.WARNING_COLOR)
+        if self.note:
+            y = self.list_top - 20
+            draw.text((self.canvas_width // 2, y), self.note, font=label, fill=GUIConstants.INFO_COLOR, anchor="ma")
+
+
+
+@dataclass
+class HandwrittenCheckCodeScreen(ButtonListScreen):
+    """
+    The check code of the seed loaded (experimental, docs/handwritten_seeds.md), in large
+    fixed-width capitals, with what it brings: written with the words, anywhere on the
+    page, it confirms them all at once at the next scan. `warning`, when given, is shown
+    below the text, in the warning color; the code and the texts are then set smaller, the
+    code right under the top nav, so that the screen does not scroll and no text touches
+    the button. Returns 0 when the button is clicked.
+    """
+    title: str = _mft("Check code")
+    code: str = ""
+    text: str = _mft("Write it with your words to skip the word-by-word check next time. Keep it secret.")
+    warning: str = None
+    code_font_size: int = 44
+    code_font_size_with_warning: int = 32
+
+    def __post_init__(self):
+        if not self.button_data:
+            self.button_data = [ButtonOption("Done")]
+        self.is_bottom_list = True
+        super().__post_init__()
+
+        code = TextArea(
+            text=self.code,
+            width=self.canvas_width,
+            screen_y=self.top_nav.height + (0 if self.warning else GUIConstants.COMPONENT_PADDING),
+            font_name=GUIConstants.FIXED_WIDTH_EMPHASIS_FONT_NAME,
+            font_size=self.code_font_size_with_warning if self.warning else self.code_font_size,
+            font_color=GUIConstants.ACCENT_COLOR,
+            auto_line_break=False,
+        )
+        self.components.append(code)
+
+        bottom = self.buttons[0].screen_y
+        if not self.warning:
+            next_y = code.screen_y + code.height + GUIConstants.COMPONENT_PADDING
+            self.components.append(TextArea(
+                text=_(self.text),
+                width=self.canvas_width,
+                height=bottom - next_y,
+                screen_y=next_y,
+            ))
+            return
+
+        # with the warning, the texts are smaller and the paddings reduced to fit 240 x 240
+        text = TextArea(
+            text=_(self.text),
+            width=self.canvas_width,
+            screen_y=code.screen_y + code.height + GUIConstants.COMPONENT_PADDING,
+            font_size=GUIConstants.BODY_FONT_MIN_SIZE,
+        )
+        self.components.append(text)
+        next_y = text.screen_y + text.height + GUIConstants.COMPONENT_PADDING // 2
+        self.components.append(TextArea(
+            text=_(self.warning),
+            width=self.canvas_width,
+            screen_y=next_y,
+            font_size=GUIConstants.BODY_FONT_MIN_SIZE,
+            font_color=GUIConstants.WARNING_COLOR,
+        ))

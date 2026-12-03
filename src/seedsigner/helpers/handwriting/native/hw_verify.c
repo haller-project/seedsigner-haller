@@ -23,7 +23,10 @@ static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll
 
 static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r)
 {
-    r->memo = m;
+    /* kept after the other crops of the line are read (the memo may be emptied meanwhile) */
+    r->memo = m = hw_memo_keep(ctx, m);
+    if (!m)
+        return HW_FAIL;
     if (posteriors(ctx, m, 8, &r->ll, r->digits))
         return HW_FAIL;
     r->shifts = ctx->s->shifts;

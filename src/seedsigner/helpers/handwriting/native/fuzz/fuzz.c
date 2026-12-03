@@ -711,7 +711,8 @@ static void on_progress(const haller_progress *p, void *user)
 /*
  * haller.h end to end (detector, search, reading, fingerprint and check code, haller_confirm, haller_choices,
  * haller_word_image) with the weights of HW_FUZZ_BLOB. Input: width and height (2 bytes each, 16 to 1 024), extra
- * stride (1 byte), 8 bytes for the corrections, then the gray pixels row by row (the input repeated when short, so
+ * stride (1 byte), 8 bytes for the corrections (the low bit of the last: the page read again with a memo of 640 KB,
+ * the same result expected), then the gray pixels row by row (the input repeated when short, so
  * that a seed corpus of pages scaled down keeps its content: fuzz/corpus_haller.py).
  */
 static void run(input *in)
@@ -751,6 +752,17 @@ static void run(input *in)
     static haller_result r, c;
     float last = 0.0f;
     if (!haller_init(&ctx, model, memory, need) && !haller_read(ctx, gray, w, h, stride, on_progress, &last, &r)) {
+        if (control[7] & 1) {
+            /* the cache of the outputs of the networks bounded to a few hundred kilobytes, emptied many times: a
+               cache changes no result, the reading must be the same byte for byte */
+            static haller_result small;
+            float again = 0.0f;
+            hw_test_memo_bound(640u << 10);
+            const int error = haller_read(ctx, gray, w, h, stride, on_progress, &again, &small);
+            hw_test_memo_bound(0);
+            if (error || memcmp(&small, &r, sizeof r))
+                abort();
+        }
         if (getenv("HW_FUZZ_VERBOSE"))   /* what the input reaches: status, words, fingerprint line, code line */
             fprintf(stderr, "%dx%d status %d count %d fingerprint %d code %d\n", w, h, r.status, r.count,
                     r.fingerprint, r.check_code);

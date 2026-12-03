@@ -119,57 +119,37 @@ seed_24_w_passphrase = Seed(mnemonic=mnemonic_24, passphrase="some-PASS*phrase9"
 
 MULTISIG_WALLET_DESCRIPTOR = """wsh(sortedmulti(1,[22bde1a9/48h/1h/0h/2h]tpubDFfsBrmpj226ZYiRszYi2qK6iGvh2vkkghfGB2YiRUVY4rqqedHCFEgw12FwDkm7rUoVtq9wLTKc6BN2sxswvQeQgp7m8st4FP8WtP8go76/{0,1}/*,[73c5da0a/48h/1h/0h/2h]tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ/{0,1}/*))#3jhtf6yx"""
 
-class HandwrittenReadingStub:
-    """ Stands in for the reading returned by `seedsigner.helpers.handwriting.read_seed` """
-    def __init__(self, status: str, uncertain: dict[int, list[str]]):
-        word_image = Image.new("L", (150, 40), 255)
-        ImageDraw.Draw(word_image).text((8, 4), mnemonic_12[0], fill=0, font=ImageFont.load_default(size=28))
-        self.words = [SimpleNamespace(image=word_image)] * len(mnemonic_12)
-        self.ambiguous_order = False
-        self.verified = False
-        self.fingerprint = None
-        self.level = {"valid": 3, "uncertain": 2, "invalid": 1}[status]
-        self.analysis = SimpleNamespace(
-            mnemonic=mnemonic_12,
-            status=status,
-            uncertain=uncertain,
-            options=lambda k, n=3: [(mnemonic_12[k], 0.86), ("form", 0.09), ("found", 0.03)],
-        )
+from handwriting_stub import stub_reading, word_image
+from seedsigner.helpers.haller import Caveat, LineState, Status
 
-    def analyze(self, confirmed: dict[int, str] = None):
-        return self.analysis
-
-    def trust(self, confirmed: dict[int, str] = None):
-        from seedsigner.helpers.handwriting import Trust
-        return Trust(4 if self.verified else self.level)
-
-handwritten_review_valid = handwritten_views.HandwrittenReview(HandwrittenReadingStub("valid", {}))
-handwritten_review_uncertain = handwritten_views.HandwrittenReview(HandwrittenReadingStub("uncertain", {0: ["form"], 5: ["sight"]}))
-handwritten_review_uncertain.confirmed[5] = mnemonic_12[5]
-handwritten_review_invalid = handwritten_views.HandwrittenReview(HandwrittenReadingStub("invalid", {0: ["form"]}))
-handwritten_review_order = handwritten_views.HandwrittenReview(HandwrittenReadingStub("uncertain", {k: ["form"] for k in range(12)}))
-handwritten_review_order.reading.ambiguous_order = True
 _fingerprint_12 = Seed(mnemonic=mnemonic_12, wordlist_language_code=SettingsConstants.WORDLIST_LANGUAGE__ENGLISH).get_fingerprint()
-handwritten_review_fingerprint = handwritten_views.HandwrittenReview(HandwrittenReadingStub("valid", {}))
-handwritten_review_fingerprint.reading.fingerprint = SimpleNamespace(status="verified", matched=_fingerprint_12, text=_fingerprint_12)
-handwritten_review_fingerprint.reading.verified = True
-handwritten_review_low = handwritten_views.HandwrittenReview(HandwrittenReadingStub("uncertain", {k: ["form"] for k in range(12)}))
-handwritten_review_low.reading.level = 1
-handwritten_review_fingerprint_mismatch = handwritten_views.HandwrittenReview(
-    HandwrittenReadingStub("uncertain", {k: ["form"] for k in range(12)}))
-handwritten_review_fingerprint_mismatch.reading.fingerprint = SimpleNamespace(status="mismatch", matched=None, text="73c5da0a")
-# Review under way: the first words confirmed in order, the next one selected
-handwritten_review_partial = handwritten_views.HandwrittenReview(HandwrittenReadingStub("uncertain", {5: ["sight"]}))
-handwritten_review_partial.confirmed.update({k: mnemonic_12[k] for k in range(4)})
-# Every word confirmed: "Done" offered
-handwritten_review_done = handwritten_views.HandwrittenReview(HandwrittenReadingStub("valid", {}))
-handwritten_review_done.confirmed.update(enumerate(mnemonic_12))
-# The fingerprint screens show that of the pending seed (seed_24_w_passphrase, words alone)
 _fingerprint_24 = Seed(mnemonic=mnemonic_24, wordlist_language_code=SettingsConstants.WORDLIST_LANGUAGE__ENGLISH).get_fingerprint()
-handwritten_review_fingerprint_corrected = handwritten_views.HandwrittenReview(HandwrittenReadingStub("uncertain", {0: ["form"]}))
-handwritten_review_fingerprint_corrected.reading.fingerprint = SimpleNamespace(status="mismatch", matched=None, text=_fingerprint_24)
-handwritten_review_fingerprint_not_read = handwritten_views.HandwrittenReview(HandwrittenReadingStub("valid", {}))
-handwritten_review_fingerprint_not_read.reading.fingerprint_crop = Image.new("L", (150, 40), 255)
+_word_image = word_image(mnemonic_12[0])
+
+
+def handwritten_review(**kwargs):
+    """ The review of a reading of mnemonic_12 (tests/handwriting_stub.py) """
+    return handwritten_views.HandwrittenReview(stub_reading(mnemonic_12, image=_word_image, **kwargs))
+
+
+handwritten_review_valid = handwritten_review()
+handwritten_review_uncertain = handwritten_review(doubtful={0: ["form", "found"], 5: ["sight"]})
+handwritten_review_invalid = handwritten_views.HandwrittenReview(stub_reading(["forum"] * 12, image=_word_image, doubtful={0: ["form"]}))
+handwritten_review_order = handwritten_review(doubtful={k: ["form"] for k in range(12)}, caveat=Caveat.AMBIGUOUS_ORDER, level=Status.LOW)
+handwritten_review_fingerprint = handwritten_review(verified=True, fingerprint_text=_fingerprint_12)
+handwritten_review_low = handwritten_review(doubtful={k: ["form"] for k in range(12)}, level=Status.LOW)
+handwritten_review_fingerprint_mismatch = handwritten_review(doubtful={k: ["form"] for k in range(12)}, level=Status.LOW,
+                                                             fingerprint=LineState.MISMATCH, fingerprint_text="73c5da0a")
+# Checksum, fingerprint and check code all agree: checking the words is offered
+handwritten_review_optional = handwritten_review(verified=True, fingerprint_text=_fingerprint_12, code=LineState.MATCH,
+                                                 code_text="SJZ GJX")
+# A check code that does not match the words read, and the word it would correct
+handwritten_review_code_suggestion = handwritten_review(doubtful={6: ["artist"]}, code=LineState.MISMATCH, code_text="SJZ GJK",
+                                                        suggestions={6: "artist"})
+# The fingerprint screens show that of the pending seed (seed_24_w_passphrase, words alone)
+handwritten_review_fingerprint_corrected = handwritten_review(doubtful={0: ["form"]}, fingerprint=LineState.MISMATCH,
+                                                              fingerprint_text=_fingerprint_24)
+handwritten_review_fingerprint_not_read = handwritten_review(fingerprint=LineState.UNREADABLE)
 
 
 # Grab the most recent release version info for the "release build" splash screenshots.
@@ -510,8 +490,8 @@ def generate_screenshots(locale):
             "Handwritten Seed Views": [
                 ScreenshotConfig(handwritten_views.HandwrittenReadView, dict(photo=None)),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView),
-                ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(at_edge=True), screenshot_name="HandwrittenReadFailedView_at_edge"),
-                ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(line_count=11), screenshot_name="HandwrittenReadFailedView_line_count"),
+                ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WORDS_CUT_OFF"), screenshot_name="HandwrittenReadFailedView_at_edge"),
+                ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WRONG_COUNT", found=11), screenshot_name="HandwrittenReadFailedView_line_count"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_valid), screenshot_name="HandwrittenStatusView_high"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_uncertain), screenshot_name="HandwrittenStatusView_medium"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_low), screenshot_name="HandwrittenStatusView_low"),
@@ -519,18 +499,19 @@ def generate_screenshots(locale):
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_order), screenshot_name="HandwrittenStatusView_order"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_fingerprint), screenshot_name="HandwrittenStatusView_verified"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_fingerprint_mismatch), screenshot_name="HandwrittenStatusView_fingerprint_mismatch"),
-                ScreenshotConfig(handwritten_views.HandwrittenReviewView, dict(review=handwritten_review_uncertain)),
-                ScreenshotConfig(handwritten_views.HandwrittenReviewView, dict(review=handwritten_review_partial), screenshot_name="HandwrittenReviewView_under_way"),
-                ScreenshotConfig(handwritten_views.HandwrittenReviewView, dict(review=handwritten_review_done), screenshot_name="HandwrittenReviewView_done"),
-                ScreenshotConfig(handwritten_views.HandwrittenWordView, dict(review=handwritten_review_uncertain, word_index=0)),
-                ScreenshotConfig(handwritten_views.HandwrittenWordView, dict(review=handwritten_review_partial, word_index=4), screenshot_name="HandwrittenWordView_certain"),
-                ScreenshotConfig(handwritten_views.HandwrittenWordEntryView, dict(review=handwritten_review_uncertain, word_index=0)),
+                ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_optional), screenshot_name="HandwrittenStatusView_optional"),
+                ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_code_suggestion), screenshot_name="HandwrittenStatusView_code_suggestion"),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_uncertain, step=0), screenshot_name="HandwrittenCheckView_word"),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_valid, step=0), screenshot_name="HandwrittenCheckView_word_not_flagged"),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_code_suggestion, step=0), screenshot_name="HandwrittenCheckView_code_suggestion"),
+                ScreenshotConfig(handwritten_views.HandwrittenWordEntryView, dict(review=handwritten_review_uncertain, step=0, word_index=0)),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_valid)),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_mismatch), screenshot_name="HandwrittenFingerprintView_mismatch"),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_corrected), screenshot_name="HandwrittenFingerprintView_corrected"),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_not_read), screenshot_name="HandwrittenFingerprintView_line_not_read"),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintChoiceView),
                 ScreenshotConfig(handwritten_views.HandwrittenInvalidView),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckCodeView, dict(seed=seed_12)),
             ],
             "PSBT Views": [
                 ScreenshotConfig(psbt_views.PSBTSelectSeedView, mock_context_manager=mock_controller_psbt_seed_empty),

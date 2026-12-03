@@ -171,9 +171,28 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     return ctx->boxes ? 0 : -1;
 }
 
+/* tests: the memo bounded to a few bytes, to empty it often (0: no bound); the number of times it was emptied */
+static size_t memo_bound, memo_used;
+static long memo_clears;
+
+void hw_test_memo_bound(size_t bytes) { memo_bound = bytes; }
+long hw_test_memo_clears(void) { return memo_clears; }
+
+size_t hw_test_memo_used(int reset)
+{
+    const size_t used = memo_used;
+    if (reset)
+        memo_used = 0;
+    return used;
+}
+
 void hw_ctx_clear(hw_ctx *ctx)
 {
-    ctx->arena = hw_arena_of(ctx->base, ctx->size);
+    if (ctx->arena.next && (size_t)(ctx->arena.next - ctx->base) > memo_used)
+        memo_used = (size_t)(ctx->arena.next - ctx->base);
+    if (ctx->memos)
+        memo_clears++;
+    ctx->arena = hw_arena_of(ctx->base, memo_bound && memo_bound < ctx->size ? memo_bound : ctx->size);
     ctx->memo = hw_take(&ctx->arena, HW_LINE_MEMOS * sizeof(hw_line_memo));
     ctx->memos = 0;
 }
@@ -346,6 +365,27 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
         m->scores = sc;
     }
     return 1;
+}
+
+/*
+ * A copy of the outputs of a memo entry in the objects of the photo, for a reading that keeps them after other crops
+ * are read: the memo is a cache, emptied when exhausted, and its entries then hold other crops.
+ */
+const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m)
+{
+    hw_line_memo *k = hw_take(&ctx->search, sizeof *k);
+    float *lp = hw_take(&ctx->search, (size_t)ctx->e->classes * m->frames * sizeof(float) + 1);
+    if (!k || !lp)
+        return NULL;
+    memset(k, 0, sizeof *k);
+    k->hash = m->hash;
+    k->w = m->w;
+    k->h = m->h;
+    k->ink_width = m->ink_width;
+    k->frames = m->frames;
+    memcpy(lp, m->log_probs, (size_t)ctx->e->classes * m->frames * sizeof(float));
+    k->log_probs = lp;
+    return k;
 }
 
 /* ---------- lattices on a memo entry ---------- */

@@ -4,6 +4,7 @@
 
         reading = haller.read(photo, on_progress)
         reading.status, reading.words, reading.doubtful, reading.confirm(k, word), reading.choices(k)
+        haller.check_code(words)      # experimental: the code to write under the last word of a backup
 
     The words of a seed are secrets: the repr() of a Reading shows none.
 """
@@ -13,12 +14,12 @@ import ctypes
 import enum
 import threading
 from dataclasses import dataclass, field, replace
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 import numpy as np
 from PIL import Image
 
-__all__ = ["read", "preload", "Reading", "Progress", "Status", "Failure", "Caveat", "LineState", "Stage",
+__all__ = ["read", "preload", "check_code", "Reading", "Progress", "Status", "Failure", "Caveat", "LineState", "Stage",
            "HallerError"]
 
 MAX_WORDS, MAX_CANDIDATES, NO_WORD = 24, 30, 0xFFFF
@@ -87,8 +88,8 @@ class _Word(ctypes.Structure):
 
 
 class _Result(ctypes.Structure):
-    _fields_ = [("status", ctypes.c_int), ("failure", ctypes.c_int), ("found_count", ctypes.c_int),
-                ("caveat", ctypes.c_int), ("checksum_valid", ctypes.c_int), ("count", ctypes.c_int),
+    _fields_ = [("status", ctypes.c_int), ("confidence", ctypes.c_int), ("failure", ctypes.c_int),
+                ("found_count", ctypes.c_int), ("caveat", ctypes.c_int), ("checksum_valid", ctypes.c_int), ("count", ctypes.c_int),
                 ("words", _Word * MAX_WORDS), ("fingerprint", ctypes.c_int), ("fingerprint_text", ctypes.c_char * 9),
                 ("check_code", ctypes.c_int), ("check_code_text", ctypes.c_char * 8),
                 ("suggestion", ctypes.c_uint16 * MAX_WORDS), ("review_optional", ctypes.c_int),
@@ -156,12 +157,25 @@ class _Engine:
         return self.ctx
 
 
+def _library():
+    """ The handwriting library alone, without the networks (for the pure functions). """
+    from ..handwriting import native
+    lib = native.load()
+    lib.haller_check_code.restype = ctypes.c_int
+    lib.haller_check_code.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+    lib.haller_bip39_index.restype, lib.haller_bip39_index.argtypes = ctypes.c_int, [ctypes.c_char_p]
+    lib.haller_error_text.restype, lib.haller_error_text.argtypes = ctypes.c_char_p, [ctypes.c_int]
+    return lib
+
+
 _engine: list[_Engine] = []
+_loading = threading.Lock()   # preload() runs in its own thread: a reading started meanwhile waits for it
 
 
 def _get() -> _Engine:
-    if not _engine:
-        _engine.append(_Engine())
+    with _loading:
+        if not _engine:
+            _engine.append(_Engine())
     return _engine[0]
 
 
@@ -198,6 +212,7 @@ class Progress:
 @dataclass(frozen=True, repr=False)
 class Reading:
     status: Status
+    confidence: Status | None      # LOW, MEDIUM or HIGH: the status without the verification by the fingerprint
     failure: Failure | None
     found_count: int
     caveat: Caveat | None
@@ -250,7 +265,8 @@ def _reading(r: _Result, images: tuple) -> Reading:
     words = tuple(e.words[r.words[k].word] for k in range(n))
     found = r.status != Status.NOT_FOUND
     return Reading(
-        status=Status(r.status), failure=None if found else Failure(r.failure), found_count=r.found_count,
+        status=Status(r.status), confidence=Status(r.confidence) if found else None,
+        failure=None if found else Failure(r.failure), found_count=r.found_count,
         caveat=Caveat(r.caveat) if found and r.caveat else None, checksum_valid=bool(r.checksum_valid), words=words,
         doubtful=frozenset(k for k in range(n) if r.words[k].doubtful),
         confirmed=frozenset(k for k in range(n) if r.words[k].confirmed), images=images,
@@ -259,6 +275,24 @@ def _reading(r: _Result, images: tuple) -> Reading:
         suggestions={k: e.words[r.suggestion[k]] for k in range(n) if r.suggestion[k] != NO_WORD},
         review_optional=bool(r.review_optional), review_order=tuple(r.review_order[k] for k in range(n)),
         _result=bytes(r))
+
+
+def check_code(words: Sequence[str]) -> str:
+    """
+        EXPERIMENTAL, not part of BIP39: the check code of a mnemonic (draft "Mnemonic Check Code" 0.3.0), six capitals
+        in two groups ("RGN KXR"), for the user to write under the last word when backing up the seed. `words`: 12 to
+        24 English BIP39 words, by 3; the checksum is not checked. The networks are not loaded. The code is as secret as
+        the words. HallerError for another number of words or a word outside the list.
+    """
+    lib = _library()
+    indices = [lib.haller_bip39_index(word.encode()) for word in words]
+    if -1 in indices:
+        raise HallerError(f"not a BIP39 word at position {indices.index(-1)}")
+    out = ctypes.create_string_buffer(8)
+    error = lib.haller_check_code((ctypes.c_uint16 * len(indices))(*indices), len(indices), out)
+    if error:
+        raise HallerError(f"{lib.haller_error_text(error).decode()}: a check code needs 12 to 24 words, by 3")
+    return out.value.decode()
 
 
 _KINDS = ("first", "list", "crossed")

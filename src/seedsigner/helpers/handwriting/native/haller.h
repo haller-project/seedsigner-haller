@@ -55,6 +55,8 @@ typedef struct {
 
 typedef struct {
     haller_status status;
+    haller_status confidence;                          /* LOW, MEDIUM or HIGH: the level of status without the
+                                                          verification by the fingerprint (NOT_FOUND if no seed) */
     haller_failure failure;
     int found_count;
     haller_caveat caveat;
@@ -63,7 +65,7 @@ typedef struct {
     haller_word words[HALLER_MAX_WORDS];
     haller_line fingerprint;
     char fingerprint_text[9];                          /* as read, NUL-terminated; "" if not read */
-    haller_line check_code;
+    haller_line check_code;                            /* UNREADABLE: a line that may hold a code, not read as one */
     char check_code_text[8];                           /* "RGN KXR"; "" if not read */
     uint16_t suggestion[HALLER_MAX_WORDS];             /* word suggested by the code, or HALLER_NO_WORD */
     int review_optional;
@@ -120,6 +122,11 @@ int haller_choices(haller_ctx *ctx, const haller_result *result, int position, h
 /* Crop of a word, rectified to out_width x out_height gray bytes (for display). */
 int haller_word_image(const uint8_t *gray, int width, int height, int stride, const haller_word *word,
                       uint8_t *out, int out_width, int out_height);
+
+/* EXPERIMENTAL, not part of BIP39: the check code of a mnemonic (draft "Mnemonic Check Code" 0.3.0), six capitals in
+ * two groups, "RGN KXR", for the user to write under the last word when backing up the seed. `words`: `count` BIP39
+ * indices, 12 to 24 by 3 (the BIP39 checksum is not checked). The code is as secret as the words. */
+int haller_check_code(const uint16_t *words, int count, char out[8]);
 
 const char *haller_bip39_word(uint16_t index);         /* static table of the 2 048 words */
 int haller_bip39_index(const char *word);              /* -1 if not a BIP39 word */

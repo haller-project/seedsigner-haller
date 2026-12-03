@@ -37,10 +37,18 @@ struct haller_ctx {
 };
 
 /* the parts of the block: the cache of the outputs of the networks, the work of a
-   call, the objects of the photo (and a copy of a photo whose rows are not contiguous) */
-#define MEMO_BYTES ((size_t)4 << 20)
+   call, the objects of the photo (and a copy of a photo whose rows are not contiguous). Each may be set at build
+   time (-DMEMO_BYTES=...). The cache is emptied when full and its size changes no result, only the time: 16 MB, as
+   context.MEMORY, holds the most measured on the benches (11.7 MB, a photo of the site) */
+#ifndef MEMO_BYTES
+#define MEMO_BYTES ((size_t)16 << 20)
+#endif
+#ifndef SCRATCH_BYTES
 #define SCRATCH_BYTES ((size_t)12 << 20) /* the work of the Haller-2 detector: 9.6 MB; a narrower detector: 6.5 MB */
+#endif
+#ifndef SEARCH_BYTES
 #define SEARCH_BYTES ((size_t)16 << 20)
+#endif
 #define SEARCH_PER_PIXEL 4
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
 
@@ -444,29 +452,29 @@ static int finish(haller_ctx *c, haller_result *r)
         r->words[position].doubtful = 1;
     }
     r->checksum_valid = status != 0;
-    /* trust(confirmed) and the caveat, in the order of the contract */
-    int level;
-    if (st.verified && all_verified) {
-        level = 4;
-    } else {
-        int fit_low = 0;
-        for (int k = 0; k < n; k++)
-            fit_low |= (st.fit_low >> k) & 1;
-        const int ambiguous = st.ambiguous && confirmed < n;
-        if (st.mismatch || st.incoherent || st.cut_across || ambiguous || fit_low)
-            level = 1;
-        else if (status == 2)
-            level = 3;
-        else if (status == 1 && confidence >= s->min_medium_seed_probability)
-            level = 2;
-        else
-            level = 1;
+    /* trust(confirmed) and the caveat, in the order of the contract; the confidence of the reader is the same level
+       without the verification by the fingerprint (haller_result.confidence) */
+    int fit_low = 0;
+    for (int k = 0; k < n; k++)
+        fit_low |= (st.fit_low >> k) & 1;
+    const int ambiguous = st.ambiguous && confirmed < n;
+    int unverified;
+    if (st.mismatch || st.incoherent || st.cut_across || ambiguous || fit_low)
+        unverified = 1;
+    else if (status == 2)
+        unverified = 3;
+    else if (status == 1 && confidence >= s->min_medium_seed_probability)
+        unverified = 2;
+    else
+        unverified = 1;
+    const int level = st.verified && all_verified ? 4 : unverified;
+    if (level < 4)
         r->caveat = st.mismatch ? HALLER_CAVEAT_FINGERPRINT_MISMATCH : st.cut_across ? HALLER_CAVEAT_CARD_AT_EDGE
                     : ambiguous ? HALLER_CAVEAT_AMBIGUOUS_ORDER : st.incoherent ? HALLER_CAVEAT_NUMBERS_DISAGREE
                     : fit_low ? HALLER_CAVEAT_UNKNOWN_WORD : HALLER_CAVEAT_NO_FINGERPRINT;
-    }
     static const haller_status levels[5] = {HALLER_LOW, HALLER_LOW, HALLER_MEDIUM, HALLER_HIGH, HALLER_VERIFIED};
     r->status = levels[level];
+    r->confidence = levels[unverified];
     if (level == 4)
         r->caveat = HALLER_CAVEAT_NONE;
     /* review: optional when the checksum passes, the seed is verified and the code read matches it, uncorrected */
@@ -587,6 +595,9 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
         if (r.code->has_suggestion)
             for (int i = 0; i < r.code->npositions; i++)
                 result->suggestion[r.code->positions[i]] = (uint16_t)r.code->suggestion[r.code->positions[i]];
+    } else if (ctx->settings.check_code && r.code_traces) {
+        /* a line at least as likely a check code as other text, not read as one (hw_seed_reading.code_traces) */
+        result->check_code = HALLER_LINE_UNREADABLE;
     }
     memcpy(result->state, &st, sizeof st);
     const int done = finish(ctx, result);
@@ -668,6 +679,31 @@ int haller_word_image(const uint8_t *gray, int width, int height, int stride, co
         return HALLER_ERR_ARGUMENT;
     /* (rows `stride` bytes apart: the columns beyond the width are read as the photo) */
     hw_transform_perspective(gray, stride, height, a, out_width, out_height, word->paper, out);
+    return HALLER_OK;
+}
+
+int haller_check_code(const uint16_t *words, int count, char out[8])
+{
+    static const char letters[] = "GHJKMNPQRSTUWXYZ";   /* checkcode.ALPHABET */
+    if (!words || !out || count < 12 || count > HALLER_MAX_WORDS || count % 3)
+        return HALLER_ERR_ARGUMENT;
+    int32_t indices[HALLER_MAX_WORDS], parity[2];
+    for (int k = 0; k < count; k++) {
+        if (words[k] >= 2048)
+            return HALLER_ERR_ARGUMENT;
+        indices[k] = words[k];
+    }
+    if (hw_cc_parity(indices, count, 2, parity))
+        return HALLER_ERR_ARGUMENT;
+    /* each parity symbol of 12 bits: three letters of 4 bits, most significant first */
+    int at = 0;
+    for (int g = 0; g < 2; g++) {
+        if (g)
+            out[at++] = ' ';
+        for (int shift = 8; shift >= 0; shift -= 4)
+            out[at++] = letters[(parity[g] >> shift) & 15];
+    }
+    out[at] = 0;
     return HALLER_OK;
 }
 

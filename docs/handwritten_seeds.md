@@ -43,54 +43,52 @@ used.
 2. The photo is read on the device (5 to 9 seconds on a Pi Zero for 12 words,
    see [Timings](#timings)). The progress bar moves at a steady pace from the
    click; the screen shows the photo while the words are searched, then the
-   area of the words with the word being read outlined in bright orange, the
-   words already read in the pass outlined in dark orange, and the word being
-   read with its rank. The screen also says the hypothesis tried and the step
-   under way, with its counter.
-3. Status: a seed is announced as **verified** only when the fingerprint
-   written with the words is read and matches them (see
-   [Trust in a reading](#trust-in-a-reading)). Any other reading is never
-   called valid, sure or verified, however sure each word is: a full screen
-   notice, headed "Not verified", shows the trust gauge (four segments, the
-   last one reserved for "verified"), says what happened (no fingerprint,
-   a fingerprint that does not match, two possible orders, or an invalid
-   checksum), that every word must be compared with the paper, what the
-   marks on the uncertain words mean, and that unmarked words can be wrong
-   too. The text
-   is paged with the up and down keys; its "I understand" button can only be
-   selected from the last page, so that a click made by mistake does not skip
-   it.
-4. Mandatory review: every word is listed, and unless the seed was verified,
-   "Done" is only offered once **every** word, uncertain or not, has been
-   confirmed by the user against the paper. Selecting a word shows its
-   handwritten image, up to three candidate words with their probability (the
-   word read selected, so that one click confirms it), and the usual keyboard
-   to type it; the next word not yet confirmed then follows, in the order
-   shown, up to the last one. Uncertain words are flagged; confirmed words are
-   checked. A confirmed word is fixed and the checksum analysis is run again.
-   For a 12-word seed read right: 14 clicks (first word, 12 confirmations,
-   "Done").
-5. When the seed was not verified, a screen shows the fingerprint of the
-   words alone, once every word has been confirmed:
-   - no fingerprint line was found: the fingerprint stands for the words
-     confirmed; the one shown by the wallet that made the seed is recommended
-     first, this one otherwise;
-   - a fingerprint line was found but not read: the fingerprint is to be
-     compared with it;
-   - a fingerprint read matches the words as confirmed (corrected by the
-     user): this is said, without calling the seed verified;
-   - a fingerprint read does not match (or a word of a verified seed was
-     changed by the user): a word or a character may be misread, every word is
-     to be compared with the paper again, and the fingerprint written is to be
-     kept; the fingerprint of the words is given for information only. Then
-     back to the words, or on anyway.
-
-   The fingerprint shown is never offered in place of a fingerprint written
-   with the words: if the reading were wrong, that fingerprint would be the
-   one of a wrong seed, which the same misreading would then verify (the
-   bound of the check assumes a written fingerprint that does not depend on
-   the reading).
+   area of the words with the word being read outlined, and that word.
+3. Result ("Scan result"): one row per check, each passed (green), failed
+   (red) or with nothing to check (gray): **Checksum** (the number of words),
+   **Fingerprint** (the fingerprint written with the words, see
+   [Trust in a reading](#trust-in-a-reading)) and **Check code** (the code of
+   six letters written below the last word, experimental, see
+   `checkcode.py`). Below them, the confidence of the reader, in gray and for
+   information only (it decides nothing), and a line in the color of the
+   state: "Verified" (green) only when the fingerprint written with the
+   words is read and matches them; otherwise "Not verified", with what
+   happened (no fingerprint, a fingerprint that does not match, the card at
+   the edge of the photo, two possible orders, the word pointed at by the
+   check code), or "Not a valid seed" when the checksum fails.
+4. Check of the words, one word per screen: its photographed crop, as large
+   as the screen allows, and the readings of the reader, the most likely one
+   selected, so that one click confirms it and shows the next word; "Other
+   word" gives the other readings, then the keyboard. The words pointed at by
+   the check code come first (the code's word offered first when the reader
+   had it among its readings), then the words the reader is unsure of
+   (marked "Unsure"), then the others, in order. The left key goes back one
+   word. Every word is checked, verified seed or not, with one exception:
+   when the checksum passes, the fingerprint written with the words matches
+   them and the check code read on its own line matches the same seed (with a
+   probability of at least 0.5 among the 2^24 codes, and without having
+   corrected or chosen any word), the result offers "Load seed", selected,
+   and "Check words". A word changed by the user takes this exception away.
+   For a 12-word seed: 13 clicks (the result, then 12 words), or 1 click when
+   the check is optional.
+5. When the seed was not verified (no fingerprint, a fingerprint that does
+   not match, or a word of a verified seed changed by the user), a screen
+   shows the fingerprint of the words alone, to be written next to them, so
+   that the next reading can be verified; when a fingerprint was read and did
+   not match, it is quoted and every word is to compare with the paper.
 6. The seed then goes to the standard flow (fingerprint, passphrase).
+
+Writing the check code (experimental): with handwritten seeds enabled, Seed
+options → Backup seed → "Check code" shows the code of the seed loaded
+(`haller.check_code(words)`, 12 to 24 English words), two groups of three
+capitals to write under the last word. It is shown on request only, never on an
+export screen nor in a QR code: it is as secret as the words. The same screen is
+offered once, right after the seed is loaded, when the user confirmed every word
+and the page shows no trace of a check code (`check_code` is `ABSENT`: no code
+read, and no line that may hold one). It is never offered after "Load seed"
+(the check skipped), nor when a code was read, matching or not (a code that does
+not match is a sign that something was misread, maybe a word), nor when a line
+that may hold a code could not be read (`UNREADABLE`).
 
 Nothing is written to disk: the photo and the readings only live in memory and
 are dropped with the views.

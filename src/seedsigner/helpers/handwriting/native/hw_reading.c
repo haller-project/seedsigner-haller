@@ -62,7 +62,8 @@ static int is_plausible(const hw_ctx *ctx, const hw_analysis *a)
 
 /* ---------- reading of one crop (LayoutReader.read) ---------- */
 
-/* Decoder.raw(log_probs, PREFIX_COST) of a memo entry, kept in it */
+/* Decoder.raw(log_probs, PREFIX_COST) of a memo entry, kept in it: 0, 1 if the memo is exhausted (nothing kept),
+   HW_FAIL on error */
 static int word_raw(hw_ctx *ctx, hw_line_memo *m)
 {
     if (m->raw_full)
@@ -70,13 +71,16 @@ static int word_raw(hw_ctx *ctx, hw_line_memo *m)
     const hw_engine *e = ctx->e;
     const hw_settings *s = ctx->s;
     const int n = e->words, frames = m->frames;
-    float *full = hw_take(&ctx->arena, (size_t)n * sizeof(float)), *shortf = hw_take(&ctx->arena, (size_t)n * sizeof(float));
     hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
     float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
     float *lp = hw_take(&a, (size_t)e->classes * frames * sizeof(float));
     void *work = hw_take(&a, hw_decoder_work_size(e->trie) + 8);
-    if (!full || !shortf || a.failed)
+    if (a.failed)
         return HW_FAIL;
+    /* the two arrays kept in the memo entry; the memo full: emptied by the caller, then the crop again */
+    float *full = hw_take(&ctx->arena, (size_t)n * sizeof(float)), *shortf = hw_take(&ctx->arena, (size_t)n * sizeof(float));
+    if (!full || !shortf)
+        return 1;
     int classes = e->classes;
     const float *in = m->log_probs;
     if (!s->space_grammar && classes != HW_NUM_CLASSES) {
@@ -156,7 +160,15 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
         return 0;
     }
     out->ink = 1;
-    if (word_raw(ctx, m))
+    int raw = word_raw(ctx, m);
+    if (raw == 1) {
+        /* the memo is a cache: emptied when exhausted, then the crop again */
+        hw_ctx_clear(ctx);
+        if (hw_line_outputs(ctx, out->image.pixels, out->image.w, out->image.h, 0, &m) <= 0)
+            return HW_FAIL;
+        raw = word_raw(ctx, m);
+    }
+    if (raw)
         return HW_FAIL;
     const int n = e->words;
     hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);

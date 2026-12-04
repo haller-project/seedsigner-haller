@@ -300,13 +300,34 @@ void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *use
     ctx->fingerprint_user = user;
 }
 
+/* the start of each part of the block of a reading: the cache (and the memory of a review), the work of one call,
+   the copy of the photo followed by its objects */
+#define SCRATCH_AT MEMO_BYTES
+#define PHOTO_AT (MEMO_BYTES + SCRATCH_BYTES)
+static uint8_t *memo_start(const haller_ctx *c) { return c->memory; }
+static uint8_t *scratch_start(const haller_ctx *c) { return c->memory + SCRATCH_AT; }
+static uint8_t *photo_start(const haller_ctx *c) { return c->memory + PHOTO_AT; }
+
+/* the bytes of the block from offset `at` to `end` (a mark), cleared */
+static void clear_part(const haller_ctx *c, size_t at, const uint8_t *end)
+{
+    if (!end || at >= c->size)
+        return;
+    const size_t stop = (size_t)(end - c->memory) < c->size ? (size_t)(end - c->memory) : c->size;
+    if (at < stop)
+        memset(c->memory + at, 0, stop - at);
+}
+
 void haller_wipe(haller_ctx *ctx)
 {
     if (!ctx)
         return;
-    /* the whole block, by wide stores (memset); the barrier keeps the compiler from leaving out the stores to memory
-     * that is not read afterwards (a byte loop through a volatile pointer took 0.36 s for 13.6 MB on the ESP32-P4) */
-    memset(ctx->memory, 0, ctx->size);
+    /* the parts written since haller_init, up to their marks, by wide stores (memset); the barrier keeps the compiler
+     * from leaving out the stores to memory that is not read afterwards. The rest of the block holds nothing of a
+     * reading: clearing it all took 0.3 s for 70 MB on a Pi Zero. */
+    clear_part(ctx, 0, ctx->marks.memo);
+    clear_part(ctx, SCRATCH_AT, ctx->marks.scratch);
+    clear_part(ctx, PHOTO_AT, ctx->marks.search);
     __asm__ __volatile__("" : : "r"(ctx->memory) : "memory");
     volatile uint8_t *q = (volatile uint8_t *)ctx;
     for (size_t i = 0; i < sizeof *ctx; i++)
@@ -459,6 +480,9 @@ static void use_review_memory(haller_ctx *c)
     c->hw.search_base = c->memory;
     c->hw.search_size = c->size;
     c->hw.search = hw_arena_of(c->memory, c->size);
+    if (!c->marks.memo)
+        c->marks.memo = memo_start(c);
+    c->hw.search.high = &c->marks.memo;   /* the start of the block: the part of the cache */
     c->hw.analysis_whole = 1;   /* one analysis: its state where it is computed, within REVIEW_BYTES */
 }
 
@@ -571,11 +595,20 @@ static int finish(haller_ctx *c, haller_result *r)
 static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int height, size_t copy,
                          haller_progress_fn progress, void *user)
 {
-    uint8_t *memo = ctx->memory, *scratch = memo + MEMO_BYTES, *search = scratch + SCRATCH_BYTES + copy;
+    uint8_t *memo = memo_start(ctx), *scratch = scratch_start(ctx), *search = photo_start(ctx) + copy;
     const size_t search_size = ctx->size - MEMO_BYTES - SCRATCH_BYTES - copy;
+    hw_marks *m = &ctx->marks;
+    if (!m->memo)
+        m->memo = memo;
+    if (!m->scratch)
+        m->scratch = scratch;
+    if (!m->search || m->search < search)
+        m->search = search;   /* the copy of the photo, written before (haller_read) */
     if (hw_ctx_init(&ctx->hw, &ctx->settings, &ctx->model->engine, memo, MEMO_BYTES, search, search_size, scratch,
-                    SCRATCH_BYTES)
-        || hw_ctx_photo(&ctx->hw, rows, width, height))
+                    SCRATCH_BYTES))
+        return HALLER_ERR_MEMORY;
+    hw_ctx_marks(&ctx->hw, m);
+    if (hw_ctx_photo(&ctx->hw, rows, width, height))
         return HALLER_ERR_MEMORY;
     ctx->hw.fingerprint = ctx->fingerprint;
     ctx->hw.fingerprint_user = ctx->fingerprint_user;
@@ -669,7 +702,7 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
         return HALLER_ERR_MEMORY;
     const uint8_t *rows = gray;
     if (copy) {
-        uint8_t *photo = ctx->memory + MEMO_BYTES + SCRATCH_BYTES;
+        uint8_t *photo = photo_start(ctx);
         for (int y = 0; y < height; y++)
             memcpy(photo + (size_t)y * width, gray + (size_t)y * stride, (size_t)width);
         rows = photo;

@@ -77,7 +77,7 @@ static int word_raw(hw_ctx *ctx, hw_line_memo *m)
     const hw_engine *e = ctx->e;
     const hw_settings *s = ctx->s;
     const int n = e->words, frames = m->frames;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
     float *lp = hw_take(&a, (size_t)e->classes * frames * sizeof(float));
     void *work = hw_take(&a, hw_decoder_work_size(e->trie) + 8);
@@ -178,7 +178,7 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     if (raw)
         return HW_FAIL;
     const int n = e->words;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     float *model = hw_take(&a, (size_t)n * sizeof(float)), *lead = hw_take(&a, (size_t)n * sizeof(float));
     ranked *r = hw_take(&a, (size_t)n * sizeof(ranked)), *tmp = hw_take(&a, (size_t)n * sizeof(ranked));
     float *merged = hw_take(&a, (size_t)HW_NUM_CLASSES * m->frames * sizeof(float));
@@ -324,7 +324,7 @@ static int number_of(hw_ctx *ctx, const hw_layout *l, int k, int *value, double 
         return HW_FAIL;
     if (!m->ink_width)
         return 0;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const int count = l->count;
     double *work = hw_take(&a, hw_number_work_size(m->frames, count) + 8), *p = hw_take(&a, (size_t)count * sizeof(double));
     if (a.failed)

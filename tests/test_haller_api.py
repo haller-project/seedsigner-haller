@@ -113,6 +113,19 @@ def test_a_failing_host_fails_the_reading_cleanly(monkeypatch):
         haller.read(page("4f5b5534"))
 
 
+def test_the_memory_of_a_reading_is_wiped_after_it():
+    """ read wipes what it wrote in its block in the background; settle returns once done, and the block holds zeros
+    only (every use before wiped its own writes as well). """
+    reading = haller.read(page("4f5b5534"))
+    assert reading.verified
+    haller.settle()
+    engine = haller._get()
+    assert not engine.lock.locked()
+    block = engine._reading[0]
+    assert block[:].count(0) == len(block)
+    assert haller.read(page()).words == WORDS   # the next reading waits for the wipe, then reads as before
+
+
 def test_the_views_use_the_public_api_only():
     """ Neither the views nor the screens import what is private to the engine. """
     for directory in ("views", "gui"):

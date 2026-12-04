@@ -5,24 +5,13 @@
 **Proof of concept.** The reading engine is complete and measured (see
 [Accuracy](#accuracy)); the user experience is not final. Known limits:
 
-- numpy is not installed in SeedSigner's CI, so the engine tests
-  (`tests/test_handwriting_core.py`) are skipped there; the reference vectors
-  of the C library (`tests/test_handwriting_vectors.py`) need no numpy and run
-  there (see [C library](#c-library)).
 - A blank official card is read as 12 uncertain words instead of being
   rejected.
-- The reading cannot be cancelled once started.
-- Cursive and lowercase writing are read less well than capitals (115 test
-  photos: 21 of 37 lowercase and 6 of 20 neat cursive seeds exact, against
-  41 of 54 in capitals).
-- Part of a plain sheet can be taken for a seed card (a card kernel found on
-  a few words): its words are then read as another document and every word is
-  uncertain. A rule on the shape of the kernel was measured and left off: it
-  freed the words of real cards cut by the frame of the photo.
-- Two bands of words without line numbers whose order stays ambiguous get the
-  low trust level: every word is to be compared.
-- Words abbreviated to 4 letters are read less well than full words (109 of
-  400 abbreviated test pages exact).
+- The reading cannot be cancelled once started: `haller.read` returns only
+  when the photo is read, and its progress callback cannot stop it.
+- The words and the crops of the words held by Python (`Reading.words`,
+  `Reading.images`) are not wiped: see
+  [Limits and threat model](#limits-and-threat-model).
 
 
 SeedSigner can load a seed from a photo of its handwritten words: the official
@@ -38,8 +27,9 @@ used.
 
 ## Flow
 
-1. Camera preview, while the word models are loaded in the background; a click
-   takes a full-resolution photo (2592x1944), kept as JPEG data.
+1. Camera preview, while the weights are loaded in the background
+   (`haller.preload`); a click takes a full-resolution photo (2592x1944), kept
+   as JPEG data.
 2. The photo is read on the device (5 to 9 seconds on a Pi Zero for 12 words,
    see [Timings](#timings)). The progress bar moves at a steady pace from the
    click; the screen shows the photo while the words are searched, then the
@@ -49,28 +39,30 @@ used.
    **Fingerprint** (the fingerprint written with the words, see
    [Trust in a reading](#trust-in-a-reading)) and **Check code** (the code of
    six letters written below the last word, experimental, see
-   `checkcode.py`). Below them, the confidence of the reader, in gray and for
-   information only (it decides nothing), and a line in the color of the
-   state: "Verified" (green) only when the fingerprint written with the
-   words is read and matches them; otherwise "Not verified", with what
-   happened (no fingerprint, a fingerprint that does not match, the card at
-   the edge of the photo, two possible orders, the word pointed at by the
-   check code), or "Not a valid seed" when the checksum fails.
+   `haller.check_code`). Below them, the confidence of the reader
+   (`Reading.confidence`), in gray and for information only (it decides
+   nothing), and a line in the color of the state: "Verified" (green) only
+   when the fingerprint written with the words is read and matches them;
+   otherwise "Not verified", with what happened (no fingerprint, a
+   fingerprint that does not match, the card at the edge of the photo, two
+   possible orders, the word pointed at by the check code), or "Not a valid
+   seed" when the checksum fails.
 4. Check of the words, one word per screen: its photographed crop, as large
-   as the screen allows, and the readings of the reader, the most likely one
-   selected, so that one click confirms it and shows the next word; "Other
+   as the screen allows, and the readings of the reader
+   (`Reading.choices(k)`), the most likely one selected, so that one click
+   confirms it (`Reading.confirm(k, word)`) and shows the next word; "Other
    word" gives the other readings, then the keyboard. The words pointed at by
    the check code come first (the code's word offered first when the reader
    had it among its readings), then the words the reader is unsure of
-   (marked "Unsure"), then the others, in order. The left key goes back one
-   word. Every word is checked, verified seed or not, with one exception:
-   when the checksum passes, the fingerprint written with the words matches
-   them and the check code read on its own line matches the same seed (with a
-   probability of at least 0.5 among the 2^24 codes, and without having
-   corrected or chosen any word), the result offers "Load seed", selected,
-   and "Check words". A word changed by the user takes this exception away.
-   For a 12-word seed: 13 clicks (the result, then 12 words), or 1 click when
-   the check is optional.
+   (marked "Unsure"), then the others, in order (`Reading.review_order`).
+   The left key goes back one word. Every word is checked, verified seed or
+   not, with one exception (`Reading.review_optional`): when the checksum
+   passes, the fingerprint written with the words matches them and the check
+   code read on its own line matches the same seed (with a probability of at
+   least 0.5 among the 2^24 codes, `code_match_probability`), the result
+   offers "Load seed", selected, and "Check words". A word changed by the
+   user takes this exception away. For a 12-word seed: 13 clicks (the result,
+   then 12 words), or 1 click when the check is optional.
 5. When the seed was not verified (no fingerprint, a fingerprint that does
    not match, or a word of a verified seed changed by the user), a screen
    shows the fingerprint of the words alone, to be written next to them, so
@@ -88,9 +80,10 @@ it is as secret as the words. The same screen is offered once, right after the
 seed is loaded, when the user confirmed every word and no usable code was read:
 none on the page (`check_code` is `ABSENT`), or a line that may hold one, not
 read (`UNREADABLE`). It then carries a warning: "Already a code on your card?
-It could not be read: check it and your words." It is never offered after "Load seed" (the check skipped), nor when a
-code was read, matching or not (a code that does not match is a sign that
-something was misread, maybe a word).
+It could not be read: check it and your words." It is never offered after
+"Load seed" (the check skipped), nor when a code was read, matching or not
+(a code that does not match is a sign that something was misread, maybe a
+word).
 
 Nothing is written to disk: the photo and the readings only live in memory and
 are dropped with the views.
@@ -102,27 +95,38 @@ There is no desktop emulator in this repository. On a development machine
 (Python 3.10 or later, a C compiler and `make`):
 
 ```bash
-pip install -r requirements.txt && pip install -e . && pip install numpy
-make -C src/seedsigner/helpers/handwriting/native
+pip install -r requirements.txt && pip install -e .
+make -C src/seedsigner/helpers/haller/native
 ```
 
 then read a photo (upright, full resolution) with the engine:
 
 ```python
 from PIL import Image
-from seedsigner.helpers.handwriting import read_seed
+from seedsigner.helpers import haller
 
-reading = read_seed(Image.open("photo.jpg"))
-analysis, trust = reading.analyze(), reading.trust()
-print(trust.level, trust.verified, " ".join(analysis.mnemonic), analysis.uncertain)
+def show(p):                                      # a haller.Progress
+    print(f"{p.fraction:.0%}", p.stage.name)
+
+reading = haller.read(Image.open("photo.jpg"), on_progress=show)
+print(reading.status.name, reading.caveat, reading.checksum_valid)
+print(" ".join(reading.words), sorted(reading.doubtful))
+print(reading.fingerprint.name, reading.fingerprint_text,
+      reading.check_code.name, reading.check_code_text)
+print(reading.choices(0))                         # readings of the first word
+reading = reading.confirm(0, reading.words[0])    # a new Reading
 ```
 
-`trust.level` is 4 (verified by the fingerprint), 3, 2 or 1 (see
-[Trust in a reading](#trust-in-a-reading)). `analysis.status`, internal to the
-search, is `valid` (no uncertain word), `uncertain` (valid checksum, words to
-check, listed in `uncertain`) or `invalid`; `read_seed` raises `WordsNotFound` when no card or
-list of 12 to 24 words is found. Use test photos only (for example the BIP39
-test vectors written by hand), never a real seed.
+`reading.status` is `VERIFIED` (the fingerprint written with the words
+matches them), `HIGH`, `MEDIUM` or `LOW` (see
+[Trust in a reading](#trust-in-a-reading)), or `NOT_FOUND` when no card or
+list of 12 to 24 words is found; `reading.failure` then says why (`NO_WORDS`,
+`WORDS_CUT_OFF`, `CARD_CUT_OFF`, `TOO_SMALL`, `WRONG_COUNT` with
+`found_count`). A photo without a seed is not an error: `haller.read` raises
+`HallerError` only for a technical error (argument, memory, weights).
+`checksum_valid` describes the BIP39 checksum of the words proposed, not
+whether they are right. Use test photos only (for example the BIP39 test
+vectors written by hand), never a real seed.
 
 The screens of the feature are rendered by the screenshot generator, as in the
 CI (`python setup.py compile_catalog` first, see `tests/README.md`):
@@ -132,416 +136,237 @@ CI (`python setup.py compile_catalog` first, see `tests/README.md`):
 
 ## How it works
 
-The engine is `seedsigner.helpers.handwriting`:
+The engine has three parts:
 
-| Module | Role |
-|---|---|
-| `page.py` | the layout found on a photo (`WordLayout`: crops and outline of each word, reading orders) and the geometry shared by the detector (homography, spare lines of a list) |
-| `preprocess.py` | turns a word crop into an ink map 32 pixels high |
-| `word_model.py` | small convolutional network (about 160 000 parameters, CTC), run in 16-bit integers; one multitask reader, see [The Haller-2 model](#the-haller-2-model) |
-| `decoder.py` | log-likelihood of each of the 2 048 BIP39 words (prefix tree, beam pruning); a line number before the word is accepted; probability of each line number |
-| `detector.py` | word detector of Haller-1: finds the words, the line numbers and the cards on every photo, groups them into documents, lines and columns, and cuts out one crop per word, see [Word detector](#word-detector) |
-| `checksum.py` | combinations of plausible words, BIP39 checksum, probability of the seed and of each word given the checksum, uncertain words |
-| `native/handwriting.c` | networks, decoder, flood fill and connected components in portable C (no allocation, no CPython), used through `ctypes`; required, see [C library](#c-library) |
+- `seedsigner.helpers.haller` (`src/seedsigner/helpers/haller/`), the
+  public module: `read`, `preload`, `check_code`, `fingerprint_of` and the
+  types of the result (`Reading`, `Progress`, `Status`, `Failure`, `Caveat`,
+  `LineState`, `Stage`, `HallerError`). `_native.py` holds the private
+  `ctypes` bindings of the C library; `bench.py` is internal, for the benches
+  and the tests, and is never imported by the views or the screens.
+- `libhaller.so`, built from `src/seedsigner/helpers/haller/native/`: the
+  whole reading, in C. Its public header, `haller.h`, is the contract between
+  the library and its host. See [C library](#c-library).
+- The weights, one blob: `src/seedsigner/resources/haller/haller-2.bin`. See
+  [The Haller-2 model](#the-haller-2-model).
+
+`haller.read(photo, on_progress)` converts the photo to gray, reads it in a
+context of the library and returns an immutable `Reading`: `status`,
+`confidence` (the level without the verification by the fingerprint),
+`failure`, `found_count`, `caveat` (what bounds the confidence: a fingerprint
+that does not match, the card at the edge of the photo, two possible orders,
+numbers that disagree, a word read where the reader sees no BIP39 word, no
+fingerprint), `checksum_valid`, `words`, `doubtful`, `confirmed`, `images`
+(the crop of each word, in memory only), `fingerprint` and
+`fingerprint_text`, `check_code` and `check_code_text`, `suggestions` (words
+the check code read would correct), `review_optional` and `review_order`.
+`Reading.choices(k)` gives the readings of word `k` compatible with the
+other confirmed words; `Reading.confirm(k, word)` returns a new `Reading`,
+computed from the candidates kept (30 per word) without reading the photo
+again. A confirmation never makes a reading `VERIFIED`; it keeps that status
+while every confirmed word is the word of the verified seed. The `repr()` of
+a `Reading` shows no word.
 
 There is no letter segmentation: the network reads the whole word, and the
 dictionary decoding only ever returns BIP39 words. The checksum then rules out
-most wrong combinations; a seed is reported as valid only when every word has a
-probability of at least 0.95 given the photo and the checksum.
+most wrong combinations; a word is certain only when its probability given the
+photo and the checksum is at least 0.95 (`min_confident_word`).
+
+The thresholds named below are fields of `hw_settings`, set in
+`native/hw_settings_default.c`, each with its reason.
 
 ### Calibration
 
-The word scores of the decoder are divided by a temperature (2.2, for each
-network and for the blend) to serve as log-likelihoods. The analysis then
-computes the probability of each valid seed given the photo and the checksum:
-its reading probability divided by that of all the valid seeds, the ones
-enumerated and the share of the combinations left out that passes the
-checksum by chance (1 in 16 for 12 words). The probability of a word is
-the sum over the valid seeds that contain it. This is the percentage shown
-next to each proposed word when the user reviews an uncertain word.
+The word scores of the decoder are divided by a temperature (`temperature`,
+2.2, chosen for the multitask reader on the tuning pages only) to serve as
+log-likelihoods. The analysis then computes the probability of each valid
+seed given the photo and the checksum: its reading probability divided by
+that of all the valid seeds, the ones enumerated and the share of the
+combinations left out that passes the checksum by chance (1 in 16 for 12
+words). At most 8 readings of probability at least 0.001 are kept per word
+(`max_readings`, `min_alternative`) and at most 512 combinations are followed
+(`beam_width`). The probability of a word is the sum over the valid seeds that
+contain it. This is the percentage shown next to each proposed word when the
+user reviews an uncertain word.
 
-The temperature and the thresholds were chosen on 640 simulated pages kept
-apart from the test photos (EMNIST test capitals and two lowercase fonts
-never used elsewhere): the lowest temperature with no wrong seed reported as
-valid (at 1.3 and 1.8, two wrong seeds pass), then the threshold on the words.
-On the 1,605 test photos, a word shown at 15 % is right 8 % of the time, at
-45 % 52 %, at 75 % 82 %, at 86 % 89 % (expected calibration error 0.005; 0.020
-on cursive); before this calibration, words shown at 15 to 35 % were right
-16 to 23 % of the time, and seeds given 15 to 35 % were right 70 to 75 % of the
-time (calibration error of the seed probability 0.070, now 0.016). One
-temperature fits all writings only approximately: capitals alone would take
-2.6, cards and cursive about 1.7.
+The temperature and the thresholds were first chosen for Haller-1 on 640
+simulated pages kept apart from the test photos (EMNIST test capitals and two
+lowercase fonts never used elsewhere): the lowest temperature with no wrong
+seed reported as valid (at 1.3 and 1.8, two wrong seeds pass), then the
+threshold on the words. On the 1,605 test photos read by Haller-1, a word
+shown at 15 % is right 8 % of the time, at 45 % 52 %, at 75 % 82 %, at 86 %
+89 % (expected calibration error 0.005; 0.020 on cursive); before this
+calibration, words shown at 15 to 35 % were right 16 to 23 % of the time, and
+seeds given 15 to 35 % were right 70 to 75 % of the time (calibration error of
+the seed probability 0.070, then 0.016). One temperature fits all writings
+only approximately: capitals alone would take 2.6, cards and cursive about
+1.7.
 
-The two networks of Haller-1, of the same size, read the words. The first
-one reads every photo. When its seed is not valid, the photo is read again by
-the second one, trained with more lowercase and cursive writing, then by a
-blend of both: for each word, the weighted sum of the log-probabilities
-given by the two networks (0.65 for the first one), which reuses the scores
-already computed.
-The most likely of these readings is kept (better status, or same status with
-a more probable seed). A seed of the second network alone needs a probability
-of 0.85 instead of 0.5 to be reported as valid without uncertain words: it
-reads the photos the first one failed on, where a wrong combination passes
-the checksum more often. The blend, which corrects most of these chance
-agreements, keeps the threshold of 0.5. Since every word must reach 0.95, these
-thresholds on the seed seldom decide.
+While the seed is not valid, at most 8 words, least probable first, are read
+again on other crops (`max_rereads`), and both readings of each are combined.
 
-When the seed is invalid, or valid but improbable (probability below 0.1), a
-misread word can be read with high probability of its own while the checksum
-is passed by chance by the other words: every word is then marked uncertain.
-So it is when text is left out of the crops of a list (a missed line, two
-columns read as one): the number of words is then uncertain.
+A seed is not reported as valid below a probability of 0.5
+(`min_seed_probability`). When the seed is invalid, or valid but improbable
+(probability below 0.1, `min_plausible_seed`), a misread word can be read with
+high probability of its own while the checksum is passed by chance by the
+other words: every word is then marked uncertain. So it is when text is left
+out of the crops of a list (a missed line, two columns read as one): the
+number of words is then uncertain.
 
 A list in two columns of equal length is read column by column, or row by
-row when only that order gives a valid seed; when the columns are split by a
-wide gap into two bands (1-3 beside 4-6, then 7-9 beside 10-12), band by band
-is a third order, offered whether line numbers are read or not. A permutation
-of a seed passes the checksum once in 16 for 12 words (once in 256 for 24),
-with every word read with high probability: when two orders give a plausible
-seed (valid, probability at least 0.1), the order written is unknown. Every
-word is then marked uncertain, the trust gauge shows Low (the probability of
-the seed measures its words, not its order), and the status notice asks to
-check the order of every word against the paper.
+row when only that order gives a valid seed. A permutation of a seed passes
+the checksum once in 16 for 12 words (once in 256 for 24), with every word
+read with high probability: when both orders give a plausible seed, the order
+written is unknown. Every word is then marked uncertain, and the status
+notice asks to check the order of every word against the paper.
 
-Line numbers, when they are written, tell the order. They are read only when
-the order matters (more than one order passes the checksum), by the first
-network, on the number cut off the line or, when it is written against the
+Line numbers, when they are written, tell the order. They are read by the
+reader, on the number cut off the line or, when it is written against the
 word ("7)WORD"), on the crop of the word itself, whose network outputs are
 already computed. The probability of each number 1 to the number of words is
 that of the digits read being exactly its digits, letters, punctuation and
-blanks aside (`decoder.number_probabilities`): a "10" read as "1o" gives no
-probable number. A number read with a probability of at least 0.9 votes for
-the orders in which its word has that position (the first and last words,
-at the same position in both orders, do not vote). An order with at least
-three votes, the other having none, is the order written: its reading is
-kept, even if it does not pass the checksum, and the words are not marked for
-the order. Otherwise nothing changes. On 317 simulated two-column lists kept
-apart for this setting (row by row or column by column, numbers "1.", "1)"
-or "1", written apart or against the word), the order was told on 218, and
-never wrongly. On the 40 test lists written row by row with numbers, which
-were all uncertain, 29 are now valid and exact; the other photos measured do
-not change (1 605 photos: 1 195 valid and exact instead of 1 189, no wrong
-seed reported as valid).
+blanks aside: a "10" read as "1o" gives no probable number. A number read
+with a probability of at least 0.9 (`number_probability`) votes for the
+orders in which its word has that position (the first and last words, at the
+same position in both orders, do not vote). An order with at least three
+votes (`min_number_votes`), the other having none, is the order written: its
+reading is kept, even if it does not pass the checksum, and the words are not
+marked for the order. Otherwise nothing changes. Measured with Haller-1: on
+317 simulated two-column lists kept apart for this setting (row by row or
+column by column, numbers "1.", "1)" or "1", written apart or against the
+word), the order was told on 218, and never wrongly; on the 40 test lists
+written row by row with numbers, which were all uncertain, 29 became valid
+and exact.
 
 ### Word detector
 
-The words are found by the word detector of Haller-1, with no rule about the
+The words are found by the word detector of Haller-2, with no rule about the
 kind of document: a SeedSigner card, another card, a list on any paper. The
-detector is a small fully convolutional network (U-Net, 223 000 parameters,
-same 16-bit integer arithmetic as the word network) on the photo reduced to
-288 x 384 pixels. It outputs maps of the handwritten words and of the line
-numbers (printed or handwritten), of the kernels and the area of the cards,
-of the links from a number to its word, and of the height of the boxes; it
-puts no box on printed text. Then `detector.find_words`:
+detector is a small fully convolutional network (U-Net, 16-bit integer
+arithmetic as the reader) on the photo reduced to 288 x 384 pixels. Its 11
+output maps, at half that resolution, are assigned by the manifest of the
+weights (`detector_channels`): handwritten word, line number, card,
+fingerprint line, check code line, other text, crossed-out word, height of
+the boxes, card kernel, link from a number to its word, cut. It puts no box on
+printed text. The search of the words (`hw_search.c`, `hw_layout.c`,
+`hw_numbers.c`, `hw_find.c`, `hw_words.c`):
 
-1. detects again on the region of the document when it covers less than 40 %
-   of the photo (cards and lists far from the camera);
-2. makes documents of the card kernels (a kernel with fewer than 3 words is
-   not a document), and counts the words of a document by its numbers when
-   they are read; a document cut by the frame of the photo comes after a whole
-   one;
-3. groups the words into lines, columns and grids; each word is placed in the
+1. detects again on the region of the document when it covers less than half
+   of the photo (`zoom_share`; cards and lists far from the camera);
+2. makes documents of the card kernels (a document with fewer than 3 words,
+   `min_group_words`, is a blank card or noise), and counts the words of a
+   document by its numbers when they are read; a document cut by the frame of
+   the photo comes after a whole one;
+3. sets aside the boxes that lie on a line channel (fingerprint, check code,
+   other text) for more than half of their kernel (`cover_share`);
+4. groups the words into lines, columns and grids; each word is placed in the
    slot of its number, and a word written off the line of its number goes to
    the nearest free slot, after the drift of the words from the lines of their
    numbers (perspective, height of the writing) is taken out; a word box that
    spans two numbered lines is shared between them;
-4. reads the page upright, as given: the photo is turned by its EXIF
-   orientation only, small slants and perspective are followed by the boxes;
-   a page upside down or turned a quarter turn is not read (no wrong reading:
-   "not found");
-5. takes the order of the words from the numbers read when they tell it,
-   otherwise from the columns, rows and bands; when two orders pass the
-   checksum, no word is certain and the gauge is Low;
-6. tells a card cut by the frame of the photo: its area reaches a real edge of
+5. tells the direction of reading by the numbers (before or after the words),
+   otherwise reads the words both ways;
+6. takes the order of the words from the numbers read when they tell it,
+   otherwise from the columns and rows; when both orders of two columns pass
+   the checksum, no word is certain;
+7. tells a card cut by the frame of the photo: its area reaches a real edge of
    the photo beyond its text, and a word or number of the card is seen beyond
    the text on that side; otherwise the card is whole when the number of its
    last slot reads as the number of words.
 
-A seed found this way is only valid (level 3 of the gauge at most, see
+When the numbers read disagree with the layout of several cards held in the
+photo, the words of every document are read again as one list. When the
+first reading is neither verified nor valid, a second search is made without
+the words that may be scribbled over (a share of dark pixels at least
+`crossed_out` times the median); the better of the two readings is kept.
+`Progress.attempt` and `Progress.attempt_kind` report these searches.
+
+A seed found this way is only valid (`HIGH` at most, see
 [Trust in a reading](#trust-in-a-reading)) if its probability is at least 0.9
-(`MIN_DETECTOR_SEED_PROBABILITY`), no handwritten word detected with a score of
-at least 0.8 and a length of at least one text height is left out of the
-crops (`LEFT_OUT_SCORE`, `LEFT_OUT_LENGTH`), the words are not stretched more
-than 1.7 times their usual spacing (`STRETCH`), and no faint ink left unread by
-the word network lies beyond a word over 1.8 text heights
-(`preprocess.unread_ink`, `UNREAD_INK`). Otherwise every word is marked
-uncertain. These guards were set on simulated tuning pages and on the
-development half of the real photos, never on the test photos.
+(`min_detector_seed_probability`), and no handwritten word detected with a
+score of at least 0.8 and a length of at least one text height is left out of
+the crops (`left_out_score`, `left_out_length`). A word whose free reading
+holds two digits or more after its first letter is never certain
+(`digit_words`). Otherwise every word is marked uncertain. These guards were
+set on simulated tuning pages and on the development half of the real photos,
+never on the test photos.
 
 ### Fingerprint line
 
 Many users write the fingerprint of the master key (8 hexadecimal digits,
 the first 4 bytes of the HASH160 of the BIP32 master public key, as shown by
-wallets and by SeedSigner) under their words, sometimes after "FP:",
-"xfp" or "fingerprint". The list then has one line more than a valid
-number of words (13 lines for 12 words). When a list found by the detector has a number of lines one above a
-valid number of words, the lines that may be such a fingerprint (the first
-line of the list and the last line of each column, a removal that leaves two
-columns of equal length when there are two) are read by both networks
-(`fingerprint.py`):
+wallets and by SeedSigner) under or above their words, sometimes after
+"FP:", "xfp" or "fingerprint". The detector marks such a line on its
+fingerprint channel; the search also tries, as the fingerprint, at most 3
+lines outside the words at least 2 text heights long
+(`fingerprint_max_lines`, `fingerprint_min_length`), the first or last row of
+a list that holds at most 3 pieces when the other words make a valid count
+(`max_extra_row_pieces`), and the last piece of the first or last line of a
+column written apart from its word (`tail_gap`). Each line tried is read by
+the reader (`hw_read.c`):
 
-- the outputs of the network are decoded by CTC constrained to one of the
-  prefixes "", "fp", "xfp", "mfp", "fingerprint" (the colon and
-  spaces read as blanks) followed by exactly 8 hexadecimal digits: the sum
-  over every string of 8 digits is the likelihood of the line being a
-  fingerprint;
-- the *word margin* compares it with the likelihood of the best BIP39 word
-  of the line, the *fit* with the most probable path of the network without
-  constraint (a line of two words merged by the detector, "12. ORIENT 24.
-  FEED", is better explained by any 8 digits than by any single word, but
-  far worse than by its own reading).
+- its outputs are decoded by CTC constrained to one of the prefixes "",
+  "fp", "xfp", "mfp", "fingerprint" followed by exactly 8
+  hexadecimal digits: the sum over every string of 8 digits is the
+  likelihood of the line being a fingerprint;
+- the line is a fingerprint when the log-ratio of that likelihood to the
+  likelihood of its best BIP39 word, and to that of its free reading less
+  38 (`other_text_penalty`), is at least 17 (`fingerprint_llr`);
+- when no line passes, the one line whose ratio is at least 0
+  (`loose_fingerprint_llr`) is set aside as a fingerprint hypothesis: if it
+  matches none of the seeds read, every word is uncertain and the level is
+  `LOW`.
 
-The line is left out of the words when, on the mean of both networks, the
-word margin is at least 17 and the fit at least −21
-(`FINGERPRINT_MARGIN`, `FINGERPRINT_FIT`), and only if exactly one of the
-candidate lines passes. The thresholds were chosen on simulated pages kept
-apart from the test photos (DEV2 and lists with a fingerprint): 72 % of 660
-fingerprints are left out; through the whole reading of every bench, none of
-1 208 word lines comes within 3 of both thresholds (with a margin of 12, one
-line of a 24-word card read as a list was left out). A fingerprint of digits only, which the second network reads poorly, is
-often kept as a line, and the list is then reported with its number of lines
-as before. The line left out is kept with the layout (`layout.fingerprint`).
-When no line passes the thresholds, the one line the fingerprint network
-reads as 8 hexadecimal digits (`LOOSE_FINGERPRINT_MARGIN`) is left out as a
-hypothesis. If its fingerprint matches a seed read, the seed is verified;
-otherwise the list read without it is kept with a fingerprint that does not
-match (`HYPOTHESIS_KEPT`): every word uncertain, trust low, never verified.
-Before 22/11/2026 such a list was reported as not found, even with every word
-read right (a fingerprint whose first digits were misread).
-The official SeedSigner card has no such line: its fingerprint box is on the
-back.
-
-### Labels and lines without a number
-
-Some lists carry a label on a line of its own ("fingerprint" above the
-fingerprint, "Seed words", "12 words"...), or a fingerprint the detector
-cuts in pieces. When a list is numbered on most of its lines with a valid
-count but some lines carry no number, and its reading is not verified, it is
-read again without one or two rows at its start or end
-(`detector.extra_line_sets`: the first, the last, the first two, the last
-two, the first and the last; rows of at most 3 pieces) whose removal leaves a
-valid number of words. Each row left out must read as a fingerprint, as a
-label (`fingerprint.LABELS`, CTC likelihood of the best label against the
-best BIP39 word, `LABEL_MARGIN`) or, next to a fingerprint, as no word
-(`handwriting.line_role`). Two fingerprint lines are checked together (mean
-of their probabilities, which still sum to 1). At most one fingerprint check
-is made per attempt, and the seeds compared count against the budget of 3 per
-photo (see [Check of the fingerprint](#check-of-the-fingerprint)): the bound
-of 1e-6 per photo is unchanged. A reading left with rows read as a fingerprint or a
-label and not verified is trusted low. A list not found is not read again
-this way: measured on a Pi Zero, it took 26 to 93 s on pages refused
-without it in 4.5 to 33.5 s.
-
-### Ink of the rows, empty numbered slots, rows across the columns
-
-Three rules of the layout complete what the detector gives (`detector.py`):
-
-- **Lines extended by the ink of their row** (`InkReach`, `ink_extend`): a
-  line whose word map stops before the end of its strokes ("RESULT" boxed
-  as "SULT") is extended on either side, up to `INK_REACH` heights, over
-  the strokes of a strip of the photo along its center line: pixels darker
-  than half the way from the background to the ink of the line itself
-  (`INK_LEVEL`), gaps between strokes of at most `INK_GAP` heights
-  (`INK_DIGIT_GAP` for a line tried as the fingerprint), ruled or printed
-  lines and the dark edges of the sheet left out (`INK_RULE`, `INK_DARK`).
-  A side is extended only if it grows by half a height or more, if the
-  strokes keep the height of the line (`INK_SHIFT`), and, in a column of
-  aligned lines, if the line does not start more than half a height before
-  the others (`INK_ALIGN`, `INK_MIN_LEAD`).
-- **Empty numbered slots holding strokes** (`InkReach.slot`): on a numbered
-  card or list whose slots are anchored on the numbers, a slot with no word
-  box is taken as written when its central band holds at least one height
-  of strokes (`INK_MIN_WORD`), only when the lines alone give no valid
-  number of words, when the count becomes valid with these slots, and never
-  in the second search (crossed-out words). Its word stays uncertain.
-- **A row across the columns** (`bridged_columns`): one or two rows at the
-  start or end of the list (a title, a fingerprint) that overlap the
-  corridor between two columns and close it (`group_lines` would then merge
-  the columns) are left out of the words, if the rest forms two columns or
-  more (or a grid) of a valid number of words. This is done when the count
-  is wrong, or when it is valid but the reading without these rows gives
-  more columns; never in the second search. The rows left out go through the
-  usual search of the fingerprint; failing a fingerprint at the strict
-  thresholds, one passing the loose threshold is checked against the seeds
-  read, and the list is not refused if it matches none
-  (`layout.fingerprint_optional`).
-
-Measured on 18 benches (11 383 simulated and real pages; 22/11/2026): 220
-more exact seeds and 208 more verified seeds; on the tuning bench of the
-fingerprint (779 pages), 28 and 34 more; no false verified seed, no loss
-above 1 % of exact seeds for any writing or support. The rows
-across the columns bring most of the gain (fingerprints written under or
-above a list in columns). On a Pi Zero the ink strips add about 1.5 s per
-photo; a few pages refused before and now read take 40 to 50 s more.
-
-### Numbers that contradict the order
-
-Once the order of the words is decided, the numbers the engine has already
-read (no number is read for this check) are compared with the position of
-their line (`NUMBER_CHECK`, `numbers_contradict`). Only sure numbers count:
-a value read with a probability of at least `NUMBER_SURE` (0.9), linked to
-its line by the link map (`LINK_THRESHOLD`), not by distance alone. The
-list is incoherent when, in the order left that fits them best, at least
-two sure numbers, and at least half of them, differ from their position:
-a list that misses its first words (numbers starting at 6), a fingerprint
-whose digits were taken for numbers, duplicated numbers.
-
-An incoherent list is not taken as read. If a card kernel holds words (the
-words of another document, or a part of the sheet taken for a card), the
-photo is read again as one list with every word, card kernels ignored
-(`find_words(merged=True)`); that reading is kept if at least
-`MIN_NUMBERS_READ` sure numbers are read on it and agree with its order.
-Otherwise the first reading is kept with every word uncertain and the trust
-level Low (`numbers_incoherent`). A verified fingerprint always prevails.
-
-Word crops read during one reading of a photo are kept by content
-(`WORD_CACHE`): a crop read again by another search of the same photo
-(crossed-out words, extra lines, merged list) reuses its ink map and the
-outputs of the networks, which depend on the crop alone. No reading
-changes; the second searches cost less on a Pi Zero.
-
-A variant stays in the code, off: `CARD_SHAPE` (a card kernel holds a
-document only if it has the size and the compactness of a card) frees the
-words of SeedSigner cards cut by the frame on the benches. The second
-reading without label or fingerprint rows (`layout.extra_lines`) is
-offered only when every word box is on a line of the list; offering it
-also when words are left out gained nothing on the benches and cost up to
-88 s more on a Pi Zero.
-
-Measured on the 19 frozen benches of the decision tools (22/11/2026): no
-false verified seed, no loss; 1 more exact and verified seed on the photos
-of the site (a list of 24 words in three numbered columns whose first five
-words were taken for a card: read 21 lines, now 24 words with the
-fingerprint verified), 1 to 2 more on the fingerprint and trap benches;
-worst estimated time on a Pi Zero 42.8 → 37.7 s on the real photos.
-
-### Fingerprint at the end of a word's row, optional fingerprint
-
-- **At the end of a row** (`FINGERPRINT_TAIL`): a fingerprint written on
-  the row of the first or last word of a column, after it ("12. GUARD
-  2cd9b02c"), is merged into the line of that word by `group_lines`. On
-  the first and last line of each column, the last piece, more than
-  `TAIL_GAP` (1.5) heights after the piece before it and at least
-  `FINGERPRINT_MIN_LENGTH` heights long, is tried as the fingerprint at the
-  strict thresholds; taken, it is cut off the line, the word keeping its
-  part.
-- **Optional fingerprint** (`FINGERPRINT_OPTIONAL_ANY`): with a valid count
-  and no line at the strict thresholds, one crop of one line (that last
-  piece if there is one, else the longest line outside the words) is tried
-  at the loose margin; passing it, it is checked against the seeds read,
-  and the list is kept as read if it matches none
-  (`layout.fingerprint_optional`). One check per search, as on the other
-  paths, within the budget of 3 seeds per photo: the bound on a false
-  verified seed per photo does not change. The
-  line stays a word left out of the list until it matches. The outputs of
-  the fingerprint network are kept per crop during a reading, and this
-  line is checked on its crop only: the loose margin and the check cost
-  one pass of the network.
-
-Measured on the 19 frozen benches (22/11/2026): no false verified seed, no
-loss; 71 more verified seeds on the fingerprint, trap and label benches, 2
-more on the photos of the site (a pencil fingerprint under the list, a
-fingerprint after the last word); worst estimated time on a Pi Zero 37.7 →
-37.8 s on the real photos.
-
-### Words abbreviated to 4 letters
-
-Many backups, metal plates above all, hold only the first 4 letters of each
-word: they are enough to tell the 2048 words of the BIP39 English list apart.
-No abbreviated form equals another full word, so each one leads back to a
-single word.
-
-- **Decoder** (`decoder.ABBREVIATIONS`): the 1 503 abbreviated forms of the
-  words longer than 4 letters are nodes of the prefix tree the decoder
-  already walks; they add outputs, no state. The score of a word combines
-  its two forms, `logaddexp(full, abbreviated − penalty)`. With
-  `ABBREVIATIONS = False`, the scores are those of the engine without
-  abbreviations, bit for bit.
-- **Two levels.** Every word may be read abbreviated with a high penalty
-  (`ABBREVIATION_PENALTY`, 9): words written in full read as before, a lone
-  clear abbreviation still passes. A list where at least 3 words, and at
-  least a quarter of the words (`ABBREVIATED_SHARE`), read better as an
-  abbreviation than as any full word by `ABBREVIATION_EVIDENCE` (3) is an
-  abbreviated list: all its words are read again with
-  `ABBREVIATED_PAGE_PENALTY` (0), from the outputs already computed. A
-  fixed low penalty word by word lost seeds on real photos: the forms of 4
-  letters compete with the short words written in full (`exit` read
-  `exil`, exile).
-- The candidates stay full words: the screen shows the full word, and
-  `WordReading.abbreviated` tells which candidates were read abbreviated.
-  A word read abbreviated counts 4 letters for the stretched word guard.
-  The trust in a reading keeps its rules: a form of 4 letters carries less
-  evidence, its probabilities and the trust level come out lower.
-
-Measured on the 20 frozen benches (22/11/2026, on 2c2a509): no false
-verified seed, the real photos read the same photo by photo (261 photos),
-no loss; 3 to 5 more exact seeds on four simulated benches of layouts. On
-400 simulated pages written abbreviated (kept out of any tuning): 0 → 108
-exact seeds, 1 217 → 2 385 right words, no false verified or false valid
-seed; most of the rest are lists the detector does not find (short words in
-spaced capitals, which the weights of Haller-1 never saw). Pi Zero: same
-time on its real photos, −23 % on abbreviated pages, +4 % on the longest
-simulated pages (the forms are combined in numpy for each crop).
+The line set aside is not a word of the seed. The official SeedSigner card
+has no such line: its fingerprint box is on the back.
 
 ### Check of the fingerprint
 
-When a fingerprint line was left out, it is read again by the fingerprint
-network (`haller-1-fingerprint.npz`, see [The Haller-1 model](#the-haller-1-model);
-`fingerprint.FingerprintCheck`: probability of each digit at each position
-by a forward-backward pass over the constrained CTC)
-and compared with the fingerprints of the candidate seeds of the reading:
-the 3 most probable valid seeds (`FINGERPRINT_CANDIDATES`) of every reading
-of the photo (both orders of two columns, both networks and their blend), in
-order of rank. The fingerprint
-of a seed is computed as SeedSigner does (embit: PBKDF2-HMAC-SHA512 with 2048
-rounds on the words alone, master key, HASH160 of the master public key, first 4
-bytes).
+The engine holds no cryptography. The fingerprint of a candidate seed is
+computed by the host, through the function given to `haller_set_fingerprint`
+(`hw_verify.c`): the Python module computes it with embit
+(`haller.fingerprint_of`: PBKDF2-HMAC-SHA512 with 2048 rounds on the words
+alone, no passphrase, master key, HASH160 of the master public key, first 4
+bytes). A failure of the host makes the reading fail (`HallerError`), never
+a match.
+
+The line is read again as 8 digits, and as 7 or 9 digits with a prior of
+0.05 each (`shifts`, `shift_prior`: a digit missed or one too many), on the
+line as cut and on the line trimmed by 2 % of its height at the top, then at
+the bottom (`fingerprint_trim`); the probability of a fingerprint is the mean
+of the three. It is compared with the fingerprints of the most probable valid
+seeds of the reading, in order of probability: at most 3 seeds per photo
+(`fingerprint_candidates`), both searches included, 2 of them from the first
+search (`first_search_checks`).
 
 - A candidate matches if the probability of its fingerprint given the line,
   among all strings of 8 hexadecimal digits, is at least 7e-4
-  (`fingerprint.MIN_MATCH_PROBABILITY`). These probabilities sum to 1, so at
-  most 1 428 strings reach it: the fingerprint of a wrong seed, uniform over
-  2^32 values, matches by chance with a probability of at most 3.3e-7 per
-  seed checked, whatever the calibration of the networks. A photo gets a
-  wrong verified seed with a probability of at most 3 × 3.33e-7 = 9.98e-7
-  (under 1e-6),
-  because at most 3 (seed, line) pairs are compared over its whole reading
-  (`FingerprintBudget`), not 3 per search: a reading neither verified nor
-  valid is searched a second time without the words that may be crossed out,
-  and two searches of 3 seeds each would allow 6, about 2e-6 (pointed out in a
-  review, 20/11/2026). The first search compares its two most probable seeds
-  at once (`FIRST_SEARCH_CHECKS`; a match spares the second search); when a
-  second search follows, the other candidates of both are compared at the
-  end, the most probable first (log-probability of their words as read),
-  until the budget of 3 is spent; without a second search, the first one
-  compares its third candidate as before. A seed already compared with
-  the same line is not compared again. Measured on the frozen benches
-  (22/11/2026, 21 benches with those of the abbreviated words): the same
-  readings, verified seeds and exact seeds on every page as with 3 seeds per
-  search, no false verified seed; the readings of the 261 real photos are
-  identical to the byte. 18 simulated pages verified by their third
-  candidate now go through the second search first (+3.8 s at most on a Pi
-  Zero, estimated). The threshold is the
-  lowest one with that bound for the number of candidates that verified the
-  most right seeds on the tuning pages (1 to 16 candidates measured): 3. The
-  right seed was among the first 3 candidates on all but 6 of 1 698 pages
-  with a fingerprint read.
-- A digit missed or one too many in the reading (a first digit taken for a
-  line number, two strokes read as two digits) is taken into account: the
-  line is also read as 7 and as 9 digits, and the probability of a
-  fingerprint is a mixture of the three readings, weighted by their
-  likelihood (prior 0.05 for each shift; `fingerprint.SHIFTS`). Each reading
-  gives a distribution over the same strings of 8 digits, so the bound above
-  holds; a digit missed gives a probability of 1/128 at most (8 positions, 16
-  values).
-- The first candidate that matches is the seed written: it is returned with
-  every word certain (`reading.verified`), even when the reading hesitated
-  (order of the columns, twin words, truncated words, a list taken for a
-  card). The screen says "Verified" and shows the fingerprint computed.
+  (`min_match_probability`). These probabilities sum to 1, so at most 1 428
+  strings reach it: the fingerprint of a wrong seed, uniform over 2^32
+  values, matches by chance with a probability of at most
+  1 / (7e-4 x 2^32) = 3.3e-7 per seed compared, and at most 1e-6 per photo,
+  whatever the calibration of the reader.
+- The first candidate that matches is the seed written: the reading is
+  `VERIFIED`, every word certain, even when the reading hesitated (order of
+  the columns, twin words, truncated words, a list taken for a card). The
+  screen says "Verified" and shows the fingerprint computed.
 - When none matches, the seed is never called wrong: a word or a digit may
-  be misread. The words read are kept and every one of them is to check; the screen says
-  that the fingerprint read does not match these words, and the trust level
-  is low (see below).
+  be misread. The words read are kept and every one of them is to check; the
+  screen says that the fingerprint read does not match these words, and the
+  level is `LOW` (caveat `FINGERPRINT_MISMATCH`).
+
+### Check code
+
+The check code (experimental, not part of BIP39) is six capitals in two
+groups, written below the last word. The detector marks it on its check code
+channel, and the lines at 1 and 1.4 line pitches below the last word are
+tried (`code_line_steps`). A line is read as a code when its likelihood as a
+code exceeds by 10 (`code_llr`) those of its best BIP39 word, of a
+fingerprint and of its free reading less 25. The code matches a seed when its
+probability given the line, among the 2^24 codes, is at least 0.5
+(`code_match_probability`): at most one code can match. A code that matches
+another seed than the one proposed points at the words it would correct
+(`Reading.suggestions`), reviewed first.
 
 ### Trust in a reading
 
@@ -551,42 +376,54 @@ words is read and matches them. Without a fingerprint, or when it does not
 match, the screens never say "valid", "sure" or "verified", even when
 every word has a probability of 1: the checksum and the networks can agree on
 a wrong seed (a truncated word read as another BIP39 word, for instance).
-`SeedReading.trust(confirmed)` returns a `Trust`:
+
+The level is computed in C when the reading ends and after each
+confirmation (`finish` in `native/haller.c`); `Reading.confidence` is the
+same level without the verification by the fingerprint.
 
 | Level | When | Announced share of fully right seeds |
 |---|---|---|
-| 4, verified | the fingerprint matches (`reading.verified`); a word confirmed by the user that differs from the verified seed takes it away | all |
-| 3, high | no fingerprint read, and the checksum analysis leaves no word uncertain | at least 90 % |
-| 2, medium | no fingerprint read, the seed is valid with words to check, and its probability is at least 0.5 (`MIN_MEDIUM_SEED_PROBABILITY`) | at least 40 % |
-| 1, low | anything else: improbable or invalid seed, a fingerprint read that matches none of the seeds read (evidence against them: 10 to 25 % of such seeds are right on the tuning pages), or an order left ambiguous by the layout (two orders give a plausible seed, neither the numbers nor the fingerprint chose one: 26 of 94 such seeds right on the simulated benches) | none |
+| `VERIFIED` | the fingerprint matches; a word confirmed by the user that differs from the verified seed takes it away | all |
+| `HIGH` | not verified, and the checksum analysis leaves no word uncertain | at least 90 % |
+| `MEDIUM` | not verified, the seed is valid with words to check, and its probability is at least 0.5 (`min_medium_seed_probability`) | at least 40 % |
+| `LOW` | anything else: improbable or invalid seed, a fingerprint read that matches none of the seeds read, the card at the edge of the photo, two possible orders, numbers that disagree with every order, or a word read where the reader sees no BIP39 word (`word_fit_low`) | none |
 
-The announced shares (`TRUST_RATES`) were chosen on simulated tuning pages
-only (DEV2, TIGHT_DEV and lists with a fingerprint, 2 757 pages). With the
-detector alone, the 95 % Wilson lower bound of the measured share is 97.6 %
-for level 3 (845 of 858 seeds right) and 66.7 % for level 2 (302 of 426); the
-announced shares stay 90 % and 40 % (a share of 60 % for level 2 would be
-too optimistic on the red team: 79 of 194). On every test bench and on the
-real photos, the measured share is at or above the announced one. The gauge is computed once the reading is done and does
-not change the reading itself.
+The caveat reported is the first that applies, in this order:
+`FINGERPRINT_MISMATCH`, `CARD_AT_EDGE`, `AMBIGUOUS_ORDER`,
+`NUMBERS_DISAGREE`, `UNKNOWN_WORD`, `NO_FINGERPRINT`. A verified reading has
+none.
 
-After a seed is loaded without being verified, and only once the user has
-confirmed every word, SeedSigner shows its fingerprint, that of the words
-alone. When no fingerprint was written with the words, it may be written next
-to them, the fingerprint shown by the wallet that made the seed being
-preferred; a fingerprint written that does not match is never to be replaced
-(see [Flow](#flow)).
+The announced shares (`trust_rates`) were chosen with Haller-1 on simulated
+tuning pages only (DEV2, TIGHT_DEV and lists with a fingerprint, 2 757
+pages). With the detector alone, the 95 % Wilson lower bound of the measured
+share was 97.6 % for `HIGH` (845 of 858 seeds right) and 66.7 % for `MEDIUM`
+(302 of 426); the announced shares stay 90 % and 40 % (a share of 60 % for
+`MEDIUM` would be too optimistic on the red team: 79 of 194). On every test
+bench and on the real photos, the measured share was at or above the
+announced one. The level does not change the reading itself.
+
+The review may be skipped (`review_optional`) only when the checksum passes,
+the seed is verified and the check code read matches the same seed.
+
+After a seed is loaded without being verified, SeedSigner shows its
+fingerprint, that of the words alone, to be written next to them:
+the next reading of that paper can then be verified.
 
 The fingerprint is not secret; it stays in the reading, as the words do.
 
-`read_seed(image, progress, on_word)` reports its progress after every step
-of the page search and of the reading. Each step is weighted by its expected
-duration on a Pi Zero (constants `*_COST` in `__init__.py`) and
-moves the progress by its share of the work expected to remain, an estimate
-revised once the card or list is found and when a second reading is needed:
-the bar moves steadily when the estimates are right, and never goes back nor
-stops long when they are not. `on_word(layout, k, word_reading)` is called
-after the first reading of each word; `layout.outline(k)` gives the corners of
-the word on the photo.
+### Progress and screen
+
+`haller.read(photo, on_progress)` calls `on_progress(Progress)` from the
+reading, for display only: at most every 0.1 s for the bar, and on each
+change of stage or word. `Progress` gives the `fraction` (0 to 1, never
+decreasing), the `stage` (`LOAD`, `FIND`, `CLOSER`, `LINES`, `NUMBERS`,
+`ORDER`, `WORDS`, `REREAD`, `FINGERPRINT`, `CODE`), the `attempt`, the
+`document` tried (kind, number of words, outline on the photo), and the word
+just read with its first reading and its outline. Each step of the reading is
+weighted by its expected duration on a Pi Zero (`*_cost` settings) and moves
+the fraction by its share of the work expected to remain: the bar moves
+steadily when the estimates are right, and never goes back nor stops long
+when they are not.
 
 The photo is taken through `Camera`, with two optional arguments added for
 this feature; their defaults keep the behavior of the other callers unchanged:
@@ -607,187 +444,190 @@ thread, under the progress bar, and luminance only: 0.5 s instead of 1.9 s
 for a color decoding, rotation and conversion to gray, and 5 MB of memory
 instead of 15 MB.
 
-The reading screen is redrawn at most every 0.7 second, and when the word
-outlined changes, at most every 0.35 second (`WORD_INTERVAL`), with images
-prepared by the reading thread; it draws only what changed. A redraw takes
-about 40 ms on a Pi Zero, of which about 30 ms are taken from the reading
-(drawing, conversion and the SPI write, which holds the GIL). Measured on a
-Pi Zero with the real display, 3 photos, 2 passes: the reading time with the
-redraw per word is within the noise of the one without it (246.7 s against
-248.1 s in total). The trail shows every word read, even those read faster
-than a redraw.
-
-On a layout not confirmed (a list with numbers missing or contradicting
-each other), `UNCONFIRMED_WORD` sets the text of the word being read:
-`"show"` (default) writes it as on a confirmed layout, `"dim"` in gray,
-`"hide"` shows its rank and outline only. A card, a list with a number on
-every line, and a complete list without any number are confirmed. This
-changes the display only; the stages and counters the engine reports for
-the screen do not change the readings.
+The reading screen is redrawn at most every 0.7 second, or 0.35 second when
+the word outlined changes, and at least every second, with images prepared
+by the reading thread: a redraw costs about 11 ms of processor time on a Pi
+Zero (the transfer to the display takes 37 ms, during which the reading goes
+on).
 
 
 ## C library
 
-The networks, the dictionary decoding, the flood fill of the card search and
-the connected components of the detector maps exist only in C, in `native/handwriting.c`: there is no Python fallback,
-which would be 4 to 7 times slower on a Pi Zero (35 s for a card, 45 s for a
-list) and would hide a library left unbuilt. `native/__init__.py` loads
-`libhandwriting.so` from the same directory with `ctypes`; if it is missing,
-loading the word models raises `LibraryNotBuilt` with the command to build
-it, and the error is logged.
+The whole reading is in C, in `src/seedsigner/helpers/haller/native/`, built
+into `libhaller.so` and loaded by `_native.py` with `ctypes`. There is no
+Python fallback.
 
-Dependencies: no new Python dependency. Pillow, numpy and embit already ship
-with SeedSigner OS (numpy is listed in `requirements-raspi.txt` and imported
-at startup by `BackgroundImportThread`); the small C library is
-cross-compiled with the OS.
+| File | Role |
+|---|---|
+| `haller.h`, `haller.c` | public API and entry point: model on the weights blob, context on the memory of the caller, `haller_read`, `haller_confirm`, `haller_choices`, `haller_word_image`, `haller_check_code`; trust level, caveat and review order (`finish`) |
+| `handwriting.c` | integer networks (reader and detector), log-softmax, dictionary decoding, connected components, CTC lattice of a fingerprint line, beam over the seeds and BIP39 checksum, resampling |
+| `harness.c` | numeric and geometric functions of the reading: crops and homography, ink columns, line numbers, analysis of the seeds, grouping of the boxes into lines and columns, links of the numbers, check code (encoding and decoding) |
+| `hw_read.c` | outputs of the networks on a crop, kept once per crop for a photo; reading of a line as a fingerprint or a check code |
+| `hw_search.c` | boxes of the detector maps, detection of the document, detection again on its region |
+| `hw_layout.c` | lines, columns and grids of the boxes |
+| `hw_numbers.c` | line numbers: slots anchored on the numbers, reading orders, reading of a number |
+| `hw_find.c` | lines tried as the fingerprint or the check code |
+| `hw_words.c` | search of the words: documents, layout, fingerprint and code lines, numbers read |
+| `hw_reading.c` | reading of the words of a layout and analysis of the seed |
+| `hw_verify.c` | reading of the fingerprint line and its check against the most probable valid seeds, within the budget of the photo |
+| `hw_seed.c` | guards of a valid seed, check code below the words, trust, the searches of a photo |
+| `hw_bip39.c` | the English BIP39 word list, as a static table |
+| `hw_settings_default.c` | every threshold of the reading, with its reason |
+| `hw_math.c`, `hw_exp.c`, `hw_log.c`, `hw_hypot.c`, `hw_atan2.c`, `hw_sin.c`, `hw_cos.c` | mathematical functions with the same bits on every machine (CORE-MATH, musl, fdlibm, ARM optimized routines) |
 
-The C file has no dependency besides `libm`, allocates nothing and does not use
-the CPython API. On ARMv6 it uses the `SMLAD` instruction when the compiler
-defines `__ARM_FEATURE_DSP` (GCC does for `-mcpu=arm1176jzf-s`), and portable C
-otherwise or with `-DHW_GENERIC`; both give the same bits.
+`tools/haller_tools.c` (settings of a context, analysis behind a result,
+outputs of the networks for the reference vectors) is built only into
+`libhaller_tools.so`, for the benches and the tests, and is never shipped.
+`fuzz/fuzz.c` holds the fuzzing targets.
+
+The library allocates nothing and does not use the CPython API. The host
+provides:
+
+- the weights blob, aligned on 16 bytes and read in place
+  (`haller_model_open`), and a block of `haller_model_memory_size()` bytes
+  for the model;
+- a block of `haller_memory_size(width, height)` bytes for the context of a
+  reading, and optionally a smaller one of `haller_review_memory_size()`
+  bytes (about 0.5 MB) for `haller_confirm` and `haller_choices`;
+- the fingerprint function (`haller_set_fingerprint`), called at most 3
+  times per photo.
+
+The Python module checks the SHA-256 of the blob against
+`resources/haller/haller-weights.json` before opening it, keeps one block for
+the readings, grown to the largest photo read, and runs the corrections in
+the small separate block. It wipes the block (`haller_wipe`) after each
+reading and each correction, so that no word stays in it. `haller_wipe`
+clears what the reading wrote, not the whole block: each part of the block
+(the cache of the outputs of the networks, the work of one call, the copy of
+the photo and its objects) records the highest end of what it handed out,
+and the wipe clears up to it (`tests/haller_internal/test_wipe.py` paints the
+block, reads, wipes, and finds only the paint and zeros). After a reading,
+the wipe runs in a thread of the lowest priority while the result is shown,
+off the time of the reading; the next reading, a correction and
+`haller.settle()` wait for it. The views call `haller.settle()` on the first
+screen after a reading, so that the memory is clear before the flow is
+left.
+
+The library is C99, compiled with `-ffp-contract=off`. Its mathematical
+functions are its own (`hw_math.h`), so that results do not depend on the C
+library: of it, only `ceil` (exact everywhere) is called
+(`tests/haller_internal/test_no_libm.py` checks it).
+Results are bit-identical on x86, ARMv6 (Pi Zero) and the RISC-V cores of the
+ESP32-P4. On ARMv6 the network uses the `SMLAD` instruction, on x86 SSE2
+(AVX2 with `CFLAGS_ARCH=-mavx2`); `-DHW_GENERIC` selects portable C; all
+give the same bits.
 
 ```bash
 # development machine
-make -C src/seedsigner/helpers/handwriting/native
+make -C src/seedsigner/helpers/haller/native
 # on a Pi Zero running Raspberry Pi OS
-make -C src/seedsigner/helpers/handwriting/native CFLAGS_ARCH="-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard"
+make -C src/seedsigner/helpers/haller/native CFLAGS_ARCH="-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard"
+# tools library for the tests and the benches (never shipped)
+make -C src/seedsigner/helpers/haller/native tools
 ```
 
-The built library is ignored by git. SeedSigner OS builds it for each board
-when the image is built (Buildroot package `seedsigner-handwriting`, branch
-`handwritten-seed` of the SeedSigner OS fork, not published yet): the
-Buildroot toolchain wrapper adds the board's CPU flags (pi0:
-`-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard`), the other flags are those
-of the Makefile. The device has no compiler. Until that fork is published, the
-feature runs on a Pi installed by hand
+The Makefile also builds variants of the tools library with other sizes of
+the parts of the memory of a reading (`make variant`), and the fuzzing
+targets under AddressSanitizer and UBSan (`make fuzz-gcc`, or `make fuzz`
+with clang and libFuzzer).
+
+The built libraries are ignored by git. SeedSigner OS builds the library for
+each board when the image is built (Buildroot package
+`seedsigner-handwriting`, branch `handwritten-seed` of the SeedSigner OS
+fork, not published yet): the Buildroot toolchain wrapper adds the board's
+CPU flags (pi0: `-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard`), the other
+flags are those of the Makefile. The package must build `libhaller.so` in
+`src/seedsigner/helpers/haller/native`. The device has no compiler. Until
+that fork is published, the feature runs on a Pi installed by hand
 ([Raspberry Pi OS build instructions](raspberry_pi_os_build_instructions.md)),
-with the library built on the Pi by the second command above, and numpy
-installed (`requirements-raspi.txt`).
+with the library built on the Pi by the second command above.
+
+Dependencies: no new Python dependency. Pillow and embit already ship with
+SeedSigner OS; the engine and its tests need no numpy (`bench.py` imports it
+only to pack the weights from `.npz` files).
 
 ### Reference vectors
 
-Each set of weights comes with reference vectors written with it by
-`haller.vectors` (Haller repository, also run by `haller.quantize`):
-`resources/handwriting/haller-2-reader-vectors.json`. The file holds 62 word strips, all
-synthetic (20 in capitals from simulated photos, 20 mixed-case words of the
-training generator, 20 cursive words, an empty strip and a strip of noise of
-the maximum width), and for each one the output of the C library: SHA-256 of
-the network logits, SHA-256 of the scores of the 2,048 BIP39 words, and the 5
-best words with their scores. `tests/test_handwriting_vectors.py` checks that
-the library gives the same bits, with ctypes alone (no numpy), so it runs in
-SeedSigner's CI, which builds the library first. It also passes on ARMv6
-(arm1176 emulated by QEMU, Raspberry Pi OS userland) with the library
-cross-compiled by SeedSigner OS's toolchain, with SMLAD and with
-`-DHW_GENERIC`.
+Each set of weights comes with reference vectors, written by the training
+(Haller repository) and kept in `tests/haller_vectors/`:
+
+- `haller-2-reader-vectors.json`, written by `haller.vectors`: 124 ink
+  strips, all synthetic (40 in capitals, 40 mixed-case, 40 cursive, 2 empty
+  and 2 of noise of the maximum width), each with the SHA-256 of the logits of
+  the reader, the SHA-256 of the scores of the 2,048 BIP39 words and the 5
+  best words.
+- `haller-2-detector-vectors.json`, written by `haller.detector_export`: two
+  synthetic images (a page of strokes, a card with printed lines) and the
+  SHA-256 of the 11 output maps of the detector.
+
+Each file names the `.npz` weights it was written from and their SHA-256.
+`tests/haller_internal/test_vectors.py` checks that these are the sources of
+the blob listed in `haller-weights.json`, then reads every strip and image
+through the tools library (`haller_tools_reader_logits`,
+`haller_tools_detector_maps`) and compares the SHA-256 of the logits and of
+the maps, bit for bit.
 
 Bit-identical results across platforms rely on integer arithmetic in the
-network, on IEEE single precision without contraction (`-ffp-contract=off`)
-elsewhere, and on a constant table for the log-add of the decoder:
-`log1pf`/`expf` of glibc differ in the last bit between x86-64 and armhf on
-12 of its 1,025 values. Only the log-softmax calls `libm` (`expf`, `logf`).
+networks, on IEEE arithmetic without contraction (`-ffp-contract=off`)
+elsewhere, on the mathematical functions of the library, and on a constant
+table for the log-add of the decoder: `log1pf`/`expf` of glibc differ in the
+last bit between x86-64 and armhf on 12 of its 1,025 values.
 
-The word detector has its own vectors, `haller-2-detector-vectors.json`,
-written with its weights by `haller.detector_export` (Haller repository):
-two synthetic images (a page of strokes, a card with
-printed lines) and the SHA-256 of the output maps of the C library, which
-`haller.detector_export` also compares with the integer reference in numpy
-(`haller.detector.integer_forward`). They pass on the Pi Zero (SMLAD) as on
-x86-64.
+Haller also checks, when it writes the vectors, that the quantized model reads
+them as the float model it comes from (PyTorch): see the Haller README for
+the tolerance.
 
-Haller also checks, when it writes the vectors, that the quantized C model
-reads them as the float model it comes from (PyTorch): see the Haller
-README for the tolerance.
-
-The vectors must be written again for every new set of weights (Haller-2…),
-and for any change of `handwriting.c` that alters its output (none is
+The vectors must be written again for every new set of weights, and for any
+change of the networks in `handwriting.c` that alters their output (none is
 expected: a change that keeps the results must keep the vectors):
 
 ```bash
-# in the Haller repository, SeedSigner's sources on PYTHONPATH
-python -m haller.vectors src/seedsigner/resources/handwriting/haller-N-capitals.npz \
-    --strips capitals=EVAL.npz --strips mixed=SHARD.npz --strips cursive=CURSIVE_VAL.npz \
+# in the Haller repository
+python -m haller.vectors READER.npz --strips capitals=EVAL.npz \
+    --strips mixed=SHARD.npz --strips cursive=CURSIVE_VAL.npz \
     --float MODEL_FLOAT.npz
 ```
 
-For Haller-1, the float models, the evaluation strips and the commands that
-write these vectors again byte for byte are in `recipes/haller-1` of the
-Haller repository.
+then copy the file written next to the weights into `tests/haller_vectors/`.
 
-### Regression cases
+### Tests
 
-`tests/handwriting_regression/` holds one synthetic page per fix of the
-harness and per safety trap, with the reading expected (`cases.json`, see its
-`README.md`): every page fails with the engine before its fix and passes with
-the fix. The pages are drawn for this set alone, by the generators of the
-benches with other seeds: none is a page or a seed of a test or tuning bench.
-`tests/test_handwriting_regression.py` reads them all (about 30 s); a case
-still waiting for its fix is an expected failure. Safety cases check
-that a reading is never verified, nor valid, when it is wrong; the bound of
-3 seeds compared with a fingerprint line per photo is checked by
-`tests/test_handwriting_fingerprint.py`. Every new fix
-adds its case in the same change.
+- `tests/test_haller_api.py`: the public API as a view uses it (reading of
+  drawn pages without and with a fingerprint line, progress, review of a word,
+  correction, photo without words, fingerprint of the host, failing host),
+  and that the views and screens use the public API only.
+- `tests/haller_internal/`, through the tools library (built when missing):
+  - `test_regression.py`: the regression pages of
+    `tests/handwriting_regression/` (one synthetic page per fix of the reading
+    and per safety trap, `README.md` there) with their expected reading, and
+    the frozen reference of every reading in `haller_reference.json` (SHA-256
+    of the raw result, of the word crops, of the choices of every position and
+    of a confirmation and a correction). A change of a reading must be
+    intended and the reference written again (`HALLER_REFERENCE_WRITE=1`).
+  - `test_memory.py`: variants of the tools library with a smaller cache (no
+    reading changes) and with the memory of the ESP32-P4 board.
+  - `test_vectors.py`: the reference vectors of the networks.
+  - `test_fuzz.py`: the fuzzing targets of `native/fuzz/fuzz.c` under
+    AddressSanitizer and UBSan (gcc), and with libFuzzer when clang provides
+    it.
+  - `test_bench.py`: the internal module `bench.py`.
+- `tests/test_flows_handwriting*.py`: the views and their flows, on a stub
+  reading (`tests/handwriting_stub.py`) built without the engine.
 
-### Tests in the CI (proposal)
-
-The engine tests that need numpy (`tests/test_handwriting_core.py`: page
-detection, normalization, reading of rendered words, progress) are skipped in
-the CI, where `tests/base.py` replaces numpy with a mock. Adding numpy to
-`tests/requirements.txt`, hash-locked like the other test dependencies, would
-run them there too: numpy is already a runtime dependency on the device, so
-the CI would test what ships. Not done here, to leave that choice to the
-maintainers: it adds a large wheel to the CI install, and the C library, the
-part most likely to differ between platforms, is already covered by the
-vectors.
+The CI workflow (`.github/workflows/tests.yml`) builds `libhaller.so` and
+`libhaller_tools.so`, then runs the whole test suite and the screenshot
+generator.
 
 
 ## Accuracy
 
-Engine of this branch as published with Haller-1 (benches of 22/11/2026, on
-the code of the device at the release, whose comments only differ): word
-detector alone, fingerprint check, trust gauge and the changes described in
-the sections above. Seeds verified by their fingerprint (wrong ones) / seeds
-exact / words read correctly / pages not found:
+The figures of this section were measured on Haller-1, the engine before
+Haller-2 (two word networks and a fingerprint network, with a Python harness
+around the C networks); they have not been measured again in this document
+for the engine in C.
 
-| Photos | Kind | Result |
-|---|---|---|
-| Real photos, test half (35) | test | 0 (0) / 30 / 485 / 1 |
-| Blank cards of other makers photographed, writing simulated (70) | test | 0 (0) / 34 / 716 / 11 |
-| Hard real photos taken by the device (10) | test | 4 (0) / 7 / 99 / 1 |
-| Usual simulated photos (1 560) | test | 0 (0) / 1 403 / 21 065 / 44 |
-| Badly framed (1 167) | test | 0 (0) / 641 / 11 699 / 172 |
-| Red team (845) | test | 0 (0) / 556 / 8 680 / 47 |
-| Supports kept apart (900) | test | 0 (0) / 277 / 6 446 / 258 |
-| Several columns (240) | test | 0 (0) / 45 / 1 044 / 113 |
-| Tight columns (200) | test | 0 (0) / 61 / 1 441 / 68 |
-| Lists with a fingerprint line (1 200) | test | 397 (0) / 970 / 16 417 / 57 |
-| Red team with a fingerprint line (838) | test | 478 (0) / 593 / 8 894 / 39 |
-| Numbered lists with a fingerprint line (800) | test | 564 (0) / 654 / 10 824 / 31 |
-| Traps around the fingerprint line (800) | test | 541 (0) / 586 / 8 419 / 100 |
-| Labels before the fingerprint (400) | test | 97 (0) / 127 / 1 700 / 248 |
-| Abbreviated words (400) | test | 0 (0) / 109 / 2 422 / 116 |
-| Real photos, development half (65) | tuning | 25 (0) / 53 / 771 / 2 |
-| Photos sent to the public test, before 2026-11-23 (81) | tuning | 10 (0) / 63 / 1 109 / 5 |
-| Simulated tuning pages (1 978) | tuning | 0 (0) / 793 / 16 794 / 397 |
-| Tuning lists with a fingerprint line (779) | tuning | 296 (0) / 611 / 10 001 / 32 |
-| Tuning labels (200) | tuning | 37 (0) / 50 / 678 / 134 |
-| Tuning abbreviated words (200) | tuning | 0 (0) / 63 / 1 459 / 44 |
-
-**0 wrong seeds among 2 449 verified** (2 081 on the test benches, 368 on the
-tuning ones); at most 3 seeds are compared with the fingerprint per photo, a
-wrong seed is verified by chance with a probability of at most 9.98e-7 per
-photo (see [Check of the fingerprint](#check-of-the-fingerprint)). The test
-benches were never used to choose a threshold or a rule; the real photos of
-the test half were looked at during development and serve as a
-non-regression set. The 359 simulated pages drawn upside down count as read
-wrong: the page is read as given. The 13 blank cards stored lying on their
-side are given to the engine upright, turned without loss.
-
-On a Raspberry Pi Zero, reading alone (the running application adds about
-5 %), the 17 real photos of the reference set (13 taken by the device) take
-5.9 to 54.2 s (median 13.6 s): 12-word cards 5.9 to 8.6 s, 12-word lists
-verified by their fingerprint 13.6 to 25.2 s, a list in three columns 54.2 s.
-
-Measured on 21/11/2026 against the previous engine (rules of `page.py`, the
+Haller-1 as shipped (word detector alone, fingerprint check, trust gauge),
+measured on 21/11/2026 against the previous engine (rules on the page, the
 detector when they found no valid seed). Seeds verified by their fingerprint
 (wrong ones) / seeds exact (every word right, whatever the trust level) /
 words read correctly:
@@ -897,65 +737,24 @@ Seeds valid and exact / exact / wrong but reported as valid:
 | Red team, lowercase (316) | 1 / 11 / 0 | 51 / 81 / 6 | 58 / 88 / 0 | 82 / 90 / 0 |
 
 Before, the extra line made most lists unreadable ("13 lines found").
-With the check by the fingerprint network (last column, the engine as
-shipped), 546 seeds are verified by their fingerprint, all of them right;
-the wrong valid seeds left are all on photos where the fingerprint line was
-not told apart (kept as a line, merged with a word, or the list then had a
-valid number of lines): wherever a fingerprint was left out and read, no
-wrong seed is reported as valid. A right seed whose fingerprint is misread
-loses its certain words: 17 seeds with the fingerprint network, 144 when the
-line was read by the two word networks (fourth column). The matching seed
-was the chosen one in 91 % of the cases; 16 candidates find all but 3 of the
-matches found among 64 (ranks 34 and 39 on the tuning photos). These figures
-are those of the first threshold (1e-4, 16 candidates); see below for the
-present one. On the 1 605 photos of the measurement above, the 920 of the red
-team, the 1 167 badly framed ones and the real photos, which carry no
-fingerprint, nothing changes: no line is left out (the thresholds keep a
-margin) and the readings are the same, photo for photo.
-
-### Photos of the Pi Zero camera that failed (21/11/2026)
-
-Photos taken with the Pi Zero camera, of lists with a fingerprint written
-above them, failed for reasons that no simulated bench had shown. Each one
-is now handled by a general rule, measured alone on every bench:
-
-- phantom words on the dark table below the sheet, and an object at the edge
-  of the frame read as a word twice as tall as the others: when the count of
-  lines is wrong, word boxes whose background is darker than 0.4 times the
-  median background of the words, or at least twice the median height, are
-  left out (`detector.InkStats.off_sheet`, `MAX_HEIGHT_SHARE`);
-- specks and writing seen through the sheet: word kernels of less than 0.15
-  times the median size are left out when the count is wrong (`SPECK`);
-- a line crossed out and written again: a reading neither verified nor valid
-  is tried again without the boxes whose share of dark pixels is at least
-  1.8 times the median, and the better one is kept (`CROSSED_OUT`); applied
-  directly, the rule would remove short or bold words;
-- the first digit of a fingerprint taken for a line number and cut out of the
-  line: a number box centered before the start of a line tried as the
-  fingerprint is taken in with it (`detector.with_number`), and a reading
-  one digit short or long is accepted (see above);
-- a fingerprint line close to the threshold of the two word networks is
-  judged by the fingerprint network, with the same thresholds
-  (`FINGERPRINT_RESCUE_MARGIN`).
-
-Against the previous engine, with the threshold of 7e-4 and 3 candidates:
-no wrong verified seed on any bench; real photos (development half) 27 to
-44 seeds right, 2 to 20 verified; real photos (test half) 24 to 25 right;
-seeds right up on every simulated bench, with no loss above 1 % for any
-writing or layout; verified seeds on the test pages with a fingerprint 980
-to 1 048. One trust level falls short of its rate: "Medium" on the red team
-pages with a fingerprint, 16 of 64 right (25 %, 33 % before): its right
-pages became verified, the trap pages stayed.
-
-Three more rules come from photos sent by participants: numbered lines written
-in two bands (1-3 beside 4-6, then 7-9 beside 10-12) are read band by band when
-the numbers tell it; words written in rows without columns are read row by
-row; a word box running over the start of the next column is cut there. They
-change no page of the simulated benches; on the real photos, one more seed is
-right in the test half and four more among the participants' photos, with no
-wrong verified seed.
+With the check by the fingerprint network of Haller-1 (last column), 546
+seeds are verified by their fingerprint, all of them right; the wrong valid
+seeds left are all on photos where the fingerprint line was not told apart
+(kept as a line, merged with a word, or the list then had a valid number of
+lines): wherever a fingerprint was left out and read, no wrong seed is
+reported as valid. A right seed whose fingerprint is misread loses its
+certain words: 17 seeds with the fingerprint network, 144 when the line was
+read by the two word networks (fourth column). The matching seed was the
+chosen one in 91 % of the cases. On the 1 605 photos of the measurement
+above, the 920 of the red team, the 1 167 badly framed ones and the real
+photos, which carry no fingerprint, nothing changes: no line is left out (the
+thresholds keep a margin) and the readings are the same, photo for photo.
 
 ## Timings
+
+The figures of this section were measured on Haller-1 (Python harness around
+the C networks); they have not been measured again in this document for the
+engine in C.
 
 Measured on a Raspberry Pi Zero with the C library, the application stopped,
 on photos taken by the device (12 words), from the click to the result screen:
@@ -981,42 +780,55 @@ taken by the device or found online, two runs within 0.7 s of each other):
 engine made of rules only. A card takes 5.9 to 8.6 s (4.4 to 23.2 s
 before: the detection on the region of the card adds a pass of the
 detector), a list 4.3 to 11.0 s; a list the rules refused is read in 4.3 s.
-The line numbers add
-nothing measurable: they are read from network outputs already computed,
-except for numbers cut off the line.
+The line numbers add nothing measurable: they are read from network outputs
+already computed, except for numbers cut off the line.
 
-The word models (1 s; numpy is already imported at startup by
-SeedSigner) are loaded while the photo is framed; the camera preview runs at
-3.3 instead of 5 frames per second during that second. The progress bar never
-stays still for more than 0.9 s. The display of the reading costs 3 to 5 % of
-processor time.
+The word models of Haller-1 (1 s) were loaded while the photo was framed; the
+camera preview ran at 3.3 instead of 5 frames per second during that second.
+The progress bar never stayed still for more than 0.9 s. The display of the
+reading cost 3 to 5 % of processor time.
 
-
-A list with a fingerprint line costs more (measured on a Pi Zero, numpy and
-embit of the device, 21/11/2026): each line that may be a fingerprint is read
-by both networks and decoded (0.2 to 0.35 s per network for the decoding),
-the line left out is read again by the fingerprint network, loaded the first
-time (1 to 2 s), with the probability of each digit (0.3 to 0.5 s), the
-fingerprint of the chosen seed is computed (0.071 s:
-PBKDF2 0.062 s, master key 0.005 s, libsecp256k1 of embit) and, when it does
-not match, those of the other candidates (2 at most since 21/11/2026, 16
-before: 1.1 s, and 0.6 to 1.1 s to compare them with the line). About 2 to
-5 s in all, plus the readings of the line as 7 and 9 digits (2 passes); a
-photo without a fingerprint line takes the same time as before.
+A list with a fingerprint line cost more (Haller-1, measured on a Pi Zero
+with the numpy and embit of the device, 21/11/2026): each line that may be a
+fingerprint was read by both networks and decoded (0.2 to 0.35 s per network
+for the decoding), the line left out was read again by the fingerprint
+network, loaded the first time (1 to 2 s), with the probability of each digit
+(0.3 to 0.5 s), the fingerprint of the chosen seed was computed (0.071 s:
+PBKDF2 0.062 s, master key 0.005 s, libsecp256k1 of embit) and, when it did
+not match, those of the other candidates (16 at most then: 1.1 s, and 0.6 to
+1.1 s to compare them with the line). About 2 to 5 s in all; a photo without
+a fingerprint line took the same time as before.
 
 ## The Haller-2 model
 
 The words are read by Haller-2, the second version of the Haller word
-recognizer. A single multitask reader reads the words, the line numbers and
-the fingerprint line; it replaces the two word networks and the fingerprint
-network of Haller-1. Its output has 38 classes: the CTC blank, the letters,
-the digits and a space class (37) between two written tokens, so that a line
-number and its word can be read in one strip.
+recognizer. A single multitask reader reads the words, the line numbers, the
+fingerprint line and the check code; it replaces the two word networks and
+the fingerprint network of Haller-1. Its output has 38 classes: the CTC
+blank, the letters, the digits and a space class (37) between two written
+tokens, so that a line number and its word can be read in one strip.
 
-| Weights (`src/seedsigner/resources/handwriting/`) | Role | SHA-256 |
+Both networks are packed into one blob,
+`src/seedsigner/resources/haller/haller-2.bin` (format HWB1: a table of
+named arrays, each on a multiple of 16 bytes, read in place), with the BIP39 prefix tree and the channels and height
+factor of the detector. `resources/haller/haller-weights.json` names the
+Haller version (`haller-2`), the SHA-256 of the blob, checked when it is
+loaded, its release page, and the SHA-256 of the `.npz` files of the training
+it was packed from:
+
+| Weights | Role | SHA-256 |
 |---|---|---|
-| `haller-2-reader.npz` | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, check code | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
-| `haller-2-detector.npz` | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): word, line number, card, fingerprint, check code, other text, crossed-out word, height, card kernel, link and cut maps (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
+| `haller-2.bin` | the blob read by the engine | `a073ef30ea0abab6ac7ddbe33631238f409d203fbd1790a809cd2fb6a9d08b17` |
+| `haller-2-reader.npz` (source) | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, check code | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
+| `haller-2-detector.npz` (source) | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): word, line number, card, fingerprint, check code, other text, crossed-out word, height, card kernel, link and cut maps (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
+
+The blob is written from the weights of the training by:
+
+```bash
+python -m seedsigner.helpers.haller.bench pack DETECTOR.npz READER.npz MANIFEST.json OUT.bin
+```
+
+which enters its SHA-256 in `haller-weights.json` beside `OUT.bin`.
 
 The reader was first trained from scratch on 1.2 million synthetic and public
 strips: multitask strips (numbered words, fingerprints with or without a
@@ -1024,50 +836,14 @@ prefix, words alone; handwriting fonts, NIST SD19 and composed fonts), GNHK
 words, cursive fonts and Emuru. It was then fine-tuned for 2 epochs of 1.2
 million strips with 12 % strips of the 6-letter check code (filtered letter by
 letter), a learning rate of 1e-4 and the batch normalization frozen, so that
-it also reads the check code below the words. The sections above
-still describe the reading with the two word networks of Haller-1 (blend,
-second reading, fingerprint network); they are rewritten when Haller-2 is
-released.
-
-The detector was trained for 10 epochs on 136 shards of 1,000 photos and on
-the GNHK windows: 120 shards of simulated pages (lists, sheets, printed seed
-cards drawn from 25 card templates, handwriting from fonts and EMNIST
-letters) and 16 shards of simulated handwriting composed on photos of real
-blank papers and of printed official cards; one more simulated shard was
-used for validation and for the calibration of the quantization. These
-shards were made before the variety audit that the later synthetic data of
-the project pass. The frozen code that made them, the training command, the
-float model, the activation ranges of the quantization and the content
-digests of the shards are in `recipes/haller-1-detector` of the Haller
-repository; the quantization from these ranges and the export give this file
-and its reference vectors byte for byte. The photos of blank supports and of
-cards are listed there by digest; they are published, under the MIT
-License, as datasets of the Haller-1 release, except eighteen photos that
-show identifiable printed matter and the card variants composed on them. The
-drawings, logos and trademarks of the third-party cards shown in these
-photos remain the property of their holders and are not covered by the MIT
-License.
+it also reads the check code below the words.
 
 They are produced, from scratch and reproducibly, by the separate
 [Haller](https://github.com/haller-project/haller) repository (branch
 `multitache`, tag `haller-2` at release): synthetic words, real handwritten
 words, training, then quantization. Photos taken by users are never used.
 
-`resources/handwriting/haller-weights.json` names the Haller version of the
-weights (`haller-2`), the SHA-256 of each weight file and its release page;
-`tests/test_handwriting_weights.py` checks that every weight file is listed
-there, matches its digest, has its reference vectors and is the one the
-engine loads, and that this page quotes the same digests. The device checks
-the digest too, each time it loads a weight file (`native.read_weights`,
-about 1.5 MB read once per start): a file that is not listed or does not
-match is not loaded, and the reading stops with an error
-(`native.WeightsError`). Before the arrays are given to the C library, the
-size of each one is checked against the shape of its layer (channels × 3 × 3
-× inputs, `native.network` and `native.detector`), so that a damaged file
-gives an error rather than a read beyond the end of an array; the constants
-of `handwriting.h` are tested against those of `native/__init__.py`
-(`tests/test_handwriting_native_checks.py`). The weights stay in
-this repository, since the device works offline; the
+The weights stay in this repository, since the device works offline; the
 [Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
 (not published yet) carries the same files with the model card, the recipe
 and the evaluation report.
@@ -1094,32 +870,28 @@ Training data of these weights:
   languages (accents removed) as non-target words.
 - Word detector only: simulated photos of cards and lists (the same fonts and
   EMNIST letters, laid out on paper and photographed with framing defects:
-  cut, close, far, turned, in perspective, among other cards, under shadows),
-  printed seed card templates of SeedSigner and of other vendors (sources and
-  licenses listed in `recipes/haller-1-detector/data/card_templates.json` of
-  the Haller repository), photos of blank papers and of printed cards taken
-  for the project with simulated handwriting composed on them, and GNHK pages
-  with their word boxes.
-- Second network only: more synthetic words in lowercase, written as whole
-  words in cursive fonts, and BIP39 words written in the hands of GNHK writers
-  by Emuru (Pippi et al., "Zero-Shot Styled Text Image Generation, but Make It
-  Autoregressive", CVPR 2025; model under the MIT license), checked by a
-  vision model.
+  cut, close, far, turned, in perspective, among other cards, under shadows)
+  and GNHK pages with their word boxes.
+- Reader: words written as whole words in cursive fonts, and BIP39 words
+  written in the hands of GNHK writers by Emuru (Pippi et al., "Zero-Shot
+  Styled Text Image Generation, but Make It Autoregressive", CVPR 2025; model
+  under the MIT license), checked by a vision model.
 
 
 ## Limits and threat model
 
 - A reading can be wrong even with a valid checksum: the review against the
-  paper is not optional.
+  paper is not optional, except when checksum, fingerprint and check code all
+  agree (`review_optional`).
 - The photo shows the whole seed to the camera. SeedSigner keeps it in memory
   only, like the frames of a SeedQR scan, and has no network.
+- The C library wipes what a reading or a correction wrote in its memory
+  block (`haller_wipe`); after a reading, in the background while the result
+  is shown, and always before the next reading or the end of the flow. The Python objects of a reading (the words, the
+  crops of the words, the photo) are not wiped: Python strings and images
+  cannot be cleared in place, the same limit as the rest of SeedSigner. They
+  are dropped with the views.
+- A wrong seed is verified by chance with a probability of at most 1e-6 per
+  photo (see [Check of the fingerprint](#check-of-the-fingerprint)).
 - Blurry photos, very small writing and unusual layouts fail; the user is asked
   to retake the photo.
-- The page must be upright in the photo (slants and perspective are followed);
-  a page upside down or turned a quarter turn is not read.
-- Only a seed whose fingerprint, written with the words, is read and matches
-  them is announced as verified. Every other reading, whatever its trust
-  level, has to be compared word by word with the paper: pages built to make
-  the checksum and the networks agree on a wrong seed (column order,
-  truncated words, look-alike words) can still give a wrong seed at the high
-  trust level.

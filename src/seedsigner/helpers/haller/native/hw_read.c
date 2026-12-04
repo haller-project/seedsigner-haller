@@ -95,6 +95,7 @@ int hw_ctx_init(hw_ctx *ctx, const hw_settings *s, const hw_engine *e, void *buf
 int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
 {
     ctx->search = hw_arena_of(ctx->search_base, ctx->search_size);
+    ctx->search.high = ctx->marks ? &ctx->marks->search : NULL;
     ctx->photo = photo;
     ctx->pw = pw;
     ctx->ph = ph;
@@ -117,8 +118,23 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
 void hw_ctx_clear(hw_ctx *ctx)
 {
     ctx->arena = hw_arena_of(ctx->base, ctx->size);
+    ctx->arena.high = ctx->marks ? &ctx->marks->memo : NULL;
     ctx->memo = hw_take(&ctx->arena, HW_LINE_MEMOS * sizeof(hw_line_memo));
     ctx->memos = 0;
+}
+
+static void mark(hw_arena *a, uint8_t **high)
+{
+    a->high = high;
+    if (a->next > *high)
+        *high = a->next;
+}
+
+void hw_ctx_marks(hw_ctx *ctx, hw_marks *marks)
+{
+    ctx->marks = marks;
+    mark(&ctx->arena, &marks->memo);
+    mark(&ctx->search, &marks->search);
 }
 
 void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(void *, const char *, int, int),
@@ -149,7 +165,7 @@ static int word_scores(hw_ctx *ctx, const float *lp, int frames, float *out)
 {
     const hw_engine *e = ctx->e;
     const hw_settings *s = ctx->s;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const int n = e->words;
     float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
     float *shortf = hw_take(&a, (size_t)n * sizeof(float));
@@ -206,7 +222,7 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
     memcpy(copy, pixels, (size_t)w * (size_t)h);
     m.pixels = copy;
     /* the ink map of the word */
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const size_t wsize = hw_word_work_size(w, h, &e->word);
     void *work = hw_take(&a, wsize);
     uint8_t *ink = hw_take(&a, (size_t)e->word.input_height * e->word.max_input_width);
@@ -227,7 +243,7 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
             return -1;
         memcpy(m.ink, ink, (size_t)e->word.input_height * width);
         /* the log-probabilities of the reader */
-        hw_arena b = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena b = hw_scratch(ctx);
         void *nwork = hw_take(&b, hw_network_work_size(e->net, width) + 8);
         if (!nwork)
             return -1;
@@ -317,7 +333,7 @@ static const float *merged_space(hw_ctx *ctx, hw_arena *a, const hw_line_memo *m
 /* hw_free_reading of the log-probabilities with the space merged into the blank */
 static int free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const float *lp = merged_space(ctx, &a, m);
     float *work = hw_take(&a, (size_t)(m->frames + 1) * sizeof(float));
     if (!lp || !work)
@@ -329,7 +345,7 @@ static int free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out)
 /* log-likelihood of the line read as a prefix and any `length` symbols (hw_fp_forward, every mask at 1) */
 static int every_string(hw_ctx *ctx, const hw_line_memo *m, const hw_lattice_tables *t, double *out)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *mask = hw_take(&a, (size_t)t->length * 16 * sizeof(double));
     const size_t size = hw_fp_forward_work_size(m->frames, 1, t->length, t->count, t->longest);
     double *work = hw_take(&a, size + 8);
@@ -393,7 +409,7 @@ int hw_read_code_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *
         return 0;
     }
     /* posteriors of the letters of the code */
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const hw_lattice_tables *t = &CODE_TABLES;
     const size_t size = hw_digit_posteriors_work_size(m->frames, t->length, t->count, t->longest);
     double *work = hw_take(&a, size + 8);

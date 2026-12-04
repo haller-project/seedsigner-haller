@@ -137,7 +137,7 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
     const int i1 = e1 < width ? (int)e1 : width;
     const double mid = rows / 2.0;
     const int band = (int)py_ceil(s->fp_fit_band * h * per_c);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const size_t n = (size_t)rows * width;
     float *f = hw_take(&a, n * sizeof(float)), *work = hw_take(&a, n * sizeof(float));
     uint8_t *mask = hw_take(&a, n), *runs = hw_take(&a, n), *dark = hw_take(&a, (size_t)width), *dcol = hw_take(&a, (size_t)width);
@@ -685,7 +685,7 @@ static int compare_length_desc(const void *x, const void *y, const void *context
 /* stable sort of the boxes, longest first, in place */
 void hw_sort_longest_first(hw_ctx *ctx, hw_ids *ids)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     int32_t *tmp = hw_take(&a, (size_t)(ids->n + 1) * sizeof(int32_t));
     hw_stable_sort(ids->id, (size_t)ids->n, sizeof(int32_t), compare_length_desc, ctx, tmp);
 }

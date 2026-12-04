@@ -26,6 +26,10 @@ struct haller_ctx {
     int64_t reported;             /* time of the last call (microseconds, monotonic) */
     int attempts, documents;
     double remaining;
+    /* what the readings and corrections wrote in the block since haller_init: the highest end of the cache, of the
+       work of one call, of the copy of the photo and of the objects of the photo (one end for both: they follow
+       each other); haller_wipe clears up to them */
+    hw_marks marks;
 };
 
 /* The analysis of the candidates kept in `r` (the words confirmed fixed, but the one at `free_position`, -1 for

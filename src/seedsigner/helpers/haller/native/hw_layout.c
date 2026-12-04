@@ -91,7 +91,7 @@ int hw_group_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     out->col = NULL;
     if (!n)
         return cols_take(ctx, 0, out);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     fields f;
     int32_t *heads = hw_take(&a, ((size_t)n * n + 1) * sizeof(int32_t)), *lengths = hw_take(&a, (size_t)n * sizeof(int32_t));
     const size_t wsize = (size_t)n * 32 + 64;
@@ -135,7 +135,7 @@ static int compare_a0(const void *x, const void *y, const void *context)
 /* stable sort of the ids by the center c of their box, or by a0 */
 void hw_sort_ids(hw_ctx *ctx, hw_ids *ids, int by_a0)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     int32_t *tmp = hw_take(&a, (size_t)(ids->n + 1) * sizeof(int32_t));
     hw_stable_sort(ids->id, (size_t)ids->n, sizeof(int32_t), by_a0 ? compare_a0 : compare_c, ctx, tmp);
 }
@@ -152,7 +152,7 @@ int hw_rows_boxes(hw_ctx *ctx, const hw_ids *boxes, double h, hw_cols *out)
     out->n = 0;
     if (!ordered.n)
         return cols_take(ctx, 0, out);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *c = hw_take(&a, (size_t)ordered.n * sizeof(double)), *bh = hw_take(&a, (size_t)ordered.n * sizeof(double));
     int32_t *row = hw_take(&a, (size_t)ordered.n * sizeof(int32_t));
     if (a.failed)
@@ -212,7 +212,7 @@ int hw_grid_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
     const int n = copies.n;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     fields f;
     int32_t *cells = hw_take(&a, ((size_t)n * n + 1) * sizeof(int32_t)), rows;
     const size_t wsize = (size_t)n * 56 + 128;
@@ -237,7 +237,7 @@ int hw_aligned_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
     const int n = copies.n, cap = n * (n + 2) + 8;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     fields f;
     int32_t *origin = hw_take(&a, (size_t)cap * sizeof(int32_t)), *cells = hw_take(&a, ((size_t)n * cap + 1) * sizeof(int32_t));
     int32_t rows, records;
@@ -280,7 +280,7 @@ int hw_row_words_boxes(hw_ctx *ctx, const hw_ids *boxes, int chained, hw_cols *o
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
     const int n = copies.n;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     fields f;
     int32_t *words = hw_take(&a, (size_t)(n + 1) * sizeof(int32_t)), *lengths = hw_take(&a, (size_t)(n + 1) * sizeof(int32_t));
     const size_t wsize = (size_t)4 * n * n + (size_t)64 * n + 256;
@@ -366,7 +366,7 @@ static int span_compare(const void *x, const void *y, const void *context)
 
 int hw_closes(hw_ctx *ctx, double *spans, int n, double c0, double c1, double h)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *tmp = hw_take(&a, (size_t)(2 * n + 2) * sizeof(double));
     if (!tmp)
         return HW_FAIL;

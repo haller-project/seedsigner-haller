@@ -90,7 +90,7 @@ typedef struct {
 
 static int kernels_of(hw_ctx *ctx, const float *map, int h, int w, int least, hw_kernels *out)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const size_t n = (size_t)h * w;
     uint8_t *mask = hw_take(&a, n);
     int32_t *labels = hw_take(&a, n * sizeof(int32_t)), *work = hw_take(&a, (n + 1) * sizeof(int32_t));
@@ -126,7 +126,7 @@ static int kernels_of(hw_ctx *ctx, const float *map, int h, int w, int least, hw
    smaller one at least 0.05) */
 static int principal_angle(hw_ctx *ctx, const intptr_t *pixels, int n, double *angle, double *elongation)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *work = hw_take(&a, 3 * (size_t)n * sizeof(double)), m[3];
     if (!work || hw_principal_moments(pixels, n, work, m))
         return HW_FAIL;
@@ -201,7 +201,7 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *map, const fl
         return HW_FAIL;
     for (int i = 0; i < k->count; i++) {
         const int b = i ? k->ends[i - 1] : 0, len = k->ends[i] - b;
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         int64_t *p = hw_take(&a, 2 * (size_t)len * sizeof(int64_t));
         const size_t size = hw_box_work_size(len);
         void *work = hw_take(&a, size);
@@ -284,7 +284,7 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
                 || boxes_of(ctx, &lk, map, height, mh, mw, ux, uy, &d->lines[r]))
                 return HW_FAIL;
             /* share of each word kernel on the channel, kept in cover[r] of its box */
-            hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+            hw_arena a = hw_scratch(ctx);
             uint8_t *mask = hw_take(&a, n);
             double *share = hw_take(&a, (size_t)(wk.count + 1) * sizeof(double));
             if (a.failed)
@@ -334,7 +334,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     if (pw <= 0 || ph <= 0 || x0 < 0 || y0 < 0 || x1 > ctx->pw || y1 > ctx->ph || !e->detector)
         return HW_FAIL;
     memset(d, 0, sizeof *d);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     /* the photo itself, or a copy of its region (in the objects of the photo: it may be larger than the scratch) */
     const uint8_t *part = ctx->photo;
     if (region) {
@@ -379,7 +379,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     d->mh = height / 2;
     d->mw = width / 2;
     float *maps = hw_take(&ctx->search, (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float));
-    hw_arena b = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena b = hw_scratch(ctx);
     void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
     if (!maps || !nwork)
         return HW_FAIL;
@@ -540,7 +540,7 @@ int hw_covered(const hw_ctx *ctx, const hw_ids *lines, int box)
 /* median of the heights of the boxes (NaN for none) */
 double hw_median_height(hw_ctx *ctx, const hw_ids *boxes)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *h = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
     double *work = hw_take(&a, (size_t)(2 * boxes->n + 1) * sizeof(double));
     if (a.failed)
@@ -569,7 +569,7 @@ int hw_column_at_edge(hw_ctx *ctx, const hw_ids *lines, double w, double h)
 {
     if (lines->n < 2)
         return 0;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *gaps = hw_take(&a, (size_t)lines->n * sizeof(double)), *work = hw_take(&a, 2 * (size_t)lines->n * sizeof(double));
     if (a.failed)
         return HW_FAIL;
@@ -779,7 +779,7 @@ void hw_fill_polygon(const double *quad, int count, int w, int h, uint8_t *m)
    line); 0 if the band covers no pixel */
 int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double *out)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     uint8_t *m = hw_take(&a, (size_t)w * h);
     if (!m)
         return HW_FAIL;
@@ -934,7 +934,7 @@ static int stats_ink(hw_ctx *ctx, const hw_det *d, int box, double *out)
    background; returns their count or < 0 */
 int hw_off_sheet(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *levels = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
     double *work = hw_take(&a, (size_t)(2 * boxes->n + 1) * sizeof(double));
     if (a.failed)
@@ -960,7 +960,7 @@ int hw_crossed_out(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *f
     memset(flags, 0, (size_t)boxes->n);
     if (boxes->n < ctx->s->min_group_words)
         return 0;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *inks = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
     double *shares = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
     double *work = hw_take(&a, (size_t)(2 * boxes->n + 1) * sizeof(double));
@@ -1091,7 +1091,7 @@ int hw_ink_reach(hw_ctx *ctx, const hw_det *d, int box, double before, double af
         lo = a0;
     if (a1 > hi)
         hi = a1;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     uint8_t *inked, *dark;
     double *middle, per;
     int width;
@@ -1142,7 +1142,7 @@ int hw_ink_reach(hw_ctx *ctx, const hw_det *d, int box, double before, double af
 int hw_ink_slot(hw_ctx *ctx, const hw_det *d, int box, double *out)
 {
     const hw_obox *b = &ctx->boxes[box];
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     uint8_t *inked, *dark;
     double *middle, per;
     int width;

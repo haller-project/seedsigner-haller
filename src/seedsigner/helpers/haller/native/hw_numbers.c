@@ -21,7 +21,7 @@ static double *rows6(hw_ctx *ctx, hw_arena *a, const hw_ids *boxes)
 /* 1 if at least three numbers lie just before a line (hw_numbers_before) */
 int hw_numbers_before_boxes(hw_ctx *ctx, const hw_ids *lines, const hw_ids *numbers)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *l = rows6(ctx, &a, lines), *n = rows6(ctx, &a, numbers);
     if (!l || !n)
         return HW_FAIL;
@@ -32,7 +32,7 @@ int hw_numbers_before_boxes(hw_ctx *ctx, const hw_ids *lines, const hw_ids *numb
 int hw_link_numbers_boxes(hw_ctx *ctx, const hw_det *d, const hw_ids *lines, const hw_ids *numbers, int32_t **pairs)
 {
     const hw_settings *s = ctx->s;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *l = rows6(ctx, &a, lines), *n = rows6(ctx, &a, numbers);
     const size_t size = (size_t)48 * lines->n * numbers->n + lines->n + numbers->n + 16448 + 64;
     void *work = hw_take(&a, size);
@@ -53,7 +53,7 @@ int hw_link_numbers_boxes(hw_ctx *ctx, const hw_det *d, const hw_ids *lines, con
 /* the words cut at the numbers inside them; a piece is a copy of its word with its own span and pixel count */
 int hw_split_at_numbers_boxes(hw_ctx *ctx, const hw_ids *words, const hw_ids *numbers, hw_ids *out)
 {
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *w = rows6(ctx, &a, words), *n = rows6(ctx, &a, numbers);
     const size_t most = (size_t)words->n * (numbers->n + 1) + 1;
     int64_t *pixels = hw_take(&a, (size_t)(words->n + 1) * sizeof(int64_t)), *px = hw_take(&a, most * sizeof(int64_t));
@@ -125,7 +125,7 @@ static int band_order(hw_ctx *ctx, const hw_cols *columns, int32_t *order)
         if (columns->col[i].n != columns->col[0].n)
             return 0;
     const int rows = columns->col[0].n;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *gaps = hw_take(&a, (size_t)rows * sizeof(double)), *work = hw_take(&a, (size_t)(2 * rows) * sizeof(double));
     if (a.failed)
         return HW_FAIL;
@@ -398,7 +398,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
     if (!ncol)
         return 0;
     {
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         int32_t *tmp = hw_take(&a, (size_t)(ncol + 1) * sizeof(int32_t));
         hw_stable_sort(keep, (size_t)ncol, sizeof(int32_t), compare_start, start_of, tmp);
     }
@@ -540,7 +540,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
                 if (slack[(size_t)k * nn + j] && freen[j])
                     pairs[np].gap = gap[(size_t)k * nn + j], pairs[np].k = k, pairs[np++].j = j;
     {
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         pair *tmp = hw_take(&a, ((size_t)np + 1) * sizeof(pair));
         if (!tmp)
             return HW_FAIL;

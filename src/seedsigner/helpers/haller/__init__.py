@@ -26,7 +26,7 @@ from PIL import Image
 
 from . import _native
 
-__all__ = ["read", "preload", "check_code", "Reading", "Progress", "Document", "Status", "Failure", "Caveat",
+__all__ = ["read", "preload", "settle", "check_code", "Reading", "Progress", "Document", "Status", "Failure", "Caveat",
            "LineState", "Stage", "HallerError"]
 
 RESOURCES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "resources",
@@ -107,9 +107,11 @@ def _check(lib, error: int):
 
 class Engine:
     """ The model opened on the weights `path` (checked against their SHA-256 in the manifest of their directory), and
-    the memory of its contexts: a block for a reading, made for it and given back once wiped (tens of megabytes), and
-    a small block for the corrections. Every use takes a context on its block and wipes it when done, so that no word
-    stays in it (haller_wipe). One use at a time (`lock`). """
+    the memory of its contexts: a block for the readings (tens of megabytes, grown to the largest photo read and kept:
+    making it again for each photo costs its pages again, 0.4 s on a Pi Zero) and a small block for the corrections.
+    Every use takes a context on its block and wipes what it wrote when done, so that no word stays in it
+    (haller_wipe). One use at a time (`lock`): a reading hands the lock to the thread that wipes its context after it
+    (wipe_later), so that the next use waits for that wipe. """
 
     def __init__(self, path: str = os.path.join(RESOURCES, WEIGHTS), library: str = "libhaller.so"):
         self.lib = lib = _native.load(library)
@@ -121,6 +123,7 @@ class Engine:
         self._model_memory, address = _native.block(need)
         self.model = ctypes.c_void_p()
         _check(lib, lib.haller_model_open(ctypes.byref(self.model), blob, size, address, need))
+        self._reading = (None, 0, 0)   # (mapping, address, size)
         self._review = _native.block(lib.haller_review_memory_size()) + (lib.haller_review_memory_size(),)
         self.words = tuple(lib.haller_bip39_word(i).decode() for i in range(2048))
         self.index = {w: i for i, w in enumerate(self.words)}
@@ -129,22 +132,45 @@ class Engine:
     @contextlib.contextmanager
     def context(self, width: int = 0, height: int = 0):
         """ A context to read a photo of width x height (0 x 0: for corrections only), wiped when left. """
-        if width:
-            size = self.lib.haller_memory_size(width, height)
-            if not size:
-                raise HallerError(f"a photo of {width} x {height} pixels is too large")
-            memory, address = _native.block(size)
-        else:
-            memory, address, size = self._review
-        ctx = ctypes.c_void_p()
-        _check(self.lib, self.lib.haller_init(ctypes.byref(ctx), self.model, address, size))
+        ctx = self.open(width, height)
         try:
-            self.prepare(ctx)
             yield ctx
         finally:
             self.lib.haller_wipe(ctx)
-            if width:
-                memory.close()   # the block of a reading given back to the system
+
+    def open(self, width: int = 0, height: int = 0) -> ctypes.c_void_p:
+        """ A context to read a photo of width x height (0 x 0: for corrections only), on the block of its kind; the
+        caller holds `lock` and wipes it (haller_wipe). """
+        if width:
+            need = self.lib.haller_memory_size(width, height)
+            if not need:
+                raise HallerError(f"a photo of {width} x {height} pixels is too large")
+            if self._reading[2] < need:
+                self._reading = _native.block(need) + (need,)
+            _, address, size = self._reading
+        else:
+            _, address, size = self._review
+        ctx = ctypes.c_void_p()
+        _check(self.lib, self.lib.haller_init(ctypes.byref(ctx), self.model, address, size))
+        self.prepare(ctx)
+        return ctx
+
+    def wipe_later(self, ctx: ctypes.c_void_p):
+        """ Wipes `ctx` in a thread of the lowest priority, then releases `lock`, held by the caller: the wipe runs
+        while the result is shown, off the time of the reading, and every later use of the engine waits for it.
+        Not a daemon thread: the interpreter waits for it before it exits. """
+        def wipe():
+            try:
+                with contextlib.suppress(AttributeError, OSError):   # Linux: the priority of this thread alone
+                    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+                self.lib.haller_wipe(ctx)   # ctypes releases the GIL: the reading screen keeps running
+            finally:
+                self.lock.release()
+        try:
+            threading.Thread(target=wipe, name="haller-wipe").start()
+        except BaseException:   # no thread: the wipe now, in the time of the reading
+            wipe()
+            raise
 
     def prepare(self, ctx: ctypes.c_void_p):
         """ A new context made ready: the fingerprint function of the host. """
@@ -173,8 +199,18 @@ def _get() -> Engine:
 
 
 def preload():
-    """ Loads the weights in advance (while the user frames the photo); no effect once done. """
+    """ Loads the weights and the cryptography of the fingerprint (embit) in advance, while the user frames the photo;
+    no effect once done. """
     _get()
+    from embit import bip32, bip39  # noqa: F401
+
+
+def settle():
+    """ Returns once the memory of the last reading is wiped (read wipes it in the background, while its result is
+    shown): to call when the reading flow is left. Every later reading waits for it anyway. """
+    if _engine:
+        with _engine[0].lock:
+            pass
 
 
 # ---------------------------------------------------------------- results
@@ -341,10 +377,20 @@ def read(photo: Image.Image, on_progress: Callable[[Progress], None] | None = No
 
     callback = _native.PROGRESS_FN(progress)
     r = _native.Result()
-    with e.lock:
-        with e.context(width, height) as ctx:
-            _check(e.lib, e.lib.haller_read(ctx, pixels, width, height, width, callback, None, ctypes.byref(r)))
-        images = tuple(_word_image(e, pixels, width, height, r.words[k]) for k in range(r.count))
-    reading = _reading(e, r, images)
-    ctypes.memset(ctypes.byref(r), 0, ctypes.sizeof(r))
+    e.lock.acquire()
+    try:
+        ctx = e.open(width, height)
+    except BaseException:
+        e.lock.release()
+        raise
+    reading = None
+    try:
+        error = e.lib.haller_read(ctx, pixels, width, height, width, callback, None, ctypes.byref(r))
+        if error >= 0:
+            images = tuple(_word_image(e, pixels, width, height, r.words[k]) for k in range(r.count))
+            reading = _reading(e, r, images)
+    finally:
+        ctypes.memset(ctypes.byref(r), 0, ctypes.sizeof(r))
+        e.wipe_later(ctx)   # once the result is made: the wipe runs while it is shown; the lock goes with it
+    _check(e.lib, error)
     return reading

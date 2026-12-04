@@ -104,7 +104,7 @@ static int too_small(hw_ctx *ctx, const hw_det *d)
     const size_t n = (size_t)d->mh * d->mw;
     const float *word = d->maps + (size_t)ctx->e->channels[HW_CH_WORD] * n;
     const float *height = d->maps + (size_t)ctx->e->channels[HW_CH_HEIGHT] * n;
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     float *p = hw_take(&a, n * sizeof(float)), *h = hw_take(&a, n * sizeof(float)), *work = hw_take(&a, n * sizeof(float));
     if (a.failed)
         return HW_FAIL;
@@ -136,7 +136,7 @@ static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
         if (p[2 * i + 1] > xmax) xmax = p[2 * i + 1];
     }
     /* the component of the card area holding this card kernel and no other */
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     int32_t *labels = hw_take(&a, n * sizeof(int32_t)), *work = hw_take(&a, (n + 1) * sizeof(int32_t));
     intptr_t *px = hw_take(&a, 2 * n * sizeof(intptr_t));
     int32_t *ends = hw_take(&a, (n + 2) * sizeof(int32_t));
@@ -326,7 +326,7 @@ static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, 
     }
     if (!hw_valid_count(ctx, n)) {
         /* specks: kernels much smaller than the others */
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         double *px = hw_take(&a, (size_t)(boxes.n + 1) * sizeof(double)), *work = hw_take(&a, (size_t)(2 * boxes.n + 2) * sizeof(double));
         if (a.failed)
             return HW_FAIL;
@@ -802,7 +802,7 @@ static int number_probabilities(hw_ctx *ctx, const hw_det *d, int box, double **
         return 0;
     }
     /* the space merged into the blank, then the CTC of the digit strings of the values 1..max_number ("7" and "07") */
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const int classes = ctx->e->classes, frames = m->frames, max = s->max_number;
     float *lp = hw_take(&a, (size_t)HW_NUM_CLASSES * frames * sizeof(float));
     int32_t *labels = hw_take(&a, (size_t)(4 * max + 4) * sizeof(int32_t)), *lengths = hw_take(&a, (size_t)(2 * max + 2) * sizeof(int32_t));
@@ -1089,7 +1089,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
             }
     }
     {
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         uint8_t *work = hw_take(&a, (size_t)((ctx->pw - 1) / 16 + 1) * ((ctx->ph - 1) / 16 + 1));
         if (!work)
             return HW_FAIL;

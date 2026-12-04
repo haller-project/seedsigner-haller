@@ -183,6 +183,10 @@ class HandwrittenReadFailedView(View):
             show_back_button=False,
             button_data=button_data,
         )
+        # the memory of the reading, wiped in the background since the reading ended, is clear before the flow
+        # goes on (every way out of the flow passes here)
+        from seedsigner.helpers import haller
+        haller.settle()
 
         if button_data[selected_menu_num] == self.RETAKE:
             return Destination(BackStackView)
@@ -302,6 +306,10 @@ class HandwrittenStatusView(View):
             button_data=button_data,
             selected_button=0,
         )
+        # the memory of the reading, wiped in the background since the reading ended, is clear before the flow
+        # goes on (every way out of the flow passes here)
+        from seedsigner.helpers import haller
+        haller.settle()
 
         if reading.review_optional and button_data[selected_menu_num] == self.LOAD:
             return finish_destination(self.controller, self.review)

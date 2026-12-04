@@ -109,6 +109,12 @@ typedef struct {
 struct hw_layout_s;
 struct hw_word_reading_s;
 
+/* The highest address written in each part of the block of a reading (by hw_take on its arenas), kept by the caller
+   across readings until it clears them: haller_wipe clears what lies below, not the whole block. */
+typedef struct {
+    uint8_t *memo, *search, *scratch;
+} hw_marks;
+
 /* Context of the reading of a photo. */
 typedef struct {
     const hw_settings *s;
@@ -151,6 +157,7 @@ typedef struct {
     int (*fingerprint)(const char *mnemonic, size_t length, uint8_t *out, void *user);
     void *fingerprint_user;
     int host_failed;              /* the fingerprint function of the host failed: the reading stops */
+    hw_marks *marks;              /* NULL, or where the arenas of the context record what they hand out */
 } hw_ctx;
 
 /*
@@ -163,6 +170,17 @@ int hw_ctx_init(hw_ctx *ctx, const hw_settings *s, const hw_engine *e, void *buf
                 size_t search_size, void *scratch, size_t scratch_size);
 void hw_ctx_clear(hw_ctx *ctx);
 int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph);
+/* The arenas of the context record in `marks` the highest end of what they hand out, from now on and for what they
+   handed out already (after hw_ctx_init). */
+void hw_ctx_marks(hw_ctx *ctx, hw_marks *marks);
+
+/* The work memory of one call, its requests recorded in the marks of the context */
+static inline hw_arena hw_scratch(const hw_ctx *ctx)
+{
+    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    a.high = ctx->marks ? &ctx->marks->scratch : NULL;
+    return a;
+}
 /* kinds of the attempts (HW_EVENT_ATTEMPT), as haller_progress.attempt_kind */
 enum { HW_EVENT_ATTEMPT, HW_EVENT_DOCUMENT, HW_EVENT_WORD };
 enum { HW_ATTEMPT_FIRST, HW_ATTEMPT_LIST, HW_ATTEMPT_CROSSED };

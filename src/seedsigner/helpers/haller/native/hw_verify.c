@@ -11,7 +11,7 @@
 static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll, double *digits)
 {
     const hw_lattice_tables *t = hw_lattice(length);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     const size_t size = hw_digit_posteriors_work_size(m->frames, length, t->count, t->longest);
     double *work = hw_take(&a, size + 8);
     if (!work)
@@ -43,7 +43,7 @@ static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r)
 static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *fps, int count, double *out)
 {
     const hw_lattice_tables *t = hw_lattice(8);
-    hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+    hw_arena a = hw_scratch(ctx);
     double *scores = hw_take(&a, (size_t)(count + 1) * sizeof(double));
     double *mask = hw_take(&a, (size_t)count * 8 * 16 * sizeof(double) + 8);
     if (a.failed)

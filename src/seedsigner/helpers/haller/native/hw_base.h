@@ -20,6 +20,8 @@ typedef struct {
     uint8_t *next;
     size_t left;
     int failed;   /* set when a request did not fit: every later one fails too */
+    uint8_t **high;   /* NULL, or the highest end of a request of this arena and of its copies (what the reading
+                         wrote, for haller_wipe) */
 } hw_arena;
 
 /* Clears `size` bytes that held a secret: the barrier keeps the compiler from leaving out the stores to memory that
@@ -32,7 +34,7 @@ static inline void hw_wipe(void *p, size_t size)
 
 static inline hw_arena hw_arena_of(void *buffer, size_t size)
 {
-    hw_arena a = {buffer, size, buffer == NULL};
+    hw_arena a = {buffer, size, buffer == NULL, NULL};
     return a;
 }
 
@@ -47,6 +49,8 @@ static inline void *hw_take(hw_arena *a, size_t bytes)
     void *p = a->next;
     a->next += bytes;
     a->left -= bytes;
+    if (a->high && a->next > *a->high)
+        *a->high = a->next;
     return p;
 }
 

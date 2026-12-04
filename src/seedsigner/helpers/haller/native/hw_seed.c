@@ -42,7 +42,7 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
         if (!ink)
             continue;
         /* the best class at each frame (space merged into the blank), repeats and blanks collapsed: the free reading */
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         float *lp = hw_take(&a, (size_t)HW_NUM_CLASSES * m->frames * sizeof(float));
         int *text = hw_take(&a, (size_t)(m->frames + 1) * sizeof(int));
         if (a.failed)
@@ -111,7 +111,7 @@ static int code_probability(hw_ctx *ctx, const hw_code_check *c, const int32_t *
     const hw_lattice_tables *t = hw_lattice(6);
     double score = 0.0;
     if (c->ll == c->ll && c->ll - c->ll == 0) {
-        hw_arena a = hw_arena_of(ctx->scratch, ctx->scratch_size);
+        hw_arena a = hw_scratch(ctx);
         double *mask = hw_take(&a, 6 * 16 * sizeof(double));
         const size_t size = hw_fp_forward_work_size(c->memo->frames, 1, 6, t->count, t->longest);
         double *work = hw_take(&a, size + 8);

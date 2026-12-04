@@ -87,6 +87,8 @@ static hw_crop *crop_of(hw_ctx *ctx, const hw_det *d, int box, const double *mar
     }
     c->box = keep ? box : -1;
     memcpy(c->margins, margins, sizeof c->margins);
+    c->framed = 1;
+    memcpy(c->quad, q, sizeof c->quad);
     ctx->ncrops++;
     *err = 0;
     return c;

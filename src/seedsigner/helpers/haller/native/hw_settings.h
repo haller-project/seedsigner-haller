@@ -136,6 +136,10 @@ typedef struct {
     int code_line_steps_count;
     double code_line_width;
     double code_min_length;
+    double code_widen_both;
+    double code_widen_side;
+    double code_widen_llr;
+    int code_max_compared;
     double min_seed_probability;
     double min_plausible_seed;
     double min_alternative;

@@ -1566,6 +1566,228 @@
     ],
     "verified": true
    }
+  },
+  {
+   "id": "s-code-first-letter-cut",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-first-letter-cut.jpg",
+   "rotation": 0,
+   "mechanism": "Haller printable card, 12 words in capitals, check code KJH MSY: the frame of the code channel starts after the K; the decoder held to 6 letters reads JHM TSY, no match. Widened on both sides, the line reads KJH MSY.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0304"
+   },
+   "expected": {
+    "words": [
+     "diagram",
+     "indoor",
+     "waste",
+     "endless",
+     "parade",
+     "sadness",
+     "winter",
+     "soul",
+     "mountain",
+     "obtain",
+     "destroy",
+     "recall"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
+  },
+  {
+   "id": "s-code-clipped-height",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-clipped-height.jpg",
+   "rotation": 0,
+   "mechanism": "24 words in two columns on lined paper, code MMU TZY written below the last word: the line cut at a fixed line pitch below the last word clips the letters (MPU TZY). The line left out of the reading just below the last word, cut centered on its own box, reads MMU TZY.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0081"
+   },
+   "expected": {
+    "words": [
+     "ice",
+     "employ",
+     "find",
+     "annual",
+     "visit",
+     "nothing",
+     "still",
+     "ethics",
+     "skate",
+     "loyal",
+     "negative",
+     "sadness",
+     "sort",
+     "remain",
+     "artist",
+     "level",
+     "spend",
+     "prevent",
+     "switch",
+     "giggle",
+     "obtain",
+     "fluid",
+     "top",
+     "science"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
+  },
+  {
+   "id": "s-code-printed-label",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-printed-label.jpg",
+   "rotation": 0,
+   "mechanism": "Haller printable card, 12 words in lowercase: the printed label CHECK CODE GHJKMNPQRSTUWXYZ reads as a code with a higher llr (GHJ KMN) than the handwritten code (YKY GNU, read right); only the line of highest llr was compared with the seed. Every line read as a code is compared.",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0310"
+   },
+   "expected": {
+    "words": [
+     "demand",
+     "canvas",
+     "cricket",
+     "veteran",
+     "eagle",
+     "force",
+     "dilemma",
+     "beef",
+     "digital",
+     "story",
+     "poverty",
+     "salt"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
+  },
+  {
+   "id": "s-code-split-at-space",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-split-at-space.jpg",
+   "rotation": 0,
+   "mechanism": "12 words in two columns, lowercase, code JYH SWW below them: the detector splits the code at the space between its two groups; one group alone does not read as a code. The group widened on each side by a group length reads JYH SWW.",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0068"
+   },
+   "expected": {
+    "words": [
+     "approve",
+     "soldier",
+     "fossil",
+     "bullet",
+     "cram",
+     "wild",
+     "square",
+     "march",
+     "animal",
+     "pole",
+     "copper",
+     "badge"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
+  },
+  {
+   "id": "s-code-under-last-word",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-under-last-word.jpg",
+   "rotation": 0,
+   "mechanism": "24 words in three columns, lowercase, code msr ytz written just below the last word: no line of the code channel, and the lines tried at 1 and 1.4 line pitches below the last word miss it. The word box left out just below the last word is cut and read as the code.",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0141"
+   },
+   "expected": {
+    "words": [
+     "chuckle",
+     "behave",
+     "century",
+     "demand",
+     "cushion",
+     "document",
+     "evolve",
+     "champion",
+     "spider",
+     "avocado",
+     "spirit",
+     "analyst",
+     "aspect",
+     "desert",
+     "century",
+     "call",
+     "exotic",
+     "latin",
+     "spider",
+     "addict",
+     "cattle",
+     "manual",
+     "already",
+     "spring"
+    ],
+    "verified": true,
+    "check_optional": true
+   }
+  },
+  {
+   "id": "s-code-one-letter-wrong",
+   "fix": "check code compared on every candidate line, crops widened along the line, lines left out below the last word",
+   "source": "synthetic",
+   "image": "images/s-code-one-letter-wrong.jpg",
+   "rotation": 0,
+   "mechanism": "12 words in capitals with a fingerprint and a check code written wrong by one letter (GSH TKM for GSH TPM): verified by its fingerprint, the check of the words must never become optional, whatever line or widened crop of the code is read (every line read as a code is compared with the seed).",
+   "level": "security",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "demonstration library of hallerseed.org",
+    "page": "p0369"
+   },
+   "expected": {
+    "words": [
+     "above",
+     "reunion",
+     "hard",
+     "hello",
+     "there",
+     "phrase",
+     "salad",
+     "swarm",
+     "box",
+     "route",
+     "trial",
+     "cancel"
+    ],
+    "verified": true,
+    "check_optional": false
+   }
   }
  ]
 }

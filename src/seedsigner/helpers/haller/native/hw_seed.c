@@ -200,12 +200,18 @@ static int inside(const double *q, double x, double y)
     return 1;
 }
 
+static double fmin_(double a, double b)
+{
+    return a < b ? a : b;
+}
+
 static double norm(double x, double y)
 {
     return __builtin_sqrt(x * x + y * y);
 }
 
-/* the crops of the line below the last word read (only where a word box was left out) */
+/* the crops of the line below the last word read: the lines left out of the reading just below it, then the lines at
+   code_line_steps line pitches below it (only where a word box was left out) */
 static int below_last_word(hw_ctx *ctx, const hw_seed_reading *r, hw_crop *out)
 {
     const hw_settings *s = ctx->s;
@@ -231,12 +237,53 @@ static int below_last_word(hw_ctx *ctx, const hw_seed_reading *r, hw_crop *out)
     double width = len;
     if (s->code_line_width * height > width)
         width = s->code_line_width * height;
+    int n = 0;
+    /* the lines left out of the reading just below the last word (0.5 to 3.5 heights below, beside it), nearest
+       first: a crop of each, centered on it */
+    const double down_len = norm(last[6] - last[0], last[7] - last[1]);
+    const double down[2] = {(last[6] - last[0]) / (down_len > 1e-6 ? down_len : 1e-6),
+                            (last[7] - last[1]) / (down_len > 1e-6 ? down_len : 1e-6)};
+    const double centre[2] = {(last[0] + last[2] + last[4] + last[6]) / 4, (last[1] + last[3] + last[5] + last[7]) / 4};
+    int near[2] = {-1, -1};
+    double gap[2] = {0.0, 0.0};
+    for (int i = 0; i < l->left; i++) {
+        const double vx = l->left_out[5 * i + 3] - centre[0], vy = l->left_out[5 * i + 4] - centre[1];
+        const double dd = vx * down[0] + vy * down[1], lat = vx * along[0] + vy * along[1];
+        if (dd < 0.5 * height || dd > 3.5 * height || (lat < 0 ? -lat : lat) > len / 2 + s->code_line_width * height)
+            continue;
+        for (int k = 0; k < 2; k++)
+            if (near[k] < 0 || dd < gap[k]) {
+                if (k == 0)
+                    near[1] = near[0], gap[1] = gap[0];
+                near[k] = i, gap[k] = dd;
+                break;
+            }
+    }
+    for (int k = 0; k < 2 && near[k] >= 0; k++) {
+        const int i = near[k];
+        const double length = l->left_out[5 * i + 1] > 2.0 ? l->left_out[5 * i + 1] : 2.0;
+        const double half = (length + 1.2) * height / 2, up = 0.75 * height;
+        const double cx = l->left_out[5 * i + 3], cy = l->left_out[5 * i + 4];
+        double q[8] = {cx - half * along[0] - up * down[0], cy - half * along[1] - up * down[1],
+                       cx + half * along[0] - up * down[0], cy + half * along[1] - up * down[1],
+                       cx + half * along[0] + up * down[0], cy + half * along[1] + up * down[1],
+                       cx - half * along[0] + up * down[0], cy - half * along[1] + up * down[1]};
+        int outside = 0;
+        for (int j = 0; j < 4; j++)
+            outside |= q[2 * j] < 0 || q[2 * j + 1] < 0 || q[2 * j] > ctx->pw || q[2 * j + 1] > ctx->ph;
+        if (outside)
+            continue;
+        if (hw_crop_reduced(ctx, 1, q, l->fill, &out[n].pixels, &out[n].h, &out[n].w))
+            return HW_FAIL;
+        out[n].framed = 1;
+        memcpy(out[n].quad, q, sizeof q);
+        out[n++].box = -1;
+    }
     const double tl[2] = {last[0] - 0.3 * height * along[0], last[1] - 0.3 * height * along[1]};
     const double reach = width + 0.6 * height;
     const double quad[8] = {tl[0], tl[1], tl[0] + reach * along[0], tl[1] + reach * along[1],
                             tl[0] + reach * along[0] + (last[6] - last[0]), tl[1] + reach * along[1] + (last[7] - last[1]),
                             last[6], last[7]};
-    int n = 0;
     for (int st = 0; st < s->code_line_steps_count; st++) {
         double q[8];
         for (int j = 0; j < 4; j++)
@@ -262,61 +309,190 @@ static int below_last_word(hw_ctx *ctx, const hw_seed_reading *r, hw_crop *out)
             continue;
         if (hw_crop_reduced(ctx, 1, q, l->fill, &out[n].pixels, &out[n].h, &out[n].w))
             return HW_FAIL;
+        out[n].framed = 1;
+        memcpy(out[n].quad, q, sizeof q);
         out[n++].box = -1;
     }
     return n;
 }
 
-/* the line of the check code read and compared with the seed: the code crops of the reading, then, for a verified
-   seed, the other candidate lines of the layout (the most likely code kept), else the first line below the last
-   word that reads as a code */
-static int attach_check_code(hw_ctx *ctx, hw_seed_reading *r)
+/*
+ * The crop c widened along its line by `before` and `after` heights of the crop (its frame on the photo, kept within
+ * the photo): 1 and the crop in *out, 0 when the photo leaves no room on either side, < 0 on error.
+ */
+static int widened(hw_ctx *ctx, const hw_crop *c, double before, double after, int fill, hw_crop *out)
 {
-    hw_code_check *best = NULL, c;
-    hw_crop **lists[2] = {r->code_crops, r->layout ? r->layout->code_more : NULL};
-    const int counts[2] = {r->ncode_crops, r->layout ? r->layout->codes_more : 0};
-    r->code_traces = 0;
-    for (int t = 0; t < 2 && !best; t++) {
-        if (t == 1 && !r->verified)
-            break;
-        for (int i = 0; i < counts[t]; i++) {
-            const int f = read_code(ctx, lists[t][i], &c);
-            if (f < 0)
-                return HW_FAIL;
-            r->code_traces += !f && c.llr >= 0.0;
-            if (f && (!best || c.llr > best->llr)) {
-                if (!best && !(best = hw_take(&ctx->search, sizeof c)))
-                    return HW_FAIL;
-                *best = c;
+    if (!c->framed)
+        return 0;
+    const double *q = c->quad;
+    const double len = norm(q[2] - q[0], q[3] - q[1]);
+    const double height = (norm(q[6] - q[0], q[7] - q[1]) + norm(q[4] - q[2], q[5] - q[3])) / 2;
+    if (len < 1 || height < 1)
+        return 0;
+    const double u[2] = {(q[2] - q[0]) / len, (q[3] - q[1]) / len};
+    /* the largest share of the widening on each side that keeps the corners of that side within the photo */
+    double share[2] = {1.0, 1.0};
+    const double grow[2] = {before * height, after * height};
+    for (int side = 0; side < 2; side++) {
+        const int corners[2][2] = {{0, 3}, {1, 2}};   /* top left and bottom left, top right and bottom right */
+        const double sign = side ? 1.0 : -1.0;
+        for (int k = 0; k < 2; k++) {
+            const int j = corners[side][k];
+            for (int d = 0; d < 2; d++) {
+                const double step = sign * grow[side] * u[d], limit = d ? ctx->ph : ctx->pw;
+                if (step < 0 && q[2 * j + d] + step < 0)
+                    share[side] = fmin_(share[side], q[2 * j + d] / -step);
+                if (step > 0 && q[2 * j + d] + step > limit)
+                    share[side] = fmin_(share[side], (limit - q[2 * j + d]) / step);
             }
         }
+        if (share[side] < 0)
+            share[side] = 0;
     }
-    if (!best) {
-        hw_crop below[8];
+    const double b = grow[0] * share[0], a = grow[1] * share[1];
+    if (b < 0.25 * grow[0] && a < 0.25 * grow[1])
+        return 0;
+    double w[8];
+    memcpy(w, q, sizeof w);
+    w[0] -= b * u[0], w[1] -= b * u[1], w[6] -= b * u[0], w[7] -= b * u[1];
+    w[2] += a * u[0], w[3] += a * u[1], w[4] += a * u[0], w[5] += a * u[1];
+    if (hw_crop_reduced(ctx, 1, w, fill, &out->pixels, &out->h, &out->w))
+        return HW_FAIL;
+    out->box = -1;
+    out->framed = 1;
+    memcpy(out->quad, w, sizeof w);
+    memcpy(out->margins, c->margins, sizeof out->margins);
+    return 1;
+}
+
+/* the readings of the code lines tried: the most likely one of the lines as found (best) and of the widened lines
+   (wide), and the first on which the code of the seed matches */
+typedef struct {
+    hw_code_check *best, *wide, *match;
+    int compared;                 /* readings compared with the seed */
+} code_choice;
+
+/*
+ * Reads `crop` as the line of the check code and compares the code read with the seed: 1 if read as a code, 0 if not,
+ * < 0 on error; *llr is the llr of the line. A reading on which the code of the seed reaches code_match_probability
+ * becomes ch->match; otherwise the reading of highest llr is kept in ch->best.
+ */
+static int try_code(hw_ctx *ctx, hw_seed_reading *r, hw_crop *crop, int wide, code_choice *ch, double *llr)
+{
+    hw_code_check c;
+    if (ch->compared >= ctx->s->code_max_compared) {
+        *llr = -__builtin_inf();
+        return 0;
+    }
+    const int f = read_code(ctx, crop, &c);
+    if (f < 0)
+        return HW_FAIL;
+    *llr = c.llr;
+    if (!f)
+        return 0;
+    if (check_code(ctx, &c, r->analysis.mnemonic, r->n))
+        return HW_FAIL;
+    ch->compared++;
+    if (c.status == 1) {
+        if (!(ch->match = hw_take(&ctx->search, sizeof c)))
+            return HW_FAIL;
+        *ch->match = c;
+    } else {
+        hw_code_check **kept = wide ? &ch->wide : &ch->best;
+        if (!*kept || c.llr > (*kept)->llr) {
+            if (!*kept && !(*kept = hw_take(&ctx->search, sizeof c)))
+                return HW_FAIL;
+            **kept = c;
+        }
+    }
+    return 1;
+}
+
+/*
+ * The line of the check code read and compared with the seed (verification mode). Lines tried, until the code of the
+ * seed matches on one of them: the lines of the code channel; for a seed verified by its fingerprint (the only one
+ * whose check may be skipped; the other lines cost a reading each), then (none read as a code) the lines of the other
+ * channels left out of the reading, then, widened along their line (a letter or a group of three cut off by the frame
+ * of the line), those read as a code or nearly so (llr >= code_widen_llr); then the lines below the last word and,
+ * for a verified seed, their widened crops. At most code_max_compared readings are compared with the seed: the code
+ * of a wrong seed has as many chances to match. Without a match, the reading of highest llr among the lines as found
+ * is kept, else among the widened lines, compared with the seed.
+ */
+static int attach_check_code(hw_ctx *ctx, hw_seed_reading *r)
+{
+    const hw_settings *s = ctx->s;
+    code_choice ch = {NULL, NULL, NULL, 0};
+    hw_crop **lists[2] = {r->code_crops, r->layout ? r->layout->code_more : NULL};
+    const int counts[2] = {r->ncode_crops, r->layout ? r->layout->codes_more : 0};
+    const int fill = r->layout ? r->layout->fill : ctx->fill;
+    /* the lines read, to be widened */
+    const int most = counts[0] + counts[1];
+    hw_crop **near = hw_take(&ctx->search, (size_t)(most + 1) * sizeof(hw_crop *));
+    int *read_as = hw_take(&ctx->search, (size_t)(most + 1) * sizeof(int));
+    if (!near || !read_as)
+        return HW_FAIL;
+    int nnear = 0;
+    r->code_traces = 0;
+    for (int t = 0; t < 2 && !ch.best && !ch.match && (t == 0 || r->verified); t++)
+        for (int i = 0; i < counts[t] && !ch.match; i++) {
+            double llr;
+            const int f = try_code(ctx, r, lists[t][i], 0, &ch, &llr);
+            if (f < 0)
+                return HW_FAIL;
+            r->code_traces += !f && llr >= 0.0;
+            if (f || llr >= s->code_widen_llr) {
+                read_as[nnear] = f;
+                near[nnear++] = lists[t][i];
+            }
+        }
+    /* the widened crops: on both sides by code_widen_both (a line read as a code: a letter cut off), and on each side
+       by code_widen_side (a line not read as a code: a group of three letters left out) */
+    const double sides[3][2] = {{s->code_widen_both, s->code_widen_both}, {s->code_widen_side, 0.0},
+                                {0.0, s->code_widen_side}};
+    for (int i = 0; i < nnear && r->verified && !ch.match; i++)
+        for (int v = 0; v < 3 && !ch.match; v++) {
+            if ((sides[v][0] <= 0 && sides[v][1] <= 0) || (read_as[i] && v > 0))
+                continue;
+            hw_crop *crop = hw_take(&ctx->search, sizeof(hw_crop));
+            if (!crop)
+                return HW_FAIL;
+            const int made = widened(ctx, near[i], sides[v][0], sides[v][1], fill, crop);
+            if (made < 0)
+                return HW_FAIL;
+            double llr;
+            if (made && try_code(ctx, r, crop, 1, &ch, &llr) < 0)
+                return HW_FAIL;
+        }
+    if (!ch.match) {
+        hw_crop below[10];   /* 2 left-out lines and at most 8 steps */
         const int n = below_last_word(ctx, r, below);
         if (n < 0)
             return HW_FAIL;
-        for (int i = 0; i < n && !best; i++) {
+        for (int i = 0; i < n && !ch.match; i++) {
             hw_crop *crop = hw_take(&ctx->search, sizeof(hw_crop));
             if (!crop)
                 return HW_FAIL;
             *crop = below[i];
-            const int f = read_code(ctx, crop, &c);
+            double llr;
+            const int f = try_code(ctx, r, crop, 0, &ch, &llr);
             if (f < 0)
                 return HW_FAIL;
-            r->code_traces += !f && c.llr >= 0.0;
-            if (f) {
-                if (!(best = hw_take(&ctx->search, sizeof c)))
+            r->code_traces += !f && llr >= 0.0;
+            for (int v = 0; v < 3 && r->verified && (f || llr >= s->code_widen_llr) && !ch.match; v++) {
+                if ((sides[v][0] <= 0 && sides[v][1] <= 0) || (f && v > 0))
+                    continue;
+                hw_crop *wide = hw_take(&ctx->search, sizeof(hw_crop));
+                if (!wide)
                     return HW_FAIL;
-                *best = c;
+                const int made = widened(ctx, crop, sides[v][0], sides[v][1], fill, wide);
+                if (made < 0)
+                    return HW_FAIL;
+                if (made && try_code(ctx, r, wide, 1, &ch, &llr) < 0)
+                    return HW_FAIL;
             }
         }
     }
-    if (!best)
-        return 0;
-    if (check_code(ctx, best, r->analysis.mnemonic, r->n))
-        return HW_FAIL;
-    r->code = best;
+    r->code = ch.match ? ch.match : ch.best ? ch.best : ch.wide;
     return 0;
 }
 

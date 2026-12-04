@@ -74,6 +74,54 @@
   "status": "VERIFIED",
   "words": "hip also lens borrow cigar hat math luxury claw head critic vanish"
  },
+ "s-code-clipped-height.jpg": {
+  "choices": "2222818276d5c67a",
+  "confirm": "770a1b11ddd89d43",
+  "images": "c3610bfec724308d",
+  "result": "9ba8e5fa5233d843",
+  "status": "VERIFIED",
+  "words": "ice employ find annual visit nothing still ethics skate loyal negative sadness sort remain artist level spend prevent switch giggle obtain fluid top science"
+ },
+ "s-code-first-letter-cut.jpg": {
+  "choices": "5c722570274d1e73",
+  "confirm": "3490ce35d313d167",
+  "images": "43e6d12ed5cd93c3",
+  "result": "8d7e9df54e589814",
+  "status": "VERIFIED",
+  "words": "diagram indoor waste endless parade sadness winter soul mountain obtain destroy recall"
+ },
+ "s-code-one-letter-wrong.jpg": {
+  "choices": "a39749d2bdabf3f2",
+  "confirm": "14faac71d1554b25",
+  "images": "30bc54c43cf1a905",
+  "result": "a822453e6dd73ea7",
+  "status": "VERIFIED",
+  "words": "above reunion hard hello there phrase salad swarm box route trial cancel"
+ },
+ "s-code-printed-label.jpg": {
+  "choices": "b81a436a8f417fa0",
+  "confirm": "7c7d6f26eb9e12b7",
+  "images": "4bf96a0ebbe939fe",
+  "result": "9aa40258c04e3224",
+  "status": "VERIFIED",
+  "words": "demand canvas cricket veteran eagle force dilemma beef digital story poverty salt"
+ },
+ "s-code-split-at-space.jpg": {
+  "choices": "1af1c89198968b18",
+  "confirm": "68944284e0afdc46",
+  "images": "3b3fb5709979e167",
+  "result": "9cf4c8c601110139",
+  "status": "VERIFIED",
+  "words": "approve soldier fossil bullet cram wild square march animal pole copper badge"
+ },
+ "s-code-under-last-word.jpg": {
+  "choices": "7b0dca7ab1b92323",
+  "confirm": "52910a0c27337cd0",
+  "images": "38a24a94fb6c79fc",
+  "result": "02ed0d015f4b9f19",
+  "status": "VERIFIED",
+  "words": "chuckle behave century demand cushion document evolve champion spider avocado spirit analyst aspect desert century call exotic latin spider addict cattle manual already spring"
+ },
  "s-fingerprint-after-last-word-2.jpg": {
   "choices": "5fce4a79abe69594",
   "confirm": "77ccd8d01d95fc60",

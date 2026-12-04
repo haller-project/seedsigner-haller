@@ -242,6 +242,8 @@ typedef struct hw_crop {
     int w, h;
     int box;                      /* -1: a crop of no frame kept */
     double margins[3];
+    int framed;                   /* 1: quad holds the corners of the crop on the photo (clockwise from top left) */
+    double quad[8];
 } hw_crop;
 
 #define HW_CROP_CAPACITY 4096

@@ -263,6 +263,7 @@ static int line_crops(hw_ctx *ctx, const hw_crop *c, int trim, hw_crop *out)
         out[1 + t].w = w;
         out[1 + t].h = rows > 0 ? rows : 0;
         out[1 + t].box = -1;
+        out[1 + t].framed = 0;
     }
     return 3;
 }

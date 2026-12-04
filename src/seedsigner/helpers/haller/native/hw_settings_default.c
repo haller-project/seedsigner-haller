@@ -380,6 +380,17 @@ const hw_settings hw_settings_default = {
      * them (codes found on the tuning pages of the check code: 1.97 heights at least, a code of 6 lowercase letters written
      * without a space; 2.0 lost that page) */
     .code_min_length = 1.6,
+    /* Lines of the code read again widened along their line, in heights of their crop, for a seed verified by its
+     * fingerprint, until the code of the seed matches on one of them: a line read as a code on both sides by
+     * code_widen_both (a letter cut off by the frame of the line); a line read nearly as a code
+     * (code_widen_llr <= llr < code_llr) on each side by code_widen_side (a group of three letters left out of the
+     * frame, the space between the groups having split it) */
+    .code_widen_both = 0.5,
+    .code_widen_side = 1.5,
+    .code_widen_llr = 0.0,
+    /* Readings of lines compared with the seed at most, per photo (each one a chance for the code of a wrong seed to
+     * match: the bound of a skipped check grows with their number) */
+    .code_max_compared = 12,
 
     /* ---------- checksum */
     .min_seed_probability = 0.5,

@@ -141,6 +141,7 @@ static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_cro
     if (done)
         return done;
     crop->box = -1;
+    crop->framed = 0;
     return hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, m) < 0 ? HW_FAIL : 0;
 }
 

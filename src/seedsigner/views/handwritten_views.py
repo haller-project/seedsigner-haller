@@ -232,7 +232,7 @@ class HandwrittenStatusView(View):
         from seedsigner.helpers.haller import LineState, Status
         reading = self.review.reading
         confidence = int(self.review.first.confidence)
-        rows = [(_("Words confidence"), "ok" if confidence == Status.HIGH else "bad",
+        rows = [(_("Confidence"), "ok" if confidence == Status.HIGH else "bad",
                  _(self.CONFIDENCE_VALUES[confidence]), False),
                 (_("Checksum"), "ok" if reading.checksum_valid else "bad",
                  # TRANSLATOR_NOTE: Inserts the number of words read (e.g. "12 words")
@@ -567,7 +567,7 @@ class HandwrittenFingerprintView(View):
                 # A fingerprint line was found but could not be read
                 text = _("For the words you confirmed: compare it with the fingerprint written with them.")
             else:
-                text = _("For the words you confirmed. Prefer the one your wallet showed; else write this one.")
+                text = _("Fingerprint of your seed. Write it near your words: it lets Haller verify them next time.")
             selected_menu_num = self.run_screen(
                 LargeIconStatusScreen,
                 title=_("Fingerprint"),
@@ -700,7 +700,10 @@ class HandwrittenWriteCodeView(View):
     never on an export screen nor in a QR code.
     """
     NEXT = ButtonOption("Next")
-    WARNING = _mft("Already a code on your card? It could not be read: check it and your words.")
+    # Shorter than the text of HandwrittenCheckCodeScreen: with the warning, both fit 240 x 240
+    # above the button only in three lines each
+    TEXT = _mft("Write it near your words: checking them is optional next time. Keep it secret.")
+    WARNING = _mft("Your backup already has a code? Haller could not read it. Check it and your words.")
 
     def run(self):
         from seedsigner.helpers import haller
@@ -708,6 +711,7 @@ class HandwrittenWriteCodeView(View):
         self.run_screen(
             HandwrittenCheckCodeScreen,
             code=haller.check_code(self.controller.storage.get_pending_seed().mnemonic_list),
+            text=self.TEXT,
             warning=self.WARNING,
             show_back_button=False,
             button_data=[self.NEXT],

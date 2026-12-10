@@ -79,9 +79,9 @@ check). It is shown on request only, never on an export screen nor in a QR code:
 it is as secret as the words. The same screen is offered once, right after the
 seed is loaded, when the user confirmed every word and no usable code was read:
 none on the page (`check_code` is `ABSENT`), or a line that may hold one, not
-read (`UNREADABLE`). It then carries a warning: "Already a code on your card?
-It could not be read: check it and your words." It is never offered after
-"Load seed" (the check skipped), nor when a code was read, matching or not
+read (`UNREADABLE`). It then carries a warning: "Your backup already has a
+code? Haller could not read it. Check it and your words." It is never
+offered after "Load seed" (the check skipped), nor when a code was read, matching or not
 (a code that does not match is a sign that something was misread, maybe a
 word).
 

@@ -76,7 +76,7 @@ class TestHandwritingFlowsV2(FlowTest):
         assert kwargs["title"] == "Scan result"
         assert kwargs["note"].startswith("Not verified")
         assert [state for _, state, _, _ in kwargs["checks"]] == ["ok", "ok", "none", "none"]
-        assert kwargs["checks"][0] == ("Words confidence", "ok", "High", False)
+        assert kwargs["checks"][0] == ("Confidence", "ok", "High", False)
         assert len(kwargs["button_data"]) == 1
         assert self.controller.storage.seeds[0].mnemonic_list == VALID_MNEMONIC
 
@@ -161,7 +161,7 @@ class TestHandwritingFlowsV2(FlowTest):
                      button_data_selection=hv.HandwrittenStatusView.LOAD),
         ] + self.finish_verified(code=False))
         kwargs = screens[0][2]
-        assert kwargs["checks"][0] == ("Words confidence", "bad", "Low", False)
+        assert kwargs["checks"][0] == ("Confidence", "bad", "Low", False)
         assert hv.HandwrittenStatusView.LOAD in kwargs["button_data"]
 
     def test_fingerprint_mismatch(self):

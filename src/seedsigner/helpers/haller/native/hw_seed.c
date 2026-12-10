@@ -1,6 +1,6 @@
 /*
  * Reading of a seed on the photo of the context: the search and reading of the words, a second search without the
- * words that may be scribbled over, the guards of a valid seed, the check of the fingerprint line and the check code
+ * words that may be scribbled over, the guards of a valid seed, the check of the fingerprint line and the Word Check Code
  * below the words.
  */
 #include "hw_read.h"
@@ -101,7 +101,7 @@ static int guard_roles(hw_ctx *ctx, hw_seed_reading *r)
     return more ? hw_analyze(ctx, r->words, r->n, r->doubtful, r->min_seed_probability, &r->analysis) : 0;
 }
 
-/* ---------- the check code: two parity symbols of the words, written as 6 letters below them ---------- */
+/* ---------- the Word Check Code: two parity symbols of the words, written as 6 letters below them ---------- */
 
 static const char CODE_LETTERS[] = "GHJKMNPQRSTUWXYZ";
 
@@ -373,7 +373,7 @@ typedef struct {
 } code_choice;
 
 /*
- * Reads `crop` as the line of the check code and compares the code read with the seed: 1 if read as a code, 0 if not,
+ * Reads `crop` as the line of the Word Check Code and compares the code read with the seed: 1 if read as a code, 0 if not,
  * < 0 on error; *llr is the llr of the line. A reading on which the code of the seed reaches code_match_probability
  * becomes ch->match; otherwise the reading of highest llr is kept in ch->best.
  */
@@ -409,7 +409,7 @@ static int try_code(hw_ctx *ctx, hw_seed_reading *r, hw_crop *crop, int wide, co
 }
 
 /*
- * The line of the check code read and compared with the seed (verification mode). Lines tried, until the code of the
+ * The line of the Word Check Code read and compared with the seed (verification mode). Lines tried, until the code of the
  * seed matches on one of them: the lines of the code channel; for a seed verified by its fingerprint (the only one
  * whose check may be skipped; the other lines cost a reading each), then (none read as a code) the lines of the other
  * channels left out of the reading, then, widened along their line (a letter or a group of three cut off by the frame

@@ -1,6 +1,6 @@
 """Flows of the handwritten seed screens on the engine Haller: result of the checks, the
-words checked one at a time (those pointed at by the check code or marked by the reader first), the check of the words
-offered (not required, "Load seed" selected) when checksum, fingerprint and check code all agree."""
+words checked one at a time (those pointed at by the Word Check Code or marked by the reader first), the check of the words
+offered (not required, "Load seed" selected) when checksum, fingerprint and Word Check Code all agree."""
 from dataclasses import replace
 
 # Must import test base before the Controller
@@ -116,7 +116,7 @@ class TestHandwritingFlowsV2(FlowTest):
         kwargs = screens[0][2]
         assert kwargs["title"] == "Scan result" and kwargs["note"] is None
         assert [state for _, state, _, _ in kwargs["checks"]] == ["ok", "ok", "ok", "ok"]
-        assert kwargs["checks"][3] == ("Check code", "ok", "RGN KXR", True)
+        assert kwargs["checks"][3] == ("Word Check", "ok", "RGN KXR", True)
         assert kwargs["button_data"][kwargs["selected_button"]] == hv.HandwrittenStatusView.LOAD
         assert self.controller.storage.seeds[0].mnemonic_list == VALID_MNEMONIC
 
@@ -190,7 +190,7 @@ class TestHandwritingFlowsV2(FlowTest):
         assert screens[0][2]["button_data"][0].button_label == "zoo"
 
     def test_code_suggestion_first(self):
-        """The word pointed at by the check code comes first, the code's word offered first if the reader had it."""
+        """The word pointed at by the Word Check Code comes first, the code's word offered first if the reader had it."""
         reading = stub_reading(VALID_MNEMONIC, doubtful={6: ["able"]}, code=LineState.MISMATCH, suggestions={6: "able"})
         screens = []
         self.run_sequence(self.scan_steps(reading) + [
@@ -201,7 +201,7 @@ class TestHandwritingFlowsV2(FlowTest):
         assert screens[0][2]["note"] == "Not verified. The code points at word 7: shown first."
         kwargs = screens[1][2]
         assert kwargs["button_data"][0].button_label == "able"
-        assert kwargs["note"] == "Suggested by the check code"
+        assert kwargs["note"] == "Suggested by the Word Check"
 
     def test_back_goes_to_the_previous_step(self):
         self.run_sequence(self.scan_steps(stub_reading(VALID_MNEMONIC)) + [

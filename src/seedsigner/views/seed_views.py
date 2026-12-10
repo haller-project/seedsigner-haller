@@ -645,7 +645,7 @@ class SeedOptionsView(View):
 class SeedBackupView(View):
     VIEW_WORDS = ButtonOption("View seed words")
     EXPORT_SEEDQR = ButtonOption("Export as SeedQR")
-    CHECK_CODE = ButtonOption("Check code")
+    CHECK_CODE = ButtonOption("Word Check Code")
 
     def __init__(self, seed: Seed):
         super().__init__()
@@ -659,7 +659,7 @@ class SeedBackupView(View):
         if self.seed.seedqr_supported:
             button_data.append(self.EXPORT_SEEDQR)
 
-        # The check code to write under the words (experimental), with the reading of written seeds
+        # The Word Check Code to write under the words (experimental), with the reading of written seeds
         if (self.settings.get_value(SettingsConstants.SETTING__HANDWRITTEN_SEEDS) == SettingsConstants.OPTION__ENABLED
                 and HandwrittenCheckCodeView.available(self.seed)):
             button_data.append(self.CHECK_CODE)

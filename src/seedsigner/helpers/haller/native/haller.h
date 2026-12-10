@@ -158,7 +158,7 @@ int haller_choices(haller_ctx *ctx, const haller_result *result, int position, h
 int haller_word_image(const uint8_t *gray, int width, int height, int stride, const haller_word *word,
                       uint8_t *out, int out_width, int out_height);
 
-/* EXPERIMENTAL, not part of BIP39: the check code of a mnemonic (draft "Mnemonic Check Code" 0.3.0), six capitals in
+/* EXPERIMENTAL, not part of BIP39: the Word Check Code (WCC) of a mnemonic (draft "Word Check Code" 0.3.0, formerly "Mnemonic Check Code"), six capitals in
  * two groups, "RGN KXR", for the user to write under the last word when backing up the seed. `words`: `count` BIP39
  * indices, 12 to 24 by 3 (the BIP39 checksum is not checked). The code is as secret as the words. */
 int haller_check_code(const uint16_t *words, int count, char out[8]);

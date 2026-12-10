@@ -439,14 +439,14 @@ static void on_stage(void *user, const char *name, int done, int total)
 /* ---------- the private state of a result ---------- */
 
 /* What haller_confirm needs beside the words: the flags of the reading that bound the confidence, the seed of the
-   check code read. Copied in haller_result.state. */
+   Word Check Code read. Copied in haller_result.state. */
 typedef struct {
     uint32_t magic;
     uint32_t doubtful;            /* positions whose crop may miss part of the word: uncertain unless confirmed */
     uint32_t fit_low;             /* positions read where the reader sees no BIP39 word (fit below WORD_FIT_LOW) */
     uint8_t verified, mismatch, incoherent, cut_across, ambiguous, code_match;
     double min_seed_probability;
-    uint16_t code_checked[HALLER_MAX_WORDS];   /* the seed the check code read matches */
+    uint16_t code_checked[HALLER_MAX_WORDS];   /* the seed the Word Check Code read matches */
     uint16_t verified_seed[HALLER_MAX_WORDS];  /* the seed verified by the fingerprint, if verified */
 } state;
 
@@ -579,7 +579,7 @@ static int finish(haller_ctx *c, haller_result *r)
     r->confidence = levels[unverified];
     if (verified)
         r->caveat = HALLER_CAVEAT_NONE;
-    /* the review may be skipped when the checksum passes, the seed is verified and the check code read matches it */
+    /* the review may be skipped when the checksum passes, the seed is verified and the Word Check Code read matches it */
     int same_code = st.code_match && status != 0 && verified;
     for (int k = 0; k < n && same_code; k++)
         same_code = st.code_checked[k] == mnemonic[k];
@@ -665,7 +665,7 @@ static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
     }
 }
 
-/* the fingerprint line and the check code line of the reading */
+/* the fingerprint line and the Word Check Code line of the reading */
 static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_result *r, state *st)
 {
     r->fingerprint = !s->fingerprint && !s->check ? HALLER_LINE_ABSENT
@@ -683,7 +683,7 @@ static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
             for (int i = 0; i < s->code->npositions; i++)
                 r->suggestion[s->code->positions[i]] = (uint16_t)s->code->suggestion[s->code->positions[i]];
     } else if (ctx->settings.check_code && s->code_traces) {
-        /* a line at least as likely a check code as other text, not read as one */
+        /* a line at least as likely a Word Check Code as other text, not read as one */
         r->check_code = HALLER_LINE_UNREADABLE;
     }
 }

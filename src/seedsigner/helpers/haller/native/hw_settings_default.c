@@ -16,7 +16,7 @@ const hw_settings hw_settings_default = {
     .min_kernel_pixels = 2,
 
     /* ---------- channels of a reassigned detector */
-    /* Decoding of the line channels (fingerprint, check code, text outside the list), as the words
+    /* Decoding of the line channels (fingerprint, Word Check Code, text outside the list), as the words
      * : kernels of fewer output pixels are noise */
     .line_kernel_pixels = 12,
     /* a word box whose kernel lies on a line channel on more than this share belongs to it */
@@ -360,7 +360,7 @@ const hw_settings hw_settings_default = {
     .shifts = 1,
     .shift_prior = 0.05,
 
-    /* ---------- check code */
+    /* ---------- Word Check Code */
     /* Probability of the code of a seed given the line, among the 2^24 codes, above which it matches: above 0.5, at
      * most one code can match. */
     .code_match_probability = 0.5,
@@ -369,7 +369,7 @@ const hw_settings hw_settings_default = {
      * CODE_OTHER_TEXT_PENALTY (set on the tuning pages). */
     .code_llr = 10.0,
     .code_other_text_penalty = 25.0,
-    /* Read the check code written below the words: False leaves every reading as it was */
+    /* Read the Word Check Code written below the words: False leaves every reading as it was */
     .check_code = 1,
     /* Lines tried below the last word, at these multiples of the line pitch */
     .code_line_steps = {1.0, 1.4},

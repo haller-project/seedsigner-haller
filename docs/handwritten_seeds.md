@@ -37,7 +37,7 @@ used.
 3. Result ("Scan result"): one row per check, each passed (green), failed
    (red) or with nothing to check (gray): **Checksum** (the number of words),
    **Fingerprint** (the fingerprint written with the words, see
-   [Trust in a reading](#trust-in-a-reading)) and **Check code** (the code of
+   [Trust in a reading](#trust-in-a-reading)) and **Word Check** (the Word Check Code, WCC: the code of
    six letters written below the last word, experimental, see
    `haller.check_code`). Below them, the confidence of the reader
    (`Reading.confidence`), in gray and for information only (it decides
@@ -45,14 +45,14 @@ used.
    when the fingerprint written with the words is read and matches them;
    otherwise "Not verified", with what happened (no fingerprint, a
    fingerprint that does not match, the card at the edge of the photo, two
-   possible orders, the word pointed at by the check code), or "Not a valid
+   possible orders, the word pointed at by the Word Check Code), or "Not a valid
    seed" when the checksum fails.
 4. Check of the words, one word per screen: its photographed crop, as large
    as the screen allows, and the readings of the reader
    (`Reading.choices(k)`), the most likely one selected, so that one click
    confirms it (`Reading.confirm(k, word)`) and shows the next word; "Other
    word" gives the other readings, then the keyboard. The words pointed at by
-   the check code come first (the code's word offered first when the reader
+   the Word Check Code come first (the code's word offered first when the reader
    had it among its readings), then the words the reader is unsure of
    (marked "Unsure"), then the others, in order (`Reading.review_order`).
    The left key goes back one word. Every word is checked, verified seed or
@@ -70,8 +70,8 @@ used.
    not match, it is quoted and every word is to compare with the paper.
 6. The seed then goes to the standard flow (fingerprint, passphrase).
 
-Writing the check code (experimental): with handwritten seeds enabled, Seed
-options → Backup seed → "Check code" shows the code of the seed loaded
+Writing the Word Check Code (experimental): with handwritten seeds enabled, Seed
+options → Backup seed → "Word Check Code" shows the code of the seed loaded
 (`haller.check_code(words)`, 12 to 24 English words), two groups of three
 capitals to write with the words: the reader finds it anywhere on the page, and
 when it matches, the next reading confirms every word at once (no word-by-word
@@ -159,7 +159,7 @@ numbers that disagree, a word read where the reader sees no BIP39 word, no
 fingerprint), `checksum_valid`, `words`, `doubtful`, `confirmed`, `images`
 (the crop of each word, in memory only), `fingerprint` and
 `fingerprint_text`, `check_code` and `check_code_text`, `suggestions` (words
-the check code read would correct), `review_optional` and `review_order`.
+the Word Check Code read would correct), `review_optional` and `review_order`.
 `Reading.choices(k)` gives the readings of word `k` compatible with the
 other confirmed words; `Reading.confirm(k, word)` returns a new `Reading`,
 computed from the candidates kept (30 per word) without reading the photo
@@ -246,7 +246,7 @@ detector is a small fully convolutional network (U-Net, 16-bit integer
 arithmetic as the reader) on the photo reduced to 288 x 384 pixels. Its 11
 output maps, at half that resolution, are assigned by the manifest of the
 weights (`detector_channels`): handwritten word, line number, card,
-fingerprint line, check code line, other text, crossed-out word, height of
+fingerprint line, Word Check Code line, other text, crossed-out word, height of
 the boxes, card kernel, link from a number to its word, cut. It puts no box on
 printed text. The search of the words (`hw_search.c`, `hw_layout.c`,
 `hw_numbers.c`, `hw_find.c`, `hw_words.c`):
@@ -257,7 +257,7 @@ printed text. The search of the words (`hw_search.c`, `hw_layout.c`,
    `min_group_words`, is a blank card or noise), and counts the words of a
    document by its numbers when they are read; a document cut by the frame of
    the photo comes after a whole one;
-3. sets aside the boxes that lie on a line channel (fingerprint, check code,
+3. sets aside the boxes that lie on a line channel (fingerprint, Word Check Code,
    other text) for more than half of their kernel (`cover_share`);
 4. groups the words into lines, columns and grids; each word is placed in the
    slot of its number, and a word written off the line of its number goes to
@@ -355,10 +355,10 @@ search (`first_search_checks`).
   screen says that the fingerprint read does not match these words, and the
   level is `LOW` (caveat `FINGERPRINT_MISMATCH`).
 
-### Check code
+### Word Check Code
 
-The check code (experimental, not part of BIP39) is six capitals in two
-groups, written below the last word. The detector marks it on its check code
+The Word Check Code (experimental, not part of BIP39) is six capitals in two
+groups, written below the last word. The detector marks it on its Word Check Code
 channel, and the lines at 1 and 1.4 line pitches below the last word are
 tried (`code_line_steps`). A line is read as a code when its likelihood as a
 code exceeds by 10 (`code_llr`) those of its best BIP39 word, of a
@@ -403,7 +403,7 @@ bench and on the real photos, the measured share was at or above the
 announced one. The level does not change the reading itself.
 
 The review may be skipped (`review_optional`) only when the checksum passes,
-the seed is verified and the check code read matches the same seed.
+the seed is verified and the Word Check Code read matches the same seed.
 
 After a seed is loaded without being verified, SeedSigner shows its
 fingerprint, that of the words alone, to be written next to them:
@@ -461,16 +461,16 @@ Python fallback.
 |---|---|
 | `haller.h`, `haller.c` | public API and entry point: model on the weights blob, context on the memory of the caller, `haller_read`, `haller_confirm`, `haller_choices`, `haller_word_image`, `haller_check_code`; trust level, caveat and review order (`finish`) |
 | `handwriting.c` | integer networks (reader and detector), log-softmax, dictionary decoding, connected components, CTC lattice of a fingerprint line, beam over the seeds and BIP39 checksum, resampling |
-| `harness.c` | numeric and geometric functions of the reading: crops and homography, ink columns, line numbers, analysis of the seeds, grouping of the boxes into lines and columns, links of the numbers, check code (encoding and decoding) |
-| `hw_read.c` | outputs of the networks on a crop, kept once per crop for a photo; reading of a line as a fingerprint or a check code |
+| `harness.c` | numeric and geometric functions of the reading: crops and homography, ink columns, line numbers, analysis of the seeds, grouping of the boxes into lines and columns, links of the numbers, Word Check Code (encoding and decoding) |
+| `hw_read.c` | outputs of the networks on a crop, kept once per crop for a photo; reading of a line as a fingerprint or a Word Check Code |
 | `hw_search.c` | boxes of the detector maps, detection of the document, detection again on its region |
 | `hw_layout.c` | lines, columns and grids of the boxes |
 | `hw_numbers.c` | line numbers: slots anchored on the numbers, reading orders, reading of a number |
-| `hw_find.c` | lines tried as the fingerprint or the check code |
+| `hw_find.c` | lines tried as the fingerprint or the Word Check Code |
 | `hw_words.c` | search of the words: documents, layout, fingerprint and code lines, numbers read |
 | `hw_reading.c` | reading of the words of a layout and analysis of the seed |
 | `hw_verify.c` | reading of the fingerprint line and its check against the most probable valid seeds, within the budget of the photo |
-| `hw_seed.c` | guards of a valid seed, check code below the words, trust, the searches of a photo |
+| `hw_seed.c` | guards of a valid seed, Word Check Code below the words, trust, the searches of a photo |
 | `hw_bip39.c` | the English BIP39 word list, as a static table |
 | `hw_settings_default.c` | every threshold of the reading, with its reason |
 | `hw_math.c`, `hw_exp.c`, `hw_log.c`, `hw_hypot.c`, `hw_atan2.c`, `hw_sin.c`, `hw_cos.c` | mathematical functions with the same bits on every machine (CORE-MATH, musl, fdlibm, ARM optimized routines) |
@@ -803,7 +803,7 @@ a fingerprint line took the same time as before.
 
 The words are read by Haller-2, the second version of the Haller word
 recognizer. A single multitask reader reads the words, the line numbers, the
-fingerprint line and the check code; it replaces the two word networks and
+fingerprint line and the Word Check Code; it replaces the two word networks and
 the fingerprint network of Haller-1. Its output has 38 classes: the CTC
 blank, the letters, the digits and a space class (37) between two written
 tokens, so that a line number and its word can be read in one strip.
@@ -819,8 +819,8 @@ it was packed from:
 | Weights | Role | SHA-256 |
 |---|---|---|
 | `haller-2.bin` | the blob read by the engine | `a073ef30ea0abab6ac7ddbe33631238f409d203fbd1790a809cd2fb6a9d08b17` |
-| `haller-2-reader.npz` (source) | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, check code | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
-| `haller-2-detector.npz` (source) | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): word, line number, card, fingerprint, check code, other text, crossed-out word, height, card kernel, link and cut maps (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
+| `haller-2-reader.npz` (source) | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, Word Check Code | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
+| `haller-2-detector.npz` (source) | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): word, line number, card, fingerprint, Word Check Code, other text, crossed-out word, height, card kernel, link and cut maps (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
 
 The blob is written from the weights of the training by:
 
@@ -834,9 +834,9 @@ The reader was first trained from scratch on 1.2 million synthetic and public
 strips: multitask strips (numbered words, fingerprints with or without a
 prefix, words alone; handwriting fonts, NIST SD19 and composed fonts), GNHK
 words, cursive fonts and Emuru. It was then fine-tuned for 2 epochs of 1.2
-million strips with 12 % strips of the 6-letter check code (filtered letter by
+million strips with 12 % strips of the 6-letter Word Check Code (filtered letter by
 letter), a learning rate of 1e-4 and the batch normalization frozen, so that
-it also reads the check code below the words.
+it also reads the Word Check Code below the words.
 
 They are produced, from scratch and reproducibly, by the separate
 [Haller](https://github.com/haller-project/haller) repository (branch
@@ -881,7 +881,7 @@ Training data of these weights:
 ## Limits and threat model
 
 - A reading can be wrong even with a valid checksum: the review against the
-  paper is not optional, except when checksum, fingerprint and check code all
+  paper is not optional, except when checksum, fingerprint and Word Check Code all
   agree (`review_optional`).
 - The photo shows the whole seed to the camera. SeedSigner keeps it in memory
   only, like the frames of a SeedQR scan, and has no network.

@@ -339,7 +339,7 @@ int hw_split_at_numbers(const double *words, const int64_t *pixels, int nw, cons
                         double same_line, int32_t *src, double *spans, int64_t *out_pixels, int32_t *tmp);
 
 /*
- * Check code of a seed, Reed-Solomon over GF(2^12) (x^12 + x^6 + x^4 + x + 1), message: version tag, number of words,
+ * Word Check Code of a seed, Reed-Solomon over GF(2^12) (x^12 + x^6 + x^4 + x + 1), message: version tag, number of words,
  * word indices: hw_cc_parity (r parity symbols), hw_cc_decode (correction mode: the unique codeword
  * differing on the erased positions and at most (r - f) / 2 other symbols, whose words pass the BIP39 checksum;
  * returns 1 with its indices, symbols and the word positions changed, 0 if none or several). All return -1 for

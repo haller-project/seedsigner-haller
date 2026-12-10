@@ -312,7 +312,7 @@ def _reading(e: Engine, r: _native.Result, images: tuple) -> Reading:
 
 def check_code(words: Sequence[str]) -> str:
     """
-        EXPERIMENTAL, not part of BIP39: the check code of a mnemonic (draft "Mnemonic Check Code" 0.3.0), six capitals
+        EXPERIMENTAL, not part of BIP39: the Word Check Code (WCC) of a mnemonic (draft "Word Check Code" 0.3.0, formerly "Mnemonic Check Code"), six capitals
         in two groups ("RGN KXR"), for the user to write under the last word when backing up the seed. `words`: 12 to
         24 English BIP39 words, by 3; the checksum is not checked. The weights are not loaded. The code is as secret as
         the words. HallerError for another number of words or a word outside the list.
@@ -324,7 +324,7 @@ def check_code(words: Sequence[str]) -> str:
     out = ctypes.create_string_buffer(8)
     error = lib.haller_check_code((ctypes.c_uint16 * len(indices))(*indices), len(indices), out)
     if error:
-        raise HallerError(f"{lib.haller_error_text(error).decode()}: a check code needs 12 to 24 words, by 3")
+        raise HallerError(f"{lib.haller_error_text(error).decode()}: a Word Check Code needs 12 to 24 words, by 3")
     return out.value.decode()
 
 

@@ -70,7 +70,7 @@ def stub_reading(words: list[str], doubtful: dict[int, list[str]] = None, verifi
                  level: Status = None, image: Image.Image = None) -> StubReading:
     """
         The reading of `words`: `doubtful` maps the positions marked "Unsure" to their other readings, `verified` a
-        seed whose fingerprint matched, `code` the state of the line of the check code and `suggestions` the words
+        seed whose fingerprint matched, `code` the state of the line of the Word Check Code and `suggestions` the words
         that the code would correct.
     """
     doubtful = doubtful or {}

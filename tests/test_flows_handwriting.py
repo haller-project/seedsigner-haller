@@ -501,7 +501,7 @@ class TestHandwrittenReadingScreen(HandwrittenScreenTestBase):
             ("Reading the fingerprint", "4"),
             ("12 lines found", "Reading the words", "5/12", (4, 12, "humor")),
             ("Re-reading unclear words", (4, 12, "humor")),
-            "Reading the check code",
+            "Reading the Word Check",
         ]
 
 

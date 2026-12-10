@@ -140,7 +140,7 @@ class Bench(Engine):
             "valid", "uncertain", "invalid", or "not_found"), count, words (the words), verified, fp and fingerprint_text (the
             fingerprint line), level (Status, 1 to 4), confidence (the level without the fingerprint), conf
             (probability of the seed), pmin (least probability of a word), uncertain, review_optional (review
-            optional), code (the check code line), seeds_compared (seeds whose fingerprint was computed).
+            optional), code (the Word Check Code line), seeds_compared (seeds whose fingerprint was computed).
         """
         reading, r = self.read(photo)
         out = dict(seeds_compared=self.fingerprints)

@@ -2356,7 +2356,7 @@ int hw_split_at_numbers(const double *words, const int64_t *pixels, int nw, cons
 }
 
 
-/* ---------- checkcode: the check code of a seed (Reed-Solomon over GF(2^12)) ---------- */
+/* ---------- checkcode: the Word Check Code of a seed (Reed-Solomon over GF(2^12)) ---------- */
 
 #define CC_Q 4096
 #define CC_POLY 0x1053

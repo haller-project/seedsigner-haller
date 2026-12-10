@@ -1,6 +1,6 @@
 /*
- * The lines tried as the fingerprint or the check code, and the judge that reads a crop to accept or reject them:
- * among the lines of the layout, among the lines of a channel of the detector, and the check code at the end of a
+ * The lines tried as the fingerprint or the Word Check Code, and the judge that reads a crop to accept or reject them:
+ * among the lines of the layout, among the lines of a channel of the detector, and the Word Check Code at the end of a
  * column.
  */
 #include "hw_read.h"
@@ -51,7 +51,7 @@ int hw_judge_margin(hw_ctx *ctx, const hw_crop *c)
     return found && llr >= ctx->s->loose_fingerprint_llr;
 }
 
-/* 1 if the crop reads as the check code (never when check_code is off), 0 if not, < 0 on error */
+/* 1 if the crop reads as the Word Check Code (never when check_code is off), 0 if not, < 0 on error */
 int hw_judge_code(hw_ctx *ctx, const hw_crop *c)
 {
     step(ctx, ctx->s->word_cost);
@@ -950,9 +950,9 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
     return 0;
 }
 
-/* ---------- the check code among the lines ---------- */
+/* ---------- the Word Check Code among the lines ---------- */
 
-/* the check code as one of the last two lines of a column, when the count is one or two words over a valid count
+/* the Word Check Code as one of the last two lines of a column, when the count is one or two words over a valid count
    and the columns left keep equal lengths: 1 with the columns without the line read as the code (*line, *crop), 0 if
    unchanged, < 0 on error */
 int hw_code_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int count, hw_cols *out, int *line,

@@ -1,4 +1,4 @@
-"""The check code of a loaded seed (experimental, helpers.haller.check_code): the vectors of the draft "Mnemonic Check
+"""The Word Check Code of a loaded seed (experimental, helpers.haller.check_code): the vectors of the draft "Mnemonic Check
 Code" 0.3.0, and the screen offered in the backup options when the reading of written seeds is enabled."""
 import json
 import os

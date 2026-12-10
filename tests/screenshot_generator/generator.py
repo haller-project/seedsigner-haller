@@ -140,10 +140,10 @@ handwritten_review_fingerprint = handwritten_review(verified=True, fingerprint_t
 handwritten_review_low = handwritten_review(doubtful={k: ["form"] for k in range(12)}, level=Status.LOW)
 handwritten_review_fingerprint_mismatch = handwritten_review(doubtful={k: ["form"] for k in range(12)}, level=Status.LOW,
                                                              fingerprint=LineState.MISMATCH, fingerprint_text="73c5da0a")
-# Checksum, fingerprint and check code all agree: checking the words is offered
+# Checksum, fingerprint and Word Check Code all agree: checking the words is offered
 handwritten_review_optional = handwritten_review(verified=True, fingerprint_text=_fingerprint_12, code=LineState.MATCH,
                                                  code_text="SJZ GJX")
-# A check code that does not match the words read, and the word it would correct
+# A Word Check Code that does not match the words read, and the word it would correct
 handwritten_review_code_suggestion = handwritten_review(doubtful={6: ["artist"]}, code=LineState.MISMATCH, code_text="SJZ GJK",
                                                         suggestions={6: "artist"})
 # The fingerprint screens show that of the pending seed (seed_24_w_passphrase, words alone)

@@ -1,10 +1,10 @@
 /*
  * Context of the reading of a seed (hw_read.h): the outputs of the networks on a crop, kept once per crop for the
- * reading of a photo, and the reading of a line as a fingerprint or a check code.
+ * reading of a photo, and the reading of a line as a fingerprint or a Word Check Code.
  */
 #include "hw_read.h"
 
-/* ---------- tables of the CTC lattices of the fingerprint and of the check code ---------- */
+/* ---------- tables of the CTC lattices of the fingerprint and of the Word Check Code ---------- */
 
 /* class of the reader of a character a-z or 0-9 */
 static int class_of(char c)
@@ -12,7 +12,7 @@ static int class_of(char c)
     return c >= 'a' && c <= 'z' ? 1 + (c - 'a') : HW_FIRST_DIGIT + (c - '0');
 }
 
-/* prefixes allowed before a fingerprint and before a check code, and the 16 symbols of each */
+/* prefixes allowed before a fingerprint and before a Word Check Code, and the 16 symbols of each */
 static const char *const FP_PREFIXES[] = {"", "fp", "xfp", "mfp", "fingerprint"};
 static const char *const CODE_PREFIXES[] = {"", "code", "checkcode", "check", "cc", "mcc"};
 static const char FP_SYMBOLS[] = "0123456789abcdef";
@@ -64,7 +64,7 @@ static void ensure_tables(void)
     }
 }
 
-/* the tables of the fingerprint lattice of `length` digits (7, 8 or 9), or of the check code (length 6) */
+/* the tables of the fingerprint lattice of `length` digits (7, 8 or 9), or of the Word Check Code (length 6) */
 const hw_lattice_tables *hw_lattice(int length)
 {
     ensure_tables();

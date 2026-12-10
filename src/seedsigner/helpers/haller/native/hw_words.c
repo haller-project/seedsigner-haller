@@ -1166,7 +1166,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     int code_line = -1;
     hw_crop *code_crop = NULL;
     if (g < 0 && !anchored && !hw_valid_count(ctx, count)) {
-        /* a check code written below the last word: one of the last two lines of a column read as the code */
+        /* a Word Check Code written below the last word: one of the last two lines of a column read as the code */
         hw_cols kept;
         const int c = hw_code_among_lines(ctx, d, &columns, count, &kept, &code_line, &code_crop);
         if (c < 0)
@@ -1225,7 +1225,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
                 return HW_FAIL;
         }
         if (!found.crop && d->cards) {
-            /* on a card, the fingerprint under the check code may be seen by the other-text channel only */
+            /* on a card, the fingerprint under the Word Check Code may be seen by the other-text channel only */
             const double (*one)[3] = (const double (*)[3])s->fingerprint_crops;
             if (hw_channel_fingerprint(ctx, d, g, &columns, 0, HW_LINE_OTHER_TEXT, one, 1, 0, &found))
                 return HW_FAIL;
@@ -1419,7 +1419,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     memcpy(out->cut_after, cut.after, sizeof cut.after);
     out->merged = merged;
     out->fill = ctx->fill;
-    /* lines of the check code channel on the document, longest first, and their crops */
+    /* lines of the Word Check Code channel on the document, longest first, and their crops */
     const hw_ids *code = &d->lines[HW_LINE_CODE];
     hw_ids codes = hw_ids_take(ctx, code->n);
     if (codes.n < 0)

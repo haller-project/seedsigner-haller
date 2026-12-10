@@ -484,7 +484,7 @@ static void run(input *in)
 
 #ifdef HW_FUZZ_LINE
 /* hw_read.c: memo of the crops (lookups, memory exhausted), Decoder.scores, fingerprint margins (line_llr) and the
-   reading of a check code, on outputs of the reader given for random crops (tools/hw_inject.c) and a dictionary of 1 to
+   reading of a Word Check Code, on outputs of the reader given for random crops (tools/hw_inject.c) and a dictionary of 1 to
    40 random words of 1 to 8 letters with their abbreviated forms */
 static void run(input *in)
 {
@@ -733,7 +733,7 @@ static int host_fingerprint(const char *mnemonic, size_t length, uint8_t out[4],
 }
 
 /*
- * haller.h end to end (detector, search, reading, fingerprint and check code, haller_confirm, haller_choices,
+ * haller.h end to end (detector, search, reading, fingerprint and Word Check Code, haller_confirm, haller_choices,
  * haller_word_image) with the weights of HW_FUZZ_BLOB. Input: width and height (2 bytes each, 16 to 1 024), extra
  * stride (1 byte), 8 bytes for the corrections, then the gray pixels row by row (the input repeated when short, so
  * that a seed corpus of pages scaled down keeps its content: fuzz/corpus_haller.py).

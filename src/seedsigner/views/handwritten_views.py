@@ -3,14 +3,14 @@ Loads a seed from a photo of its handwritten words: a SeedSigner 12-word or 24-w
 seed card, or a free list of words.
 
 Flow: photo (HandwrittenScanView), reading (HandwrittenReadView),
-result (HandwrittenStatusView: checksum, fingerprint written with the words, check code
+result (HandwrittenStatusView: checksum, fingerprint written with the words, Word Check Code
 below the last word, and the confidence of the reader for information), check of the
-words (HandwrittenCheckView: one word at a time, the words pointed at by the check code
+words (HandwrittenCheckView: one word at a time, the words pointed at by the Word Check Code
 or marked by the reader first), then, when the seed was not verified by its
 fingerprint, its fingerprint (HandwrittenFingerprintView), when every word was confirmed
-and the page shows no trace of a check code, the code to write under the last word
+and the page shows no trace of a Word Check Code, the code to write under the last word
 (HandwrittenWriteCodeView), and the standard SeedFinalizeView. Checking the words is
-always required, except when the checksum, the fingerprint and the check code all agree
+always required, except when the checksum, the fingerprint and the Word Check Code all agree
 (`Reading.review_optional`): it is then offered.
 
 The reading is the engine Haller, behind `seedsigner.helpers.haller` (one call,
@@ -54,7 +54,7 @@ class HandwrittenReview:
     def order(self) -> tuple:
         """
         Positions in the order they are checked, set by the reading: the words pointed
-        at by the check code, then the words the reader is unsure of, then the others.
+        at by the Word Check Code, then the words the reader is unsure of, then the others.
         """
         return self.first.review_order
 
@@ -199,11 +199,11 @@ class HandwrittenReadFailedView(View):
 class HandwrittenStatusView(View):
     """
     Result of the reading: a neutral title, one row per check
-    (checksum, fingerprint written with the words, check code below the last word), the
+    (checksum, fingerprint written with the words, Word Check Code below the last word), the
     confidence of the reader, for information only and left out when every check
     passes, and a line in the color of the state (verified, not verified, not a valid
     seed).
-    The words are then checked, unless the checksum, the fingerprint and the check code
+    The words are then checked, unless the checksum, the fingerprint and the Word Check Code
     all agree (`reading.review_optional`): loading the seed is then the button selected,
     checking the words the other one.
     """
@@ -249,13 +249,13 @@ class HandwrittenStatusView(View):
         else:
             rows.append((_("Fingerprint"), "none", _("not found"), False))
         if reading.check_code is LineState.MATCH:
-            rows.append((_("Check code"), "ok", reading.check_code_text, True))
+            rows.append((_("Word Check"), "ok", reading.check_code_text, True))
         elif reading.check_code is LineState.MISMATCH:
-            rows.append((_("Check code"), "bad", reading.check_code_text, True))
+            rows.append((_("Word Check"), "bad", reading.check_code_text, True))
         elif reading.check_code is LineState.UNREADABLE:
-            rows.append((_("Check code"), "none", _("unreadable"), False))
+            rows.append((_("Word Check"), "none", _("unreadable"), False))
         else:
-            rows.append((_("Check code"), "none", _("not found"), False))
+            rows.append((_("Word Check"), "none", _("not found"), False))
         return rows
 
 
@@ -273,7 +273,7 @@ class HandwrittenStatusView(View):
                 return _("Verified, but the code does not match: check each word."), GUIConstants.SUCCESS_COLOR
             return _("Verified by the fingerprint. Still check each word."), GUIConstants.SUCCESS_COLOR
         if code_mismatch and reading.suggestions:
-            # TRANSLATOR_NOTE: Inserts the number of the word pointed at by the check code (e.g. "7")
+            # TRANSLATOR_NOTE: Inserts the number of the word pointed at by the Word Check Code (e.g. "7")
             text = _("Not verified. The code points at word {}: shown first.").format(min(reading.suggestions) + 1)
         elif reading.caveat is Caveat.FINGERPRINT_MISMATCH or self.review.first.verified:
             text = _("Not verified: a word or a digit may be misread.")
@@ -378,7 +378,7 @@ def confirm_word(review: HandwrittenReview, k: int, word: str):
 def word_options(review: HandwrittenReview, k: int) -> list[str]:
     """
     The readings proposed for word k, most likely first, with the word suggested by
-    the check code: first if the reader had it among its readings, else second. A
+    the Word Check Code: first if the reader had it among its readings, else second. A
     word already confirmed comes first.
     """
     reading = review.reading
@@ -442,7 +442,7 @@ class HandwrittenCheckView(View):
             position=_("Word {} of {}").format(k + 1, len(reading.words)),
             flag=_("Unsure") if flagged else None,
             word_image=reading.images[k],
-            note=_("Suggested by the check code") if reading.suggestions.get(k) in shown else None,
+            note=_("Suggested by the Word Check") if reading.suggestions.get(k) in shown else None,
             button_data=button_data,
         )
         if selected_menu_num == RET_CODE__BACK_BUTTON:
@@ -670,7 +670,7 @@ class HandwrittenInvalidView(View):
 
 class HandwrittenCheckCodeView(View):
     """
-    The check code of a seed (experimental: helpers.haller.check_code), shown only on
+    The Word Check Code of a seed (experimental: helpers.haller.check_code), shown only on
     request from the backup options. Like the words, it is never shown on an export screen
     nor in a QR code.
     """
@@ -680,7 +680,7 @@ class HandwrittenCheckCodeView(View):
 
     @staticmethod
     def available(seed: Seed) -> bool:
-        """ A check code is defined for 12 to 24 English words. """
+        """ A Word Check Code is defined for 12 to 24 English words. """
         return (seed.wordlist_language_code == SettingsConstants.WORDLIST_LANGUAGE__ENGLISH
                 and len(seed.mnemonic_list) in (12, 15, 18, 21, 24))
 

@@ -251,7 +251,7 @@ class HandwrittenReadingScreen(BaseTopNavScreen):
         "WORDS": _mft("Reading the words"),
         "REREAD": _mft("Re-reading unclear words"),
         "FINGERPRINT": _mft("Reading the fingerprint"),
-        "CODE": _mft("Reading the check code"),
+        "CODE": _mft("Reading the Word Check"),
     }
     # Hypothesis tried again on the page (haller.Progress.attempt_kind), with its number
     ATTEMPT_TEXTS = {
@@ -1012,7 +1012,7 @@ class HandwrittenWordCheckScreen(HandwrittenSelectScreen):
     """
     One word to check: its position, a mark when the reader is unsure of
     it, the photographed word as large as the screen allows, an optional
-    `note` (e.g. the word suggested by the check code), and the readings
+    `note` (e.g. the word suggested by the Word Check Code), and the readings
     as buttons, the most likely selected: one click confirms it.
     """
     position: str = ""              # e.g. "Word 5 of 12"
@@ -1049,14 +1049,14 @@ class HandwrittenWordCheckScreen(HandwrittenSelectScreen):
 @dataclass
 class HandwrittenCheckCodeScreen(ButtonListScreen):
     """
-    The check code of the seed loaded (experimental, docs/handwritten_seeds.md), in large
+    The Word Check Code of the seed loaded (experimental, docs/handwritten_seeds.md), in large
     fixed-width capitals, with what it brings: written with the words, anywhere on the
     page, it confirms them all at once at the next scan. `warning`, when given, is shown
     below the text, in the warning color; the code and the texts are then set smaller, the
     code right under the top nav, so that the screen does not scroll and no text touches
     the button. Returns 0 when the button is clicked.
     """
-    title: str = _mft("Check code")
+    title: str = _mft("Word Check")
     code: str = ""
     text: str = _mft("Write it with your words to skip the word-by-word check next time. Keep it secret.")
     warning: str = None

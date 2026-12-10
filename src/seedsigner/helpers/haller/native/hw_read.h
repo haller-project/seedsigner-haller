@@ -219,7 +219,7 @@ const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m);
 int hw_line_llr(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *llr);
 
 /*
- * The reading of a crop as a check code: returns 1 if the line reads as a code (llr of at least code_llr), 0 if not,
+ * The reading of a crop as a Word Check Code: returns 1 if the line reads as a code (llr of at least code_llr), 0 if not,
  * -1 on error; *llr: -inf without ink or for a line shorter than code_min_length heights, the bound on the margins
  * when it is below code_llr. *log_likelihood and letters (6 x 16 probabilities): the reading of the line as a code.
  */
@@ -338,12 +338,12 @@ typedef struct {
     hw_crop **code_crops;
     int ncode_crops;
     int disputed, extra_lines, numbers_incoherent;
-    struct hw_code_check *code;   /* the check code read on one of the code lines, or NULL */
-    int code_traces;              /* candidate lines of the check code not read as a code but at least as likely a
+    struct hw_code_check *code;   /* the Word Check Code read on one of the code lines, or NULL */
+    int code_traces;              /* candidate lines of the Word Check Code not read as a code but at least as likely a
                                      code as other text (0 <= llr < code_llr): a code that may be there, not read */
 } hw_seed_reading;
 
-/* the reading of a line as a check code and its check against the seed */
+/* the reading of a line as a Word Check Code and its check against the seed */
 typedef struct hw_code_check {
     const hw_line_memo *memo;
     hw_crop *crop;

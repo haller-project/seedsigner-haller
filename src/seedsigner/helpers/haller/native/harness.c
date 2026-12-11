@@ -687,13 +687,18 @@ static void transform_part(void *ctx, int part)
     const uint8_t *in = j->in;
     const int w = j->w, h = j->h, ow = j->ow, fill = j->fill, y0 = part ? j->oh / 2 : 0, y1 = part ? j->oh : j->oh / 2;
     const size_t stride = (size_t)j->stride;
-    const double *a = j->a;
+    /* the coefficients in locals (the stores to out could alias them) and the products by yi once per row: the same
+     * operations in the same order as (a0 xi + a1 yi + a2) / (a6 xi + a7 yi + 1); xi, a half-integer, exact */
+    const double a0 = j->a[0], a1 = j->a[1], a2 = j->a[2], a3 = j->a[3], a4 = j->a[4], a5 = j->a[5], a6 = j->a[6],
+                 a7 = j->a[7];
     uint8_t *out = j->out;
-    for (int y = y0; y < y1; y++)
-        for (int x = 0; x < ow; x++) {
-            const double xi = x + 0.5, yi = y + 0.5;
-            double xin = (a[0] * xi + a[1] * yi + a[2]) / (a[6] * xi + a[7] * yi + 1);
-            double yin = (a[3] * xi + a[4] * yi + a[5]) / (a[6] * xi + a[7] * yi + 1);
+    for (int y = y0; y < y1; y++) {
+        const double yi = y + 0.5, a1y = a1 * yi, a4y = a4 * yi, a7y = a7 * yi;
+        double xi = 0.5;
+        for (int x = 0; x < ow; x++, xi += 1.0) {
+            const double d = a6 * xi + a7y + 1;
+            double xin = (a0 * xi + a1y + a2) / d;
+            double yin = (a3 * xi + a4y + a5) / d;
             uint8_t *o = out + (size_t)y * ow + x;
             /* outside the photo: the fill color; a NaN (degenerate quad) too */
             if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
@@ -716,6 +721,7 @@ static void transform_part(void *ctx, int part)
             v1 = v1 + (v2 - v1) * dy;
             *o = (uint8_t)v1;
         }
+    }
 }
 
 void hw_transform_perspective_rows(const uint8_t *in, int w, int h, int stride, const double *a, int ow, int oh,
@@ -1654,11 +1660,15 @@ static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
 static void transform_lazy(const lazy_reduced *s, int w, int h, const double *a, int ow, int oh, int fill,
                            uint8_t *out)
 {
-    for (int y = 0; y < oh; y++)
-        for (int x = 0; x < ow; x++) {
-            const double xi = x + 0.5, yi = y + 0.5;
-            double xin = (a[0] * xi + a[1] * yi + a[2]) / (a[6] * xi + a[7] * yi + 1);
-            double yin = (a[3] * xi + a[4] * yi + a[5]) / (a[6] * xi + a[7] * yi + 1);
+    /* as transform_part: coefficients in locals, products by yi once per row, the same operations */
+    const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
+    for (int y = 0; y < oh; y++) {
+        const double yi = y + 0.5, a1y = a1 * yi, a4y = a4 * yi, a7y = a7 * yi;
+        double xi = 0.5;
+        for (int x = 0; x < ow; x++, xi += 1.0) {
+            const double d = a6 * xi + a7y + 1;
+            double xin = (a0 * xi + a1y + a2) / d;
+            double yin = (a3 * xi + a4y + a5) / d;
             uint8_t *o = out + (size_t)y * ow + x;
             if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
                 *o = (uint8_t)fill;
@@ -1680,6 +1690,7 @@ static void transform_lazy(const lazy_reduced *s, int w, int h, const double *a,
             v1 = v1 + (v2 - v1) * dy;
             *o = (uint8_t)v1;
         }
+    }
 }
 
 int hw_rectified_crop_reduced(const uint8_t *photo, int w, int h, int factor, const double *quad, int fill,

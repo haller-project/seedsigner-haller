@@ -1157,6 +1157,43 @@ void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam
 }
 
 
+/* one frame of hw_word_scores_classes for the nodes of one half (hw_halves): every node reads the arrays of the
+ * frame before (L, B) and writes those of this frame (L2, B2); the largest value of each half, from -infinity */
+typedef struct {
+    const int32_t *parent; const int16_t *letter; const float *lp; int frames, t, N;
+    float blank, P, floor; const float *L, *B; float *L2, *B2; float best[2];
+} decode_job;
+
+static void decode_part(void *ctx, int part)
+{
+    decode_job *j = ctx;
+    const int mid = 1 + (j->N - 1) / 2, n0 = part ? mid : 1, n1 = part ? j->N : mid;
+    const int32_t *parent = j->parent;
+    const int16_t *letter = j->letter;
+    const float *L = j->L, *B = j->B, P = j->P, floor = j->floor, blank = j->blank;
+    float *L2 = j->L2, *B2 = j->B2, best = -INFINITY;
+    for (int n = n0; n < n1; n++) {
+        const int p = parent[n], l = letter[n];
+        if (L[n] < floor && B[n] < floor && (p == 0 ? P < floor : (L[p] < floor && B[p] < floor))) {
+            L2[n] = B2[n] = NEG;
+            continue;
+        }
+        float v = L[n];
+        if (p == 0)
+            v = logadd(v, P);
+        else {
+            v = logadd(v, B[p]);
+            if (letter[p] != l)
+                v = logadd(v, L[p]);
+        }
+        L2[n] = v + j->lp[(size_t)l * j->frames + j->t];
+        B2[n] = logadd(B[n], L[n]) + blank;
+        best = L2[n] > best ? L2[n] : best;
+        best = B2[n] > best ? B2[n] : best;
+    }
+    j->best[part] = best;
+}
+
 void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, int frames, float beam, void *work,
                             float *out)
 {
@@ -1173,30 +1210,18 @@ void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, i
         B[n] = NEG;
         best = L[n] > best ? L[n] : best;
     }
+    decode_job j = {parent, letter, lp, frames, 0, N, 0, 0, 0, NULL, NULL, NULL, NULL, {0, 0}};
     for (int t = 1; t < frames; t++) {
         const float blank = lp[t], pref = prefix_logprob(lp, classes, frames, t);
-        const float floor = beam > 0.0f ? best - beam : NEG;
-        float next_best = P + pref;
+        /* the nodes in two halves; the largest value as by one loop from P + pref: the maximum of the values that
+           are not NaN (only best - beam is used, the same for +0 and -0) */
         L2[0] = B2[0] = NEG;
-        for (int n = 1; n < N; n++) {
-            const int p = parent[n], l = letter[n];
-            if (L[n] < floor && B[n] < floor && (p == 0 ? P < floor : (L[p] < floor && B[p] < floor))) {
-                L2[n] = B2[n] = NEG;
-                continue;
-            }
-            float v = L[n];
-            if (p == 0)
-                v = logadd(v, P);
-            else {
-                v = logadd(v, B[p]);
-                if (letter[p] != l)
-                    v = logadd(v, L[p]);
-            }
-            L2[n] = v + lp[(size_t)l * frames + t];
-            B2[n] = logadd(B[n], L[n]) + blank;
-            next_best = L2[n] > next_best ? L2[n] : next_best;
-            next_best = B2[n] > next_best ? B2[n] : next_best;
-        }
+        j.t = t, j.blank = blank, j.P = P, j.floor = beam > 0.0f ? best - beam : NEG;
+        j.L = L, j.B = B, j.L2 = L2, j.B2 = B2;
+        hw_halves(decode_part, &j);
+        float next_best = P + pref;
+        for (int h = 0; h < 2; h++)
+            next_best = j.best[h] > next_best ? j.best[h] : next_best;
         best = next_best;
         P += pref;
         float *x = L; L = L2; L2 = x;
@@ -1573,51 +1598,60 @@ typedef struct {
 static void lattice_part(void *ctx, int part)
 {
     lattice_job *J = ctx;
-    const int batch = J->batch, length = J->length, pairs = J->count * batch, half = pairs / 2;
-    const int p0 = part ? half : 0, p1 = part ? pairs : half;
+    const int batch = J->batch, length = J->length, pairs = J->count * batch;
+    /* the cells s = q * length + j (pair q, position j) in two halves of equal size, whatever the number of pairs */
+    const size_t cells = (size_t)pairs * length, half = cells / 2, s0 = part ? half : 0, s1 = part ? cells : half;
     double *h_on = J->h_on, *h_off = J->h_off, *sums = J->sums, *enter = J->enter;
     const double *digits = J->digits;
+    int q = (int)(s0 / (size_t)length), j = (int)(s0 % (size_t)length);
     if (J->pass == 0) {
-        for (int q = p0; q < p1; q++)
-            for (int j = 0; j < length - 1; j++) {
-                const size_t s = (size_t)q * length + j;
+        for (size_t s = s0; s < s1; s++) {
+            if (j < length - 1)
                 sums[s] = sum16(h_on + s * 16) + sum16(h_off + s * 16);
-            }
+            if (++j == length)
+                j = 0, q++;
+        }
     } else if (J->pass == 1) {
-        for (int q = p0; q < p1; q++) {
-            const int k = q / batch, b = q % batch;
-            for (int j = 0; j < length; j++) {
-                const size_t s = (size_t)q * length + j;
-                const double *m = J->mask + ((size_t)b * length + j) * 16;
-                for (int c = 0; c < 16; c++) {
-                    const double e = j == 0 ? digits[c] * m[c] * J->first[k * 16 + c]
-                                            : digits[c] * m[c] * (sums[s - 1] - h_on[(s - 1) * 16 + c]);
-                    enter[s * 16 + c] = e;
-                }
+        int k = q / batch, b = q % batch;
+        for (size_t s = s0; s < s1; s++) {
+            const double *m = J->mask + ((size_t)b * length + j) * 16;
+            for (int c = 0; c < 16; c++) {
+                const double e = j == 0 ? digits[c] * m[c] * J->first[k * 16 + c]
+                                        : digits[c] * m[c] * (sums[s - 1] - h_on[(s - 1) * 16 + c]);
+                enter[s * 16 + c] = e;
+            }
+            if (++j == length) {
+                j = 0;
+                if (++b == batch)
+                    b = 0, k++;
             }
         }
     } else if (J->pass == 2) {
         const double blank = J->scale;   /* (the blank probability of the frame, given in scale for this pass) */
         double largest = -INFINITY;
-        for (int q = p0; q < p1; q++) {
-            const int b = q % batch;
-            for (int j = 0; j < length; j++) {
-                const size_t s = (size_t)q * length + j;
-                const double *m = J->mask + ((size_t)b * length + j) * 16;
-                for (int c = 0; c < 16; c++) {
-                    const double on = h_on[s * 16 + c], off = h_off[s * 16 + c];
-                    h_on[s * 16 + c] = enter[s * 16 + c] + digits[c] * m[c] * on;
-                    h_off[s * 16 + c] = blank * (on + off);
-                }
+        int b = q % batch;
+        for (size_t s = s0; s < s1; s++) {
+            const double *m = J->mask + ((size_t)b * length + j) * 16;
+            for (int c = 0; c < 16; c++) {
+                const double on = h_on[s * 16 + c], off = h_off[s * 16 + c];
+                h_on[s * 16 + c] = enter[s * 16 + c] + digits[c] * m[c] * on;
+                h_off[s * 16 + c] = blank * (on + off);
+            }
+            if (++j == length) {
+                j = 0;
+                if (++b == batch)
+                    b = 0;
             }
         }
-        for (size_t x = (size_t)p0 * length * 16; x < (size_t)p1 * length * 16; x++) {
+        for (size_t x = s0 * 16; x < s1 * 16; x++) {
             largest = h_on[x] > largest ? h_on[x] : largest;
             largest = h_off[x] > largest ? h_off[x] : largest;
         }
-        J->largest[part] = largest;   /* NaN left out, as by the comparisons of the scale */
+        /* NaN left out, as by the comparisons of the scale; the largest positive value of the two halves (the scale
+           is used when it is positive only) does not depend on where the halves part */
+        J->largest[part] = largest;
     } else {
-        for (size_t x = (size_t)p0 * length * 16; x < (size_t)p1 * length * 16; x++) {
+        for (size_t x = s0 * 16; x < s1 * 16; x++) {
             h_on[x] /= J->scale;
             h_off[x] /= J->scale;
         }

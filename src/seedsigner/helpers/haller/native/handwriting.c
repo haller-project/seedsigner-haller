@@ -141,6 +141,99 @@ static inline int32_t pie_low(void)
     return r;
 }
 
+/* Eight outputs at a time in QACC (eight lanes of 40 bits in the 16-bit mode): esp.vsmulas.s16.qacc adds to lane l the
+ * product of the l-th int16 of a vector of weights with one int16 of the input. Q8_MACS: n8 groups of 8 input
+ * channels; w holds, for each input channel, the weights of the 8 outputs (8 int16). The weights are loaded three
+ * instructions before their use (four registers in turn) and the input of a group during the group before, so that no
+ * instruction waits for a load: the weights are read 48 bytes past their end (the copies of the weights have room for
+ * it), the input 16 bytes past it when n8 is even (inside the work memory). A lane holds the exact sum (below 2^39);
+ * q8_read gives its low 32 bits, the sum modulo 2^32 as smlad. */
+#define Q8_GROUP(QI, LOADNEXT)                                                  \
+            "esp.vsmulas.s16.qacc.ld.incp q7, %1, q4, " QI ", 0\n\t"           \
+            "esp.vsmulas.s16.qacc.ld.incp q4, %1, q5, " QI ", 1\n\t"           \
+            "esp.vsmulas.s16.qacc.ld.incp q5, %1, q6, " QI ", 2\n\t"           \
+            "esp.vsmulas.s16.qacc.ld.incp q6, %1, q7, " QI ", 3\n\t"           \
+            LOADNEXT                                                            \
+            "esp.vsmulas.s16.qacc.ld.incp q7, %1, q4, " QI ", 4\n\t"           \
+            "esp.vsmulas.s16.qacc.ld.incp q4, %1, q5, " QI ", 5\n\t"           \
+            "esp.vsmulas.s16.qacc.ld.incp q5, %1, q6, " QI ", 6\n\t"
+#define Q8_MACS(IN, W, N8)                                                      \
+    do {                                                                        \
+        /* registers that the PIE instructions take as addresses */             \
+        register const int16_t *pi_ __asm__("t3") = (IN);                      \
+        register const int16_t *pw_ __asm__("t4") = (W);                       \
+        register const int n_ __asm__("t5") = (N8);                            \
+        register const int p_ __asm__("t6") = n_ >> 1;                         \
+        __asm__ volatile(                                                       \
+            "esp.vld.128.ip q0, %0, 16\n\t"                                    \
+            "esp.vld.128.ip q4, %1, 16\n\t"                                    \
+            "esp.vld.128.ip q5, %1, 16\n\t"                                    \
+            "esp.vld.128.ip q6, %1, 16\n\t"                                    \
+            : "+r"(pi_), "+r"(pw_) : : "memory");                               \
+        if (p_)                                                                 \
+            __asm__ volatile(                                                   \
+                "esp.lp.setup 0, %2, 2f\n\t"                                   \
+                Q8_GROUP("q0", "esp.vld.128.ip q1, %0, 16\n\t")                \
+                "esp.vsmulas.s16.qacc.ld.incp q6, %1, q7, q0, 7\n\t"           \
+                Q8_GROUP("q1", "esp.vld.128.ip q0, %0, 16\n\t")                \
+                "2: esp.vsmulas.s16.qacc.ld.incp q6, %1, q7, q1, 7\n\t"        \
+                : "+r"(pi_), "+r"(pw_) : "r"(p_) : "memory");                   \
+        if (n_ & 1)                                                             \
+            __asm__ volatile(                                                   \
+                Q8_GROUP("q0", "")                                              \
+                "esp.vsmulas.s16.qacc.ld.incp q6, %1, q7, q0, 7\n\t"           \
+                : "+r"(pi_), "+r"(pw_) : : "memory");                           \
+    } while (0)
+
+static inline void q8_zero(void) { __asm__ volatile("esp.zero.qacc"); }
+
+/* First layer (one input channel), 8 pixels of a row at once: lane l is the pixel x + l, the 3 x 3 taps read from the
+ * rows r0, r1, r2 at x, x + 1 and x + 2 (unaligned loads), the 9 weights in k (16 int16, 7 zeros) */
+static inline void q8_first(const int16_t *r0, const int16_t *r1, const int16_t *r2, const int16_t *k)
+{
+    __asm__ volatile(
+        "li t4, 2\n\t"
+        "mv t5, %3\n\t"
+        "esp.vld.128.ip q4, t5, 16\n\t"
+        "esp.vld.128.ip q5, t5, 0\n\t"
+        "esp.zero.qacc\n\t"
+        "mv t3, %0\n\t"
+        "esp.vld.128.xp q0, t3, t4\n\t"
+        "esp.vld.128.xp q1, t3, t4\n\t"
+        "esp.vld.128.ip q2, t3, 0\n\t"
+        "esp.vsmulas.s16.qacc q0, q4, 0\n\t"
+        "esp.vsmulas.s16.qacc q1, q4, 1\n\t"
+        "esp.vsmulas.s16.qacc q2, q4, 2\n\t"
+        "mv t3, %1\n\t"
+        "esp.vld.128.xp q0, t3, t4\n\t"
+        "esp.vld.128.xp q1, t3, t4\n\t"
+        "esp.vld.128.ip q2, t3, 0\n\t"
+        "esp.vsmulas.s16.qacc q0, q4, 3\n\t"
+        "esp.vsmulas.s16.qacc q1, q4, 4\n\t"
+        "esp.vsmulas.s16.qacc q2, q4, 5\n\t"
+        "mv t3, %2\n\t"
+        "esp.vld.128.xp q0, t3, t4\n\t"
+        "esp.vld.128.xp q1, t3, t4\n\t"
+        "esp.vld.128.ip q2, t3, 0\n\t"
+        "esp.vsmulas.s16.qacc q0, q4, 6\n\t"
+        "esp.vsmulas.s16.qacc q1, q4, 7\n\t"
+        "esp.vsmulas.s16.qacc q2, q5, 0\n\t"
+        : : "r"(r0), "r"(r1), "r"(r2), "r"(k) : "t3", "t4", "t5", "memory");
+}
+
+/* the four esp.st.qacc.*.128.ip store the 8 lanes in order, each as 64 bits (its 40 bits sign-extended, low word
+ * first): word 2 l holds the low 32 bits of lane l (checked on the board with sums above 2^32) */
+static inline void q8_read(int32_t s[8])
+{
+    uint32_t b[16] __attribute__((aligned(16)));
+    __asm__ volatile("mv t3, %0\n\t"
+                     "esp.st.qacc.l.l.128.ip t3, 16\n\tesp.st.qacc.l.h.128.ip t3, 16\n\t"
+                     "esp.st.qacc.h.l.128.ip t3, 16\n\tesp.st.qacc.h.h.128.ip t3, 16\n\t"
+                     : : "r"(b) : "t3", "memory");
+    for (int l = 0; l < 8; l++)
+        s[l] = (int32_t)b[2 * l];
+}
+
 /* acc + sum of a[i] * b[i], i < n (n even), modulo 2^32 */
 static inline int32_t dot_pairs(const int16_t *a, const int16_t *b, int n, int32_t acc)
 {
@@ -425,6 +518,7 @@ typedef struct {
     int ph, pw; const int32_t *mul; int16_t *out;   /* pooling */
     const float *so, *bo; float *fout;              /* output layer (fout not NULL) */
     int first, Y0, Y1;                              /* rows [Y0, Y1) of the output */
+    int blocked;                                    /* weights [O8 / 8][3][3][C][8] (the detector): 8 outputs at once */
 } fused_job;
 
 static inline int32_t pie_pixel(const fused_job *j, const int16_t *wk, int32_t bias, int y, int x)
@@ -447,52 +541,140 @@ static inline int32_t pie_pixel(const fused_job *j, const int16_t *wk, int32_t b
     return (int32_t)((uint32_t)bias + (uint32_t)pie_low());
 }
 
+/* the 8 outputs of a block at pixel (y, x): weights wb [3][3][C][8] */
+static inline void q8_pixel(const fused_job *j, const int16_t *wb, int y, int x, int32_t s[8])
+{
+    const int C = j->C, W = j->W, ya = y > 0 ? -1 : 0, yb = y < j->Hc - 1 ? 1 : 0;
+    q8_zero();
+    if (x > 0 && x < W - 1) {
+        /* the three taps of a row are contiguous in the input and in the weights: one run of 3 C channels */
+        const int16_t *p = j->in + ((size_t)(y + ya - j->yoff) * W + (x - 1)) * C;
+        const int16_t *k = wb + (size_t)(ya + 1) * 3 * C * 8;
+        for (int dy = ya; dy <= yb; dy++, p += (size_t)W * C, k += (size_t)3 * C * 8)
+            Q8_MACS(p, k, 3 * C / 8);
+    } else {
+        const int xa = x > 0 ? -1 : 0, xb = x < W - 1 ? 1 : 0;
+        for (int dy = ya; dy <= yb; dy++)
+            for (int dx = xa; dx <= xb; dx++)
+                Q8_MACS(j->in + ((size_t)(y + dy - j->yoff) * W + (x + dx)) * C,
+                        wb + (size_t)((dy + 1) * 3 + dx + 1) * C * 8, C / 8);
+    }
+    q8_read(s);
+}
+
+/* Rows [Y0, Y1) of the output; layers 2-12: for each output row, block by block of 8 outputs (the weights of a block
+ * stay in the cache over the row), every pixel of the row; the outputs of a block of 8 channels from O on are 0. */
 static void conv_pool_rows(const fused_job *j, int Y0, int Y1)
 {
-    const int W2 = j->W / j->pw, K = 9 * j->C, O = j->O, WB = j->W + 2;
-    int32_t m[256];   /* O <= 256 (checked by fused_run) */
-    for (int Y = Y0; Y < Y1; Y++)
-        for (int X = 0; X < W2; X++) {
-            for (int o = 0; o < O; o++)
-                m[o] = INT32_MIN;
-            for (int dy = 0; dy < j->ph; dy++)
-                for (int dx = 0; dx < j->pw; dx++) {
-                    const int y = Y * j->ph + dy, x = X * j->pw + dx;
-                    if (j->first) {
-                        const int16_t *r0 = j->in + (size_t)(y - j->yoff) * WB, *r1 = r0 + WB, *r2 = r1 + WB;
-                        const int32_t a0 = r0[x], a1 = r0[x + 1], a2 = r0[x + 2], a3 = r1[x], a4 = r1[x + 1],
-                                      a5 = r1[x + 2], a6 = r2[x], a7 = r2[x + 1], a8 = r2[x + 2];
-                        for (int o = 0; o < O; o++) {
-                            const int16_t *k = j->w + o * 9;
-                            const int32_t v = j->b[o]
-                                + k[0] * a0 + k[1] * a1 + k[2] * a2
-                                + k[3] * a3 + k[4] * a4 + k[5] * a5
-                                + k[6] * a6 + k[7] * a7 + k[8] * a8;
-                            m[o] = v > m[o] ? v : m[o];
-                        }
-                    } else
-                        for (int o = 0; o < O; o++) {
-                            const int32_t v = pie_pixel(j, j->w + (size_t)o * K, j->b[o], y, x);
-                            m[o] = v > m[o] ? v : m[o];
-                        }
+    const int W2 = j->W / j->pw, O = j->O, WB = j->W + 2;
+    if (j->first) {
+        /* rows of the convolution of one output channel, 8 pixels at a time (q8_first), then the pooling */
+        int32_t c[2][304];
+        if (j->ph > 2 || j->W > 304)
+            return;   /* not used by the networks of handwriting.h (first layers: 2 x 2 pooling, at most 288 columns) */
+        const int W = j->W, W8 = W & ~7;
+        int16_t k[16] __attribute__((aligned(16)));
+        for (int Y = Y0; Y < Y1; Y++) {
+            int16_t *q = j->out + (size_t)Y * W2 * j->Op;
+            for (int o = 0; o < O; o++) {
+                const int16_t *w = j->w + o * 9;
+                memset(k, 0, sizeof k);
+                memcpy(k, w, 9 * sizeof(int16_t));
+                for (int dy = 0; dy < j->ph; dy++) {
+                    const int y = Y * j->ph + dy;
+                    const int16_t *r0 = j->in + (size_t)(y - j->yoff) * WB, *r1 = r0 + WB, *r2 = r1 + WB;
+                    for (int x = 0; x < W8; x += 8) {
+                        int32_t s8[8];
+                        q8_first(r0 + x, r1 + x, r2 + x, k);
+                        q8_read(s8);
+                        for (int l = 0; l < 8; l++)
+                            c[dy][x + l] = (int32_t)((uint32_t)j->b[o] + (uint32_t)s8[l]);
+                    }
+                    for (int x = W8; x < W; x++)
+                        c[dy][x] = j->b[o]
+                            + w[0] * r0[x] + w[1] * r0[x + 1] + w[2] * r0[x + 2]
+                            + w[3] * r1[x] + w[4] * r1[x + 1] + w[5] * r1[x + 2]
+                            + w[6] * r2[x] + w[7] * r2[x + 1] + w[8] * r2[x + 2];
                 }
-            int16_t *q = j->out + ((size_t)Y * W2 + X) * j->Op;
-            for (int o = 0; o < O; o++)
-                q[o] = requant(m[o], j->mul[o]);
-            for (int o = O; o < j->Op; o++)
-                q[o] = 0;
+                for (int X = 0; X < W2; X++) {
+                    int32_t m = INT32_MIN;
+                    for (int dy = 0; dy < j->ph; dy++)
+                        for (int dx = 0; dx < j->pw; dx++) {
+                            const int32_t v = c[dy][X * j->pw + dx];
+                            m = v > m ? v : m;
+                        }
+                    q[(size_t)X * j->Op + o] = requant(m, j->mul[o]);
+                }
+            }
+            for (int X = 0; X < W2; X++)
+                for (int o = O; o < j->Op; o++)
+                    q[(size_t)X * j->Op + o] = 0;
+        }
+        return;
+    }
+    if (!j->blocked) {   /* weights [O][3][3][C]: one output at a time in XACC */
+        const int K = 9 * j->C;
+        int32_t m[256];
+        for (int Y = Y0; Y < Y1; Y++)
+            for (int X = 0; X < W2; X++) {
+                for (int o = 0; o < O; o++)
+                    m[o] = INT32_MIN;
+                for (int dy = 0; dy < j->ph; dy++)
+                    for (int dx = 0; dx < j->pw; dx++)
+                        for (int o = 0; o < O; o++) {
+                            const int32_t v = pie_pixel(j, j->w + (size_t)o * K, j->b[o], Y * j->ph + dy, X * j->pw + dx);
+                            m[o] = v > m[o] ? v : m[o];
+                        }
+                int16_t *q = j->out + ((size_t)Y * W2 + X) * j->Op;
+                for (int o = 0; o < O; o++)
+                    q[o] = requant(m[o], j->mul[o]);
+                for (int o = O; o < j->Op; o++)
+                    q[o] = 0;
+            }
+        return;
+    }
+    const size_t KB = (size_t)9 * j->C * 8;
+    for (int Y = Y0; Y < Y1; Y++)
+        for (int o0 = 0; o0 < O; o0 += 8) {
+            const int16_t *wb = j->w + (size_t)(o0 / 8) * KB;
+            int32_t bias[8];
+            for (int l = 0; l < 8; l++)
+                bias[l] = o0 + l < O ? j->b[o0 + l] : 0;
+            for (int X = 0; X < W2; X++) {
+                int32_t m[8], s[8];
+                for (int l = 0; l < 8; l++)
+                    m[l] = INT32_MIN;
+                for (int dy = 0; dy < j->ph; dy++)
+                    for (int dx = 0; dx < j->pw; dx++) {
+                        q8_pixel(j, wb, Y * j->ph + dy, X * j->pw + dx, s);
+                        for (int l = 0; l < 8; l++) {
+                            const int32_t v = (int32_t)((uint32_t)bias[l] + (uint32_t)s[l]);
+                            m[l] = v > m[l] ? v : m[l];
+                        }
+                    }
+                int16_t *q = j->out + ((size_t)Y * W2 + X) * j->Op + o0;
+                for (int l = 0; l < 8; l++)
+                    q[l] = o0 + l < O ? requant(m[l], j->mul[o0 + l]) : 0;
+            }
         }
 }
 
 static void conv_head_rows(const fused_job *j, int y0, int y1)
 {
-    const int K = 9 * j->C, n = j->Hc * j->W;
+    const size_t KB = (size_t)9 * j->C * 8;
+    const int n = j->Hc * j->W;
     for (int y = y0; y < y1; y++)
-        for (int x = 0; x < j->W; x++)
-            for (int o = 0; o < j->O; o++) {
-                const int32_t a = pie_pixel(j, j->w + (size_t)o * K, 0, y, x);
-                j->fout[(size_t)o * n + (size_t)y * j->W + x] = (float)a * j->so[o] + j->bo[o];
+        for (int o0 = 0; o0 < j->O; o0 += 8) {
+            const int16_t *wb = j->w + (size_t)(o0 / 8) * KB;
+            for (int x = 0; x < j->W; x++) {
+                int32_t s[8];
+                q8_pixel(j, wb, y, x, s);
+                for (int l = 0; l < 8 && o0 + l < j->O; l++) {
+                    const int o = o0 + l;
+                    j->fout[(size_t)o * n + (size_t)y * j->W + x] = (float)s[l] * j->so[o] + j->bo[o];
+                }
             }
+        }
 }
 
 static void fused_part(void *ctx, int part)
@@ -582,11 +764,31 @@ static void conv1d(const int16_t *in, int T, int C, const int16_t *w, const int3
 typedef struct {
     const int16_t *in; int T, C; const int16_t *w; const int32_t *b, *mul; int O, dil; int16_t *out;  /* conv1d */
     const hw_network *net; int classes; float *logits;                                              /* output */
+    int blocked;   /* conv1d weights [O / 8][3][C][8] (hw_network_pack) */
 } frames_job;
 
 static void conv1d_pie_rows(const frames_job *j, int t0, int t1)
 {
     const int C = j->C, K = 3 * C;
+    if (j->blocked) {   /* weights [O / 8][3][C][8]: 8 outputs at once, block by block over the frames */
+        for (int o0 = 0; o0 < j->O; o0 += 8) {
+            const int16_t *wb = j->w + (size_t)(o0 / 8) * K * 8;
+            for (int t = t0; t < t1; t++) {
+                int32_t s[8];
+                q8_zero();
+                for (int k = 0; k < 3; k++) {
+                    const int tt = t + (k - 1) * j->dil;
+                    if (tt >= 0 && tt < j->T)
+                        Q8_MACS(j->in + (size_t)tt * C, wb + (size_t)k * C * 8, C / 8);
+                }
+                q8_read(s);
+                int16_t *q = j->out + (size_t)t * j->O + o0;
+                for (int l = 0; l < 8; l++)
+                    q[l] = requant((int32_t)((uint32_t)j->b[o0 + l] + (uint32_t)s[l]), j->mul[o0 + l]);
+            }
+        }
+        return;
+    }
     for (int t = t0; t < t1; t++) {
         int16_t *q = j->out + (size_t)t * j->O;
         for (int o = 0; o < j->O; o++) {
@@ -656,7 +858,12 @@ static void layer_shape(const hw_network *net, int i, int *O, int *C, int *taps)
  * they are (the ESP32-P4: in the flash); the same sums, modulo 2^32, in another order of the pairs. */
 static int packable(const hw_network *net, int i)
 {
-#if defined(HW_SIMD) || defined(HW_UNPACKED)
+#if defined(HW_SIMD_PIE) && !defined(HW_UNPACKED)
+    /* PIE: the layers 2-6 by blocks of 8 outputs (q8_pack_layer), for Q8_MACS */
+    int O, C, taps;
+    layer_shape(net, i, &O, &C, &taps);
+    return i >= 1 && i <= 5 && O % 8 == 0 && C % 8 == 0 && O <= 256;
+#elif defined(HW_SIMD) || defined(HW_UNPACKED)
     (void)net; (void)i;
     return 0;
 #else
@@ -682,6 +889,28 @@ static size_t pack_layer(const int16_t *w, int O, int C, int taps, uint32_t *out
 }
 
 
+#if defined(HW_SIMD_PIE)
+/* PIE: the weights [O][taps][C] of one layer as [O / 8][taps][C][8] (the 8 outputs of a block for each input channel);
+ * returns the number of 32-bit words */
+static size_t q8_pack_layer(const int16_t *w, int O, int C, int taps, uint32_t *out)
+{
+    if (out) {
+        int16_t *o16 = (int16_t *)out;
+        for (int o = 0; o < O; o++)
+            for (int t = 0; t < taps; t++)
+                for (int c = 0; c < C; c++)
+                    o16[(((size_t)(o / 8) * taps + t) * C + c) * 8 + o % 8] = w[((size_t)o * taps + t) * C + c];
+    }
+    return (size_t)O * taps * C / 2;
+}
+#define PACK_LAYER q8_pack_layer
+#define PACK_ROOM 12   /* Q8_MACS reads 48 bytes past the weights of a layer */
+#else
+#define PACK_LAYER pack_layer
+#define PACK_ROOM 0
+#endif
+
+
 size_t hw_network_pack_size(const hw_network *net)
 {
     size_t n = 0;
@@ -689,9 +918,9 @@ size_t hw_network_pack_size(const hw_network *net)
         if (packable(net, i)) {
             int O, C, taps;
             layer_shape(net, i, &O, &C, &taps);
-            n += pack_layer(net->w[i], O, C, taps, NULL);
+            n += PACK_LAYER(net->w[i], O, C, taps, NULL);
         }
-    return n * sizeof(uint32_t);
+    return n ? (n + PACK_ROOM) * sizeof(uint32_t) : 0;
 }
 
 
@@ -706,8 +935,10 @@ void hw_network_pack(hw_network *net, void *buf)
         int O, C, taps;
         layer_shape(net, i, &O, &C, &taps);
         net->wp[i] = out;
-        out += pack_layer(net->w[i], O, C, taps, out);
+        out += PACK_LAYER(net->w[i], O, C, taps, out);
     }
+    for (int k = 0; out != buf && k < PACK_ROOM; k++)
+        *out++ = 0;
 }
 
 
@@ -840,12 +1071,18 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
         /* the four 2D layers fused with their pooling (rows of their outputs: 16, 8, 4, 2) */
         const fused_job l0 = {b, H, W, 1, 0, net->w[0], net->b[0], c1, c1, 2, 2, net->m[0], a, 0, 0, 0, 1, 0, H / 2};
         fused_run(&l0);
-        const fused_job l1 = {a, 16, W2, c1, 0, net->w[1], net->b[1], c2, c2, 2, 2, net->m[1], b, 0, 0, 0, 0, 0, 8};
+        /* layers 2-4: by blocks of 8 outputs when their weights are packed (hw_network_pack) */
+#define W_OR_PACKED(i) (net->wp[i] ? (const int16_t *)net->wp[i] : net->w[i]), net->b[i]
+        const fused_job l1 = {a, 16, W2, c1, 0, W_OR_PACKED(1), c2, c2, 2, 2, net->m[1], b, 0, 0, 0, 0, 0, 8,
+                              net->wp[1] != NULL};
         fused_run(&l1);
-        const fused_job l2 = {b, 8, W4, c2, 0, net->w[2], net->b[2], c3, c3, 2, 1, net->m[2], a, 0, 0, 0, 0, 0, 4};
+        const fused_job l2 = {b, 8, W4, c2, 0, W_OR_PACKED(2), c3, c3, 2, 1, net->m[2], a, 0, 0, 0, 0, 0, 4,
+                              net->wp[2] != NULL};
         fused_run(&l2);
-        const fused_job l3 = {a, 4, W4, c3, 0, net->w[3], net->b[3], c3, c3, 2, 1, net->m[3], b, 0, 0, 0, 0, 0, 2};
+        const fused_job l3 = {a, 4, W4, c3, 0, W_OR_PACKED(3), c3, c3, 2, 1, net->m[3], b, 0, 0, 0, 0, 0, 2,
+                              net->wp[3] != NULL};
         fused_run(&l3);
+#undef W_OR_PACKED
     } else
 #endif
     {
@@ -873,9 +1110,11 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
             memcpy(a + (size_t)t * 2 * c3 + h * c3, b + ((size_t)h * W4 + t) * c3, sizeof(int16_t) * c3);
 #if defined(HW_SIMD_PIE)
     if ((2 * c3) % 8 == 0 && d % 8 == 0) {
-        const frames_job j4 = {a, W4, 2 * c3, net->w[4], net->b[4], net->m[4], d, 1, b, NULL, 0, NULL};
+        const frames_job j4 = {a, W4, 2 * c3, net->wp[4] ? (const int16_t *)net->wp[4] : net->w[4], net->b[4],
+                               net->m[4], d, 1, b, NULL, 0, NULL, net->wp[4] != NULL};
         frames_run(&j4);
-        const frames_job j5 = {b, W4, d, net->w[5], net->b[5], net->m[5], d, 2, a, NULL, 0, NULL};
+        const frames_job j5 = {b, W4, d, net->wp[5] ? (const int16_t *)net->wp[5] : net->w[5], net->b[5], net->m[5], d,
+                               2, a, NULL, 0, NULL, net->wp[5] != NULL};
         frames_run(&j5);
         /* output layer: the frames t < T of a (T <= W4) */
         const frames_job jo = {a, T, d, NULL, NULL, NULL, 0, 0, NULL, net, classes, out};
@@ -1331,21 +1570,27 @@ static void gather(const int16_t *t, int c, int up, int y0, int y1, int w, int C
 
 
 #if defined(HW_SIMD_PIE)
-/* PIE: the weights of layers 1-11 and of the output layer with their input channels padded with zeros as the
- * activations ([O][3][3][Cp], Cp = DET_PAD(ca) + DET_PAD(cb) for a concatenation of ca and cb channels); wp[i] points
- * to those of layer i (int16), the output layer follows layer 11. Returns the number of int16. */
+/* PIE: the weights of layers 1-11 and of the output layer by blocks of 8 outputs, input channels padded with zeros as
+ * the activations: [O8 / 8][3][3][Cp][8] (O8: O rounded up to a multiple of 8, the weights of the outputs from O on
+ * are 0; Cp = DET_PAD(ca) + DET_PAD(cb) for a concatenation of ca and cb channels), so that 8 outputs are computed at
+ * once (Q8_MACS); wp[i] points to those of layer i (int16), the output layer follows layer 11, and 24 int16 of room
+ * follow it (Q8_MACS reads 48 bytes past the weights). Returns the number of int16. */
 static size_t pad_layer(const int16_t *w, int O, int ca, int cb, int16_t *out)
 {
-    const int C = ca + cb, pa = DET_PAD(ca), Cp = pa + DET_PAD(cb);
+    const int C = ca + cb, pa = DET_PAD(ca), Cp = pa + DET_PAD(cb), O8 = DET_PAD(O);
     if (out) {
-        memset(out, 0, (size_t)O * 9 * Cp * sizeof(int16_t));
-        for (int k = 0; k < O * 9; k++) {
-            memcpy(out + (size_t)k * Cp, w + (size_t)k * C, (size_t)ca * sizeof(int16_t));
-            if (cb)
-                memcpy(out + (size_t)k * Cp + pa, w + (size_t)k * C + ca, (size_t)cb * sizeof(int16_t));
-        }
+        memset(out, 0, (size_t)O8 * 9 * Cp * sizeof(int16_t));
+        for (int o = 0; o < O; o++)
+            for (int t = 0; t < 9; t++) {
+                const int16_t *src = w + ((size_t)o * 9 + t) * C;
+                int16_t *dst = out + (((size_t)(o / 8) * 9 + t) * Cp) * 8 + o % 8;
+                for (int c = 0; c < ca; c++)
+                    dst[(size_t)c * 8] = src[c];
+                for (int c = 0; c < cb; c++)
+                    dst[(size_t)(pa + c) * 8] = src[ca + c];
+            }
     }
-    return (size_t)O * 9 * Cp;
+    return (size_t)O8 * 9 * Cp;
 }
 
 /* input channels of layer i (before the concatenation) */
@@ -1367,7 +1612,9 @@ static size_t detector_pad(hw_detector *net, int16_t *out)
         n += pad_layer(net->w[i], net->channels[i], ca, cb, out ? out + n : NULL);
     }
     n += pad_layer(net->wo, HW_DETECTOR_OUTPUTS, net->channels[HW_DETECTOR_LAYERS - 1], 0, out ? out + n : NULL);
-    return n;
+    if (out)
+        memset(out + n, 0, 24 * sizeof(int16_t));
+    return n + 24;
 }
 
 size_t hw_detector_pack_size(const hw_detector *net)
@@ -1382,6 +1629,19 @@ void hw_detector_pack(hw_detector *net, void *buf)
     detector_pad(net, buf);
 }
 
+
+/* the copy of a band of a concatenation, rows in two halves (hw_halves): rows [ya, yb) of a (ca channels) and of b
+ * (cb channels, upsampled by 2) into cat */
+typedef struct { const int16_t *a, *b; int ca, cb, ya, yb, w; int16_t *cat; } gather_job;
+
+static void gather_part(void *ctx, int part)
+{
+    const gather_job *g = ctx;
+    const int mid = g->ya + (g->yb - g->ya) / 2, y0 = part ? mid : g->ya, y1 = part ? g->yb : mid;
+    int16_t *out = g->cat + (size_t)(y0 - g->ya) * g->w * (g->ca + g->cb);
+    gather(g->a, g->ca, 1, y0, y1, g->w, g->ca + g->cb, 0, out);
+    gather(g->b, g->cb, 2, y0, y1, g->w, g->ca + g->cb, g->ca, out);
+}
 
 /* the detector on the PIE path: every layer fused with its pooling; a concatenation by bands of rows (its copy holds a
  * band and the row above and below it, only the rows of the band are computed) */
@@ -1404,7 +1664,7 @@ static void detector_maps_pie(const hw_detector *net, const det_layout *l, const
         const int h = l->h[a], w = l->w[a], ca = DET_PAD(net->channels[a]);
         if (b < 0) {
             const fused_job j = {act + l->out[a], h, w, ca, 0, w16, net->b[i], O, Op, p, p, net->m[i], o, NULL, NULL,
-                                 NULL, 0, 0, h / p};
+                                 NULL, 0, 0, h / p, 1};
             fused_run(&j);
             continue;
         }
@@ -1412,10 +1672,10 @@ static void detector_maps_pie(const hw_detector *net, const det_layout *l, const
         for (int y0 = 0, n = band_rows(h); y0 < h; y0 += n) {
             const int y1 = y0 + n < h ? y0 + n : h;
             const int ya = y0 > 0 ? y0 - 1 : 0, yb = y1 < h ? y1 + 1 : h;
-            gather(act + l->out[a], ca, 1, ya, yb, w, ca + cb, 0, cat);
-            gather(act + l->out[b], cb, 2, ya, yb, w, ca + cb, ca, cat);
+            gather_job g = {act + l->out[a], act + l->out[b], ca, cb, ya, yb, w, cat};
+            hw_halves(gather_part, &g);
             const fused_job j = {cat, h, w, ca + cb, ya, w16, net->b[i], O, Op, p, p, net->m[i], o, NULL, NULL, NULL,
-                                 0, y0 / p, y1 / p};
+                                 0, y0 / p, y1 / p, 1};
             fused_run(&j);
         }
     }
@@ -1423,10 +1683,10 @@ static void detector_maps_pie(const hw_detector *net, const det_layout *l, const
     const int last = HW_DETECTOR_LAYERS - 1, h = l->h[last], w = l->w[last];
     int ca, cb;
     layer_inputs(net, last, &ca, &cb);
-    const int16_t *wo = (const int16_t *)net->wp[last] + (size_t)net->channels[last] * 9 * (DET_PAD(ca) + DET_PAD(cb));
+    const int16_t *wo = (const int16_t *)net->wp[last] + (size_t)DET_PAD(net->channels[last]) * 9 * (DET_PAD(ca) + DET_PAD(cb));
     static const int32_t zero[HW_DETECTOR_OUTPUTS];
     const fused_job j = {act + l->out[last], h, w, DET_PAD(net->channels[last]), 0, wo, zero, HW_DETECTOR_OUTPUTS,
-                         HW_DETECTOR_OUTPUTS, 1, 1, NULL, NULL, net->so, net->bo, out, 0, 0, h};
+                         HW_DETECTOR_OUTPUTS, 1, 1, NULL, NULL, net->so, net->bo, out, 0, 0, h, 1};
     fused_run(&j);
 }
 #else

@@ -28,6 +28,16 @@ static inline void hw_halves(void (*fn)(void *, int), void *ctx)
 #endif
 }
 
+/* Floor of the fingerprint lattice in float: a probability, or a state relative to the largest state of its frame,
+ * below 2^-56 is set to 0. A product of two kept values is then at least 2^-112, a normal float, and the lattice
+ * computes no subnormal number: a processor that handles subnormals in software (the VFP of the ARM1176) runs at its
+ * normal speed. A comparison and a choice on every target, the same bits everywhere (no flush-to-zero mode). */
+#define HW_LATTICE_FLOOR 0x1p-56f
+static inline float hw_lattice_floor(float x)
+{
+    return x < HW_LATTICE_FLOOR ? 0.0f : x;
+}
+
 #define HW_INPUT_HEIGHT 32
 #define HW_NUM_CLASSES 37   /* 0: CTC blank, 1-26: a-z, 27-36: 0-9 */
 #define HW_FIRST_DIGIT 27
@@ -178,7 +188,7 @@ void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, fl
 int hw_components(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work);
 
 /*
- * Frames of the CTC lattice of a fingerprint line, in doubles; at each frame
+ * Frames of the CTC lattice of a fingerprint line, in floats; at each frame
  * the states are divided by the largest one, whose log is added to log_scale.
  * p (classes x frames, class-major, probabilities), digit masks (batch x length x 16); prefix
  * tables labels, valid, differs (count x longest), last (count),
@@ -188,13 +198,14 @@ int hw_components(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *w
  * length x 16) receives at each frame the probability entering each digit
  * state, summed over the prefixes, and scales (frames) log_scale before the
  * frame (-inf once the lattice is empty).
- * work: at least count * (batch * length * 17 + 16 + longest) doubles.
+ * work: at least count * (batch * length * 17 + 16 + longest) floats. The log scales (log_scale,
+ * scales) are in double.
  */
-void hw_fp_lattice(const double *p, int classes, int frames, const double *mask, int batch, int length,
-                   int count, int longest, const int32_t *labels, const double *valid, const double *differs,
+void hw_fp_lattice(const float *p, int classes, int frames, const float *mask, int batch, int length,
+                   int count, int longest, const int32_t *labels, const float *valid, const float *differs,
                    const int32_t *last, const uint8_t *same_as_last, const int32_t *hex_classes,
-                   double *start, double *q_on, double *q_off, double *h_on, double *h_off, double *log_scale,
-                   double *entering, double *scales, double *work);
+                   float *start, float *q_on, float *q_off, float *h_on, float *h_off, double *log_scale,
+                   float *entering, double *scales, float *work);
 
 /*
  * hw_seed_beam: beam of the seed analysis (see hw_analysis_run in harness.h).
@@ -226,7 +237,9 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
  * Word image normalization.
  * hw_box_mean: mean of a (h x w float32) over a (2r+1) x (2r+1) window, edges
  * replicated, through the integral image in doubles, rounded to float32 into
- * out. work: (h + 2r + 2) * (w + 2r + 2) doubles.
+ * out. work: (h + 2r + 2) * (w + 2r + 2) doubles. With HW_FLOAT_BOX (for a
+ * processor without double in its FPU), the same bits through an integral
+ * image in uint32_t: a must hold integers from 0 to 255, as every caller gives.
  * hw_remove_long_runs: out = mask without its horizontal runs of at least
  * min_length pixels (h x w bytes, 0 or 1).
  */

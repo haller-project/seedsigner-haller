@@ -428,6 +428,46 @@ static void merged_probabilities(const float *lp, int classes, int frames, doubl
             p[t] = hw_exp((double)hw_logaddexpf_np(lp[t], lp[(size_t)HW_NUM_CLASSES * frames + t]));
 }
 
+/* exp of a log-probability for the lattice: 0 below the floor of the lattice (exp(-40) < 2^-56 < exp(-38.8)) */
+static float lattice_exp(float x)
+{
+    return x < -40.0f ? 0.0f : hw_lattice_floor(hw_expf(x));
+}
+
+/* merged_probabilities in float, for the lattice of the fingerprint, with the floor of the lattice */
+static void lattice_probabilities(const float *lp, int classes, int frames, float *p)
+{
+    for (size_t i = 0; i < (size_t)HW_NUM_CLASSES * frames; i++)
+        p[i] = lattice_exp(lp[i]);
+    if (classes > HW_NUM_CLASSES)
+        for (int t = 0; t < frames; t++)
+            p[t] = lattice_exp(hw_logaddexpf_np(lp[t], lp[(size_t)HW_NUM_CLASSES * frames + t]));
+}
+
+/* the posterior of the frames added to `post`: en * b * e, the product en * b kept when it is at least 2^-64 and
+ * the weight e of the frame when it is at least 2^-56, so that every term is a normal float (at least 2^-120) */
+static void add_posterior(float *post, const float *en, const float *b, double weight, int cell)
+{
+    if (!(weight >= (double)HW_LATTICE_FLOOR))
+        return;
+    const float e = (float)weight;
+    for (int i = 0; i < cell; i++) {
+        const float a = en[i] * b[i];
+        if (a >= 0x1p-64f)
+            post[i] += a * e;
+    }
+}
+
+/* a copy in float of n values of a table of the engine (double), for the lattice; room advances past it */
+static const float *lattice_table(const double *a, size_t n, float **room)
+{
+    float *out = *room;
+    for (size_t i = 0; i < n; i++)
+        out[i] = (float)a[i];
+    *room += n;
+    return out;
+}
+
 size_t hw_number_work_size(int frames, int count)
 {
     return ((size_t)HW_NUM_CLASSES * frames + 2 * (size_t)frames + 10 * (size_t)count) * sizeof(double);
@@ -479,8 +519,8 @@ void hw_number_probabilities(const float *lp, int classes, int frames, int count
 }
 
 
-static void log_total(const double *h_on, const double *h_off, int count, int batch, int length, double log_scale,
-                      double *flat, double *out);
+static void log_total(const float *h_on, const float *h_off, int count, int batch, int length,
+                      double log_scale, float *flat, double *out);
 
 size_t hw_digit_posteriors_work_size(int frames, int length, int count, int longest)
 {
@@ -490,7 +530,8 @@ size_t hw_digit_posteriors_work_size(int frames, int length, int count, int long
             + 2 * (size_t)count * length * 16              /* h_on, h_off */
             + (size_t)frames * length * 16 + frames        /* entering, scales */
             + (size_t)count * (length * 17 + 16 + longest) /* work of hw_fp_lattice */
-            + 6 * (size_t)length * 16) * sizeof(double);   /* backward pass */
+            + 6 * (size_t)length * 16                      /* backward pass */
+            + 2 * (size_t)count * longest + (size_t)length * 16) * sizeof(double);   /* copies of the tables in float */
 }
 
 int hw_digit_posteriors(const float *lp, int classes, int frames, int length, int count, int longest,
@@ -499,24 +540,31 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
                         double *log_likelihood, double *posterior)
 {
     const int cell = length * 16;
-    double *p = work, *mask = p + (size_t)HW_NUM_CLASSES * frames, *start = mask + cell;
-    double *q_on = start + count, *q_off = q_on + (size_t)count * longest, *h_on = q_off + (size_t)count * longest;
-    double *h_off = h_on + (size_t)count * cell, *entering = h_off + (size_t)count * cell;
-    double *scales = entering + (size_t)frames * cell, *lattice = scales + frames;
-    double *b_on = lattice + (size_t)count * (length * 17 + 16 + longest), *b_off = b_on + cell;
-    double *onward = b_off + cell, *n_on = onward + cell, *n_off = n_on + cell, *total = n_off + cell;
-    merged_probabilities(lp, classes, frames, p);
+    /* the layout of the work: the scales in double first, then the lattice in float (about half of the size given
+     * by hw_digit_posteriors_work_size), the copies of valid and differs and the posterior in float after it */
+    double *scales = work;
+    float *p = (float *)(scales + frames), *mask = p + (size_t)HW_NUM_CLASSES * frames, *start = mask + cell;
+    float *q_on = start + count, *q_off = q_on + (size_t)count * longest, *h_on = q_off + (size_t)count * longest;
+    float *h_off = h_on + (size_t)count * cell, *entering = h_off + (size_t)count * cell;
+    float *lattice = entering + (size_t)frames * cell;
+    float *b_on = lattice + (size_t)count * (length * 17 + 16 + longest), *b_off = b_on + cell;
+    float *onward = b_off + cell, *n_on = onward + cell, *n_off = n_on + cell, *total = n_off + cell;
+    float *room = total + cell;
+    const float *valid_l = lattice_table(valid, (size_t)count * longest, &room);
+    const float *differs_l = lattice_table(differs, (size_t)count * longest, &room);
+    float *post = room;   /* the posterior summed in float, copied to `posterior` at the end */
+    lattice_probabilities(lp, classes, frames, p);
     for (int i = 0; i < cell; i++)
         mask[i] = 1.0;
     for (int k = 0; k < count; k++)
         start[k] = 1.0;
-    memset(q_on, 0, (size_t)count * longest * sizeof(double));
-    memset(q_off, 0, (size_t)count * longest * sizeof(double));
-    memset(h_on, 0, (size_t)count * cell * sizeof(double));
-    memset(h_off, 0, (size_t)count * cell * sizeof(double));
+    memset(q_on, 0, (size_t)count * longest * sizeof(float));
+    memset(q_off, 0, (size_t)count * longest * sizeof(float));
+    memset(h_on, 0, (size_t)count * cell * sizeof(float));
+    memset(h_off, 0, (size_t)count * cell * sizeof(float));
     double log_scale = 0.0;
     if (frames)
-        hw_fp_lattice(p, HW_NUM_CLASSES, frames, mask, 1, length, count, longest, labels, valid, differs, last,
+        hw_fp_lattice(p, HW_NUM_CLASSES, frames, mask, 1, length, count, longest, labels, valid_l, differs_l, last,
                       same_as_last, hex_classes, start, q_on, q_off, h_on, h_off, &log_scale, entering, scales,
                       lattice);
     double ll;
@@ -535,23 +583,21 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
     for (int c = 0; c < 16; c++)
         b_on[(length - 1) * 16 + c] = b_off[(length - 1) * 16 + c] = 1.0;
     double back_scale = 0.0;
-    {
-        const double e = hw_exp((scales[frames - 1] + back_scale) - ll);
-        const double *en = entering + (size_t)(frames - 1) * cell;
-        for (int i = 0; i < cell; i++)
-            posterior[i] = en[i] * b_on[i] * e;
-    }
+    for (int i = 0; i < cell; i++)
+        post[i] = 0;
+    add_posterior(post, entering + (size_t)(frames - 1) * cell, b_on, hw_exp((scales[frames - 1] + back_scale) - ll),
+                  cell);
     for (int t = frames - 2; t >= 0; t--) {
-        const double blank = p[t + 1];
-        double digits[16];
+        const float blank = p[t + 1];
+        float digits[16];
         for (int c = 0; c < 16; c++)
             digits[c] = p[(size_t)hex_classes[c] * frames + t + 1];
         for (int j = 0; j < length; j++)
             for (int c = 0; c < 16; c++)
-                onward[j * 16 + c] = j < length - 1 ? digits[c] * b_on[(j + 1) * 16 + c] : 0.0;
+                onward[j * 16 + c] = j < length - 1 ? digits[c] * b_on[(j + 1) * 16 + c] : (float)0;
         for (int j = 0; j < length; j++)
-            total[j] = hw_sum_np(onward + j * 16, 16);
-        double top_on = b_on[0], top_off = b_off[0];
+            total[j] = hw_sum_f_np(onward + j * 16, 16);
+        float top_on = b_on[0], top_off = b_off[0];
         for (int j = 0; j < length; j++)
             for (int c = 0; c < 16; c++) {
                 const int i = j * 16 + c;
@@ -564,21 +610,19 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
             top_on = n_on[i] > top_on ? n_on[i] : top_on;
             top_off = n_off[i] > top_off ? n_off[i] : top_off;
         }
-        const double scale = top_off > top_on ? top_off : top_on;
+        const float scale = top_off > top_on ? top_off : top_on;
         if (scale <= 0)
             break;
         for (int i = 0; i < cell; i++) {
-            b_on[i] = n_on[i] / scale;
-            b_off[i] = n_off[i] / scale;
+            b_on[i] = hw_lattice_floor(n_on[i] / scale);
+            b_off[i] = hw_lattice_floor(n_off[i] / scale);
         }
-        back_scale += hw_log(scale);
-        if (hw_is_finite(scales[t])) {
-            const double e = hw_exp((scales[t] + back_scale) - ll);
-            const double *en = entering + (size_t)t * cell;
-            for (int i = 0; i < cell; i++)
-                posterior[i] += en[i] * b_on[i] * e;
-        }
+        back_scale += hw_log((double)scale);
+        if (hw_is_finite(scales[t]))
+            add_posterior(post, entering + (size_t)t * cell, b_on, hw_exp((scales[t] + back_scale) - ll), cell);
     }
+    for (int i = 0; i < cell; i++)
+        posterior[i] = post[i];
     return 0;
 }
 
@@ -678,14 +722,173 @@ static int floor_pil(double v)
     return (double)i == v ? i : i - 1;
 }
 
+/*
+ * The pixels of a crop: Pillow's ImagingGenericTransform with perspective_transform and bilinear_filter8 (double).
+ * HW_FLOAT_CROP=2 (for a processor without double in its FPU): float first, with a bound on its error; the pixel is
+ *   kept when no decision of the double path (inside the photo, floor of each coordinate, truncation of the value) can
+ *   differ within the bound, and computed again in double otherwise: the bits of Pillow, the same result as without
+ *   the option. On a processor with double in its FPU, the double path alone is faster.
+ */
+#if defined(HW_FLOAT_CROP) && HW_FLOAT_CROP != 2
+#error "HW_FLOAT_CROP: only 2 (float with a bound and a fallback to double, the same bits) is supported"
+#endif
+typedef struct { const uint8_t *in; size_t stride; const struct lazy_reduced *lazy; } crop_source;
+static inline uint8_t lazy_at_source(const crop_source *s, int x, int y);
+
+static inline int crop_at(const crop_source *s, int x, int y)
+{
+    return s->lazy ? lazy_at_source(s, x, y) : s->in[(size_t)y * s->stride + x];
+}
+
+/* the pixel (x, y) of the crop in double, as Pillow */
+static inline uint8_t crop_pixel_d(const double *a, const crop_source *s, int w, int h, int fill, int x, int y)
+{
+    const double xi = x + 0.5, yi = y + 0.5;
+    double xin = (a[0] * xi + a[1] * yi + a[2]) / (a[6] * xi + a[7] * yi + 1);
+    double yin = (a[3] * xi + a[4] * yi + a[5]) / (a[6] * xi + a[7] * yi + 1);
+    /* outside the photo: the fill color; a NaN (degenerate quad) too */
+    if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h))
+        return (uint8_t)fill;
+    xin -= 0.5;
+    yin -= 0.5;
+    const int xx = floor_pil(xin), yy = floor_pil(yin);
+    const double dx = xin - xx, dy = yin - yy;
+    const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
+    const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
+    const int p0 = crop_at(s, x0, yc), p1 = crop_at(s, x1, yc);
+    double v1 = p0 + (p1 - p0) * dx, v2;
+    if (yy + 1 >= 0 && yy + 1 < h) {
+        const int q0 = crop_at(s, x0, yy + 1), q1 = crop_at(s, x1, yy + 1);
+        v2 = q0 + (q1 - q0) * dx;
+    } else
+        v2 = v1;
+    v1 = v1 + (v2 - v1) * dy;
+    return (uint8_t)v1;
+}
+
+#ifdef HW_FLOAT_CROP
+static inline int floor_f(float v)
+{
+    if (v >= 0.0f)
+        return (int)v;
+    const int i = (int)v;
+    return (float)i == v ? i : i - 1;
+}
+
+static inline float abs_f(float v)
+{
+    return v < 0.0f ? -v : v;
+}
+
+/* distance from v to the nearest integer */
+static inline float off_integer(float v)
+{
+    const float d = v - (float)floor_f(v);
+    return d < 0.5f ? d : 1.0f - d;
+}
+
+/*
+ * The pixel (x, y) in float into *o; with `check`, 0 (and *o unchanged) when the double path could decide otherwise.
+ * Bound on the error of xin (and yin): the coefficients rounded to float (u = 2^-24 relative), three products and
+ * sums on the numerator and on the denominator (3u of the sum of the absolute terms each), the division and the
+ * subtraction of 0.5 (u each); taken 1.5 times, plus 2^-20. The value: each interpolation adds the gradient times the
+ * bound of its coordinate, and 2^-12 covers the roundings of values below 256 (16 roundings of at most 2^-16).
+ */
+static inline int crop_pixel_f(const float *a, const crop_source *s, int w, int h, int fill, int x, int y, int check,
+                               uint8_t *o)
+{
+    const float u = 0x1p-24f;
+    const float xi = (float)x + 0.5f, yi = (float)y + 0.5f;
+    const float t0 = a[0] * xi, t1 = a[1] * yi, t3 = a[3] * xi, t4 = a[4] * yi, t6 = a[6] * xi, t7 = a[7] * yi;
+    const float den = t6 + t7 + 1.0f;
+    float xin = (t0 + t1 + a[2]) / den, yin = (t3 + t4 + a[5]) / den;
+    float ex = 0.0f, ey = 0.0f;
+    if (check) {
+        const float ad = abs_f(den);
+        if (!(ad > 1e-3f))
+            return 0;
+        const float sd = abs_f(t6) + abs_f(t7) + 1.0f;
+        ex = 1.5f * (3.0f * u * (abs_f(t0) + abs_f(t1) + abs_f(a[2]) + abs_f(xin) * sd) / ad + 2.0f * u * (abs_f(xin) + 1.0f))
+             + 0x1p-20f;
+        ey = 1.5f * (3.0f * u * (abs_f(t3) + abs_f(t4) + abs_f(a[5]) + abs_f(yin) * sd) / ad + 2.0f * u * (abs_f(yin) + 1.0f))
+             + 0x1p-20f;
+        /* the test of the photo bounds, and NaN */
+        if (!(abs_f(xin) > ex && abs_f(xin - (float)w) > ex && abs_f(yin) > ey && abs_f(yin - (float)h) > ey))
+            return 0;
+    }
+    if (!(xin >= 0.0f && xin < (float)w && yin >= 0.0f && yin < (float)h)) {
+        *o = (uint8_t)fill;
+        return 1;
+    }
+    xin -= 0.5f;
+    yin -= 0.5f;
+    if (check && !(off_integer(xin) > ex && off_integer(yin) > ey))
+        return 0;
+    const int xx = floor_f(xin), yy = floor_f(yin);
+    const float dx = xin - (float)xx, dy = yin - (float)yy;
+    const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
+    const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
+    const int p0 = crop_at(s, x0, yc), p1 = crop_at(s, x1, yc);
+    float v1 = (float)p0 + (float)(p1 - p0) * dx, v2, e1 = abs_f((float)(p1 - p0)) * ex, e2;
+    if (yy + 1 >= 0 && yy + 1 < h) {
+        const int q0 = crop_at(s, x0, yy + 1), q1 = crop_at(s, x1, yy + 1);
+        v2 = (float)q0 + (float)(q1 - q0) * dx;
+        e2 = abs_f((float)(q1 - q0)) * ex;
+    } else {
+        v2 = v1;
+        e2 = e1;
+    }
+    const float v = v1 + (v2 - v1) * dy;
+    /* equal neighbours: v is their value exactly, in float as in double */
+    if (check && !(e1 == 0.0f && e2 == 0.0f && v2 == v1)) {
+        const float ev = (e1 > e2 ? e1 : e2) + (abs_f(v2 - v1) + 1.0f) * ey + 0x1p-12f;
+        if (!(off_integer(v) > ev))
+            return 0;
+    }
+    *o = (uint8_t)v;
+    return 1;
+}
+#endif
+
+#ifdef HW_CROP_STATS
+#include <stdio.h>
+long long hw_crop_pixels, hw_crop_fallbacks;   /* HW_FLOAT_CROP: pixels, pixels computed again in double */
+__attribute__((destructor)) static void crop_stats(void)
+{
+    fprintf(stderr, "crop_stats %lld %lld\n", hw_crop_pixels, hw_crop_fallbacks);
+}
+#endif
+
+/* the pixel (x, y) of a crop with coefficients a (double) and af (float) */
+static inline uint8_t crop_pixel(const double *a, const float *af, const crop_source *s, int w, int h, int fill, int x,
+                                 int y)
+{
+#ifdef HW_FLOAT_CROP
+    uint8_t o;
+#ifdef HW_CROP_STATS
+    hw_crop_pixels++;
+#endif
+    if (crop_pixel_f(af, s, w, h, fill, x, y, 1, &o))
+        return o;
+#ifdef HW_CROP_STATS
+    hw_crop_fallbacks++;
+#endif
+    return crop_pixel_d(a, s, w, h, fill, x, y);
+#else
+    (void)af;
+    return crop_pixel_d(a, s, w, h, fill, x, y);
+#endif
+}
+
 typedef struct { const uint8_t *in; int w, h, stride; const double *a; int ow, oh, fill; uint8_t *out; } transform_job;
 
 /* rows [y0, y1) of hw_transform_perspective */
 static void transform_part(void *ctx, int part)
 {
     const transform_job *j = ctx;
-    const uint8_t *in = j->in;
     const int w = j->w, h = j->h, ow = j->ow, fill = j->fill, y0 = part ? j->oh / 2 : 0, y1 = part ? j->oh : j->oh / 2;
+#ifndef HW_FLOAT_CROP
+    const uint8_t *in = j->in;
     const size_t stride = (size_t)j->stride;
     /* the coefficients in locals (the stores to out could alias them) and the products by yi once per row: the same
      * operations in the same order as (a0 xi + a1 yi + a2) / (a6 xi + a7 yi + 1); xi, a half-integer, exact */
@@ -722,6 +925,16 @@ static void transform_part(void *ctx, int part)
             *o = (uint8_t)v1;
         }
     }
+#else
+    const crop_source s = {j->in, (size_t)j->stride, NULL};
+    float af[8];
+    for (int i = 0; i < 8; i++)
+        af[i] = (float)j->a[i];
+    uint8_t *out = j->out;
+    for (int y = y0; y < y1; y++)
+        for (int x = 0; x < ow; x++)
+            out[(size_t)y * ow + x] = crop_pixel(j->a, af, &s, w, h, fill, x, y);
+#endif
 }
 
 void hw_transform_perspective_rows(const uint8_t *in, int w, int h, int stride, const double *a, int ow, int oh,
@@ -863,27 +1076,27 @@ int hw_ink_columns(const uint8_t *strip, int rows, int width, int top, int botto
  * Log-likelihood of each of `batch` masks after a lattice run: log of the sum of the states h_on and h_off at the
  * last digit, over the prefixes and the 16 digits, plus the log scale. The order of the sums is the one numpy
  * follows: a single mask as one pairwise sum over the count x 16 values, prefix after prefix; several masks prefix
- * by prefix (a pairwise sum of 16 values each, added in turn to 0). flat: count x 16 doubles.
+ * by prefix (a pairwise sum of 16 values each, added in turn to 0), in float. flat: count x 16 floats.
  */
-static void log_total(const double *h_on, const double *h_off, int count, int batch, int length, double log_scale,
-                      double *flat, double *out)
+static void log_total(const float *h_on, const float *h_off, int count, int batch, int length,
+                      double log_scale, float *flat, double *out)
 {
     for (int b = 0; b < batch; b++) {
-        double sums[2];
+        float sums[2];
         for (int part = 0; part < 2; part++) {
-            const double *h = part ? h_off : h_on;
+            const float *h = part ? h_off : h_on;
             if (batch == 1) {
                 for (int k = 0; k < count; k++)
-                    memcpy(flat + k * 16, h + ((size_t)k * length + length - 1) * 16, 16 * sizeof(double));
-                sums[part] = hw_sum_np(flat, count * 16);
+                    memcpy(flat + k * 16, h + ((size_t)k * length + length - 1) * 16, 16 * sizeof(float));
+                sums[part] = hw_sum_f_np(flat, count * 16);
             } else {
-                double acc = 0.0;
+                float acc = 0;
                 for (int k = 0; k < count; k++)
-                    acc += hw_pairwise(h + (((size_t)k * batch + b) * length + length - 1) * 16, 16);
+                    acc += hw_pairwise_f(h + (((size_t)k * batch + b) * length + length - 1) * 16, 16);
                 sums[part] = acc;
             }
         }
-        out[b] = hw_log(sums[0] + sums[1]) + log_scale;
+        out[b] = hw_log((double)(sums[0] + sums[1])) + log_scale;
     }
 }
 
@@ -891,7 +1104,8 @@ size_t hw_fp_forward_work_size(int frames, int batch, int length, int count, int
 {
     return ((size_t)HW_NUM_CLASSES * frames + (size_t)count * (1 + 2 * longest)
             + 2 * (size_t)count * batch * length * 16
-            + (size_t)count * (batch * length * 17 + 16 + longest) + (size_t)count * 16) * sizeof(double);
+            + (size_t)count * (batch * length * 17 + 16 + longest) + (size_t)count * 16
+            + 2 * (size_t)count * longest + (size_t)batch * length * 16) * sizeof(double);   /* copies of the tables in float */
 }
 
 void hw_fp_forward(const float *lp, int classes, int frames, const double *mask, int batch, int length, int count,
@@ -900,20 +1114,24 @@ void hw_fp_forward(const float *lp, int classes, int frames, const double *mask,
                    double *out)
 {
     const size_t cell = (size_t)batch * length * 16;
-    double *p = work, *start = p + (size_t)HW_NUM_CLASSES * frames, *q_on = start + count;
-    double *q_off = q_on + (size_t)count * longest, *h_on = q_off + (size_t)count * longest;
-    double *h_off = h_on + (size_t)count * cell, *lattice = h_off + (size_t)count * cell;
-    double *flat = lattice + (size_t)count * (batch * length * 17 + 16 + longest);
-    merged_probabilities(lp, classes, frames, p);
+    float *p = (float *)work, *start = p + (size_t)HW_NUM_CLASSES * frames, *q_on = start + count;
+    float *q_off = q_on + (size_t)count * longest, *h_on = q_off + (size_t)count * longest;
+    float *h_off = h_on + (size_t)count * cell, *lattice = h_off + (size_t)count * cell;
+    float *flat = lattice + (size_t)count * (batch * length * 17 + 16 + longest);
+    float *room = flat + (size_t)count * 16;
+    const float *valid_l = lattice_table(valid, (size_t)count * longest, &room);
+    const float *differs_l = lattice_table(differs, (size_t)count * longest, &room);
+    const float *mask_l = lattice_table(mask, cell, &room);
+    lattice_probabilities(lp, classes, frames, p);
     for (int k = 0; k < count; k++)
         start[k] = 1.0;
-    memset(q_on, 0, (size_t)count * longest * sizeof(double));
-    memset(q_off, 0, (size_t)count * longest * sizeof(double));
-    memset(h_on, 0, (size_t)count * cell * sizeof(double));
-    memset(h_off, 0, (size_t)count * cell * sizeof(double));
+    memset(q_on, 0, (size_t)count * longest * sizeof(float));
+    memset(q_off, 0, (size_t)count * longest * sizeof(float));
+    memset(h_on, 0, (size_t)count * cell * sizeof(float));
+    memset(h_off, 0, (size_t)count * cell * sizeof(float));
     double log_scale = 0.0;
     if (frames)
-        hw_fp_lattice(p, HW_NUM_CLASSES, frames, mask, batch, length, count, longest, labels, valid, differs, last,
+        hw_fp_lattice(p, HW_NUM_CLASSES, frames, mask_l, batch, length, count, longest, labels, valid_l, differs_l, last,
                       same_as_last, hex_classes, start, q_on, q_off, h_on, h_off, &log_scale, NULL, NULL, lattice);
     log_total(h_on, h_off, count, batch, length, log_scale, flat, out);
 }
@@ -1640,11 +1858,12 @@ static uint8_t reduce_pixel(const uint8_t *in, int w, int h, int n, int x, int y
     return (uint8_t)(((ss + (uint32_t)(scale / 2)) * reduce_multiplier(scale)) >> 24);
 }
 
-typedef struct {
+struct lazy_reduced {
     const uint8_t *in;
     int w, h, n, rw;
     uint8_t *cache, *known;
-} lazy_reduced;
+};
+typedef struct lazy_reduced lazy_reduced;
 
 static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
 {
@@ -1656,10 +1875,16 @@ static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
     return s->cache[i];
 }
 
+static inline uint8_t lazy_at_source(const crop_source *s, int x, int y)
+{
+    return lazy_at(s->lazy, x, y);
+}
+
 /* hw_transform_perspective on the reduced image, read through lazy_at */
 static void transform_lazy(const lazy_reduced *s, int w, int h, const double *a, int ow, int oh, int fill,
                            uint8_t *out)
 {
+#ifndef HW_FLOAT_CROP
     /* as transform_part: coefficients in locals, products by yi once per row, the same operations */
     const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
     for (int y = 0; y < oh; y++) {
@@ -1691,6 +1916,15 @@ static void transform_lazy(const lazy_reduced *s, int w, int h, const double *a,
             *o = (uint8_t)v1;
         }
     }
+#else
+    const crop_source src = {NULL, 0, s};
+    float af[8];
+    for (int i = 0; i < 8; i++)
+        af[i] = (float)a[i];
+    for (int y = 0; y < oh; y++)
+        for (int x = 0; x < ow; x++)
+            out[(size_t)y * ow + x] = crop_pixel(a, af, &src, w, h, fill, x, y);
+#endif
 }
 
 int hw_rectified_crop_reduced(const uint8_t *photo, int w, int h, int factor, const double *quad, int fill,

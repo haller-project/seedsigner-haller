@@ -8,20 +8,20 @@
   "words": "story lawn sand dose milk fame leopard car stone danger guitar valley cool bullet monitor winner simple bench flight token stool debris gap omit"
  },
  "s-abbreviated-card-12.jpg": {
-  "choices": "4951acda3555e2d1",
-  "confirm": "31a0e1f7b08e048b",
-  "correct": "ccfe3faa6b8786df",
+  "choices": "009b0070207e1528",
+  "confirm": "06fcefc6b5c8c56c",
+  "correct": "fd547e21dc4180a0",
   "images": "b37ea49ca8d0b156",
-  "result": "3aa0a53b527a4307",
+  "result": "e3f9bd15b15aab57",
   "status": "LOW",
   "words": "lens power price region empty monitor garment rebuild family daughter sight nation"
  },
  "s-abbreviated-card-24.jpg": {
-  "choices": "0fe32b0fdb7017d7",
-  "confirm": "646ef8777499fa66",
-  "correct": "774d3e709c0537ba",
+  "choices": "49a828708db25c03",
+  "confirm": "46d7e3a633b19c17",
+  "correct": "cdaca2c2afd0afc7",
   "images": "f8903435bb3411f8",
-  "result": "e00feb72b116bf45",
+  "result": "8b6d0f48520425a4",
   "status": "LOW",
   "words": "add brave clinic cake either replace midnight person verify swallow share park undo net thought eye urge day unusual captain device cool february token"
  },
@@ -50,10 +50,10 @@
   "words": "sheriff furnace dolphin hammer riot dog hedgehog movie song add plate angle"
  },
  "s-card-numbers-beyond-frame.jpg": {
-  "choices": "fdad8eef9d1e0beb",
-  "confirm": "09151612f782e55f",
+  "choices": "596db1d670f8c79d",
+  "confirm": "12297d3ec30323d1",
   "images": "b7526a06d5d7b12a",
-  "result": "545fa652c438f8c0",
+  "result": "ae405ab25c2315a8",
   "status": "LOW",
   "words": "void home stay fall art youth dentist second nothing market assault retreat"
  },
@@ -147,20 +147,20 @@
   "words": "wine stumble buffalo exercise parent repeat shallow sail reform diet recycle unaware"
  },
  "s-fingerprint-hypothesis-12.jpg": {
-  "choices": "b0c4587042524308",
-  "confirm": "1632d546e6beea22",
-  "correct": "fb3bde0f9288d981",
+  "choices": "04234132dd219b74",
+  "confirm": "af63b25d7fd26a44",
+  "correct": "11e3c67a18336033",
   "images": "a06a5b0ba0f23b6f",
-  "result": "53cd73193ca6e97d",
+  "result": "779dadf3446ebec8",
   "status": "LOW",
   "words": "energy mix pave inspire fire stand wood hundred coach rude toddler afford"
  },
  "s-fingerprint-hypothesis-24.jpg": {
-  "choices": "e0720d32915ed880",
-  "confirm": "7da542bcf4d5e1ad",
-  "correct": "91f0482746ce6af9",
+  "choices": "049148d60692924d",
+  "confirm": "ee9143d7f328c576",
+  "correct": "9e4ef297b8b144b3",
   "images": "a61342984cd9e150",
-  "result": "a9cd3b507a5e6344",
+  "result": "ed262e671c690f8a",
   "status": "LOW",
   "words": "raw job board attack capable satisfy alter again luggage turtle rely fortune together grief solid secret law lazy inquiry blood jungle clerk ocean stuff"
  },
@@ -237,18 +237,18 @@
   "words": "uncover lamp shine twice furnace donor basket harvest nothing spell unfair meat"
  },
  "s-numbered-bands-capitals.jpg": {
-  "choices": "d57ab4fbbc64aca7",
-  "confirm": "4cc0af63ce663515",
+  "choices": "79b928fc7e013725",
+  "confirm": "a89f20c95dd4c62b",
   "images": "d3444d54df5c1553",
-  "result": "fdbbc85dcad409fa",
+  "result": "5e28783391cb52b2",
   "status": "HIGH",
   "words": "vehicle decrease summer city hockey flush clip sting below lake element degree"
  },
  "s-numbered-bands.jpg": {
-  "choices": "b6a83a7f622043b0",
-  "confirm": "e6e1ed21a7e5518a",
+  "choices": "47ba83c0327d8376",
+  "confirm": "83843290b6f2af11",
   "images": "3d0c114106e22764",
-  "result": "82ece41dd84fef8e",
+  "result": "0cfeb707e79ef02e",
   "status": "HIGH",
   "words": "strong under license time dignity gorilla raven tomorrow average merit pole raw"
  },
@@ -261,10 +261,10 @@
   "words": "chase craft connect say play anger planet force hurry spare high matrix"
  },
  "s-rows-of-five.jpg": {
-  "choices": "92c295e5573aeea8",
-  "confirm": "81ff7f09087c23f0",
+  "choices": "35268d17dd8bf679",
+  "confirm": "99b78a182709515d",
   "images": "e62a1b8f4b848717",
-  "result": "e7f0cb8047176798",
+  "result": "1eb7cc3d7a3630db",
   "status": "HIGH",
   "words": "wagon focus you tip occur day will hover bamboo curve journey phrase"
  },
@@ -279,43 +279,43 @@
  },
  "s-safety-half-card-2.jpg": {
   "choices": "977f7ce32435227f",
-  "confirm": "ad62eb3f2144dfe2",
+  "confirm": "9293605be8fe147b",
   "images": "d1a62af7a63d7d9c",
-  "result": "f53c375190fc5de8",
+  "result": "3f532c0f13aacba6",
   "status": "MEDIUM",
   "words": "thing penalty salt magnet loyal atom upper fiber raccoon fluid offer insect"
  },
  "s-safety-half-card-high-trust.jpg": {
-  "choices": "cfd0fe24e8ac8e70",
-  "confirm": "525620713207ff6a",
-  "correct": "73ade75888953a96",
+  "choices": "35e8e682985a860f",
+  "confirm": "fd4d6bc595250bc3",
+  "correct": "e979428a17ad0f07",
   "images": "0df6677800a0ec5d",
-  "result": "ee1b5366a71ec46b",
+  "result": "010c83978e057a1c",
   "status": "LOW",
   "words": "pass hub rookie used glove dutch hen crush page wine bubble snow"
  },
  "s-safety-half-card.jpg": {
   "choices": "b980463d5460d860",
-  "confirm": "ca0a05c8246df9fd",
+  "confirm": "87961031c03e39f8",
   "images": "26dd0355b706dfc9",
-  "result": "9a818300c8d836b7",
+  "result": "c76d135aceced830",
   "status": "MEDIUM",
   "words": "crumble power length airport hurry old candy dismiss title autumn slot system"
  },
  "s-safety-neighbor-seed-15-2.jpg": {
   "choices": "77db4bd558beeaaa",
-  "confirm": "ec8f26537294227c",
-  "correct": "29634d74759008a6",
+  "confirm": "7f8bb19a161737d0",
+  "correct": "209d4f80c29f67f8",
   "images": "930fba5cc852f9bd",
-  "result": "fc612f497ef8222e",
+  "result": "acca518b6880e7af",
   "status": "LOW",
   "words": "rapid spread jelly fall blood inner brisk obscure utility danger grass host own brain depart"
  },
  "s-safety-neighbor-seed-15.jpg": {
   "choices": "e14cc7c8f4f52d7d",
-  "confirm": "7b12792544a05fa8",
+  "confirm": "cff18f49047b5266",
   "images": "14e7fc148590f954",
-  "result": "499c884dd3c85a6f",
+  "result": "119ccb4ee8db2e31",
   "status": "LOW",
   "words": "fiction party multiply edge thing chapter dog insane mobile topic keen then apart twice exercise"
  },

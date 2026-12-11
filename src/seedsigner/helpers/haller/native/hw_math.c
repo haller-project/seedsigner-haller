@@ -20,8 +20,7 @@
  *   software is freely granted, provided that this notice is preserved.
  *   (log1p modified by Naohiko Shimizu/Tokai University, Japan 1997/08/25, for performance improvement on
  *   pipelined processors; log1pf conversion to float by Ian Lance Taylor, Cygnus Support.)
- * hw_expf, hw_logf: ARM optimized routines (math/expf.c, logf.c; Copyright (c) 2017-2022, Arm Limited; MIT
- *   License), the algorithm and tables used by glibc 2.28 and later, path without FMA.
+ * hw_expf, hw_logf: single precision only (Cody-Waite reduction and polynomials), written for this library.
  */
 #include <float.h>
 #include <stdint.h>
@@ -448,72 +447,41 @@ hw_log1pf(float x)
 	  return k * ln2_hif - ((hfsq - (s * (hfsq + R) + (k * ln2_lof + c))) - f);
 }
 
-/* ---------- hw_expf, hw_logf (ARM optimized routines) ---------- */
+/* ---------- hw_expf, hw_logf (single precision) ---------- */
 
 static inline uint32_t hwm_asuint(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static inline float hwm_asfloat(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-static inline uint64_t hwm_asuint64(double f) { uint64_t u; memcpy(&u, &f, 8); return u; }
-static inline double hwm_asdouble(uint64_t u) { double f; memcpy(&f, &u, 8); return f; }
 
-#define HWM_EXP_N 32
-static const uint64_t hwm_exp_tab[HWM_EXP_N] = {
-    0x3ff0000000000000, 0x3fefd9b0d3158574, 0x3fefb5586cf9890f, 0x3fef9301d0125b51,
-    0x3fef72b83c7d517b, 0x3fef54873168b9aa, 0x3fef387a6e756238, 0x3fef1e9df51fdee1,
-    0x3fef06fe0a31b715, 0x3feef1a7373aa9cb, 0x3feedea64c123422, 0x3feece086061892d,
-    0x3feebfdad5362a27, 0x3feeb42b569d4f82, 0x3feeab07dd485429, 0x3feea47eb03a5585,
-    0x3feea09e667f3bcd, 0x3fee9f75e8ec5f74, 0x3feea11473eb0187, 0x3feea589994cce13,
-    0x3feeace5422aa0db, 0x3feeb737b0cdc5e5, 0x3feec49182a3f090, 0x3feed503b23e255d,
-    0x3feee89f995ad3ad, 0x3feeff76f2fb5e47, 0x3fef199bdd85529c, 0x3fef3720dcef9069,
-    0x3fef5818dcfba487, 0x3fef7c97337b9b5f, 0x3fefa4afa2a490da, 0x3fefd0765b6e4540,
-};
-static const double hwm_exp_c[3] = {0x1.c6af84b912394p-5 / HWM_EXP_N / HWM_EXP_N / HWM_EXP_N,
-                                    0x1.ebfce50fac4f3p-3 / HWM_EXP_N / HWM_EXP_N, 0x1.62e42ff0c52d6p-1 / HWM_EXP_N};
-
+/* expf and logf in single precision only, without double, so that a processor whose FPU has no double (ESP32-P4)
+ * computes them as fast as the others, with the same bits. Error at most 3 ulp for expf, 2 ulp for logf (Cody-Waite
+ * reduction, polynomials of degree 6 and 9). */
 float hw_expf(float x)
 {
-    const double xd = x;
-    const uint32_t abstop = (hwm_asuint(x) >> 20) & 0x7ff;
-    if (abstop >= (hwm_asuint(88.0f) >> 20)) {
-        if (hwm_asuint(x) == 0xff800000u)   /* -inf */
-            return 0.0f;
-        if (abstop >= (0x7f800000u >> 20))   /* inf or nan */
-            return x + x;
-        if (x > 0x1.62e42ep6f)
-            return hwm_asfloat(0x7f800000u);
-        if (x < -0x1.9fe368p6f)
-            return 0.0f;
-    }
-    double z = (0x1.71547652b82fep+0 * HWM_EXP_N) * xd;
-    double kd = z + 0x1.8p+52;
-    const uint64_t ki = hwm_asuint64(kd);
-    kd -= 0x1.8p+52;
-    const double r = z - kd;
-    uint64_t t = hwm_exp_tab[ki % HWM_EXP_N];
-    t += ki << (52 - 5);
-    const double s = hwm_asdouble(t);
-    z = hwm_exp_c[0] * r + hwm_exp_c[1];
-    const double r2 = r * r;
-    double y = hwm_exp_c[2] * r + 1;
-    y = z * r2 + y;
-    y = y * s;
-    return (float)y;
+    if (!(x == x))
+        return x + x;
+    if (x > 0x1.62e42ep6f)
+        return hwm_asfloat(0x7f800000u);
+    if (x < -0x1.9fe368p6f)
+        return 0.0f;
+    const float kf = (x * 0x1.715476p+0f + 0x1.8p23f) - 0x1.8p23f;   /* round(x / ln 2) */
+    const int k = (int)kf;
+    const float r = (x - kf * 0x1.62e400p-1f) - kf * 0x1.7f7d1cp-20f;   /* |r| <= ln 2 / 2 */
+    float p = 0x1.6c16c2p-10f;   /* Taylor series of exp to degree 6 */
+    p = p * r + 0x1.111112p-7f;
+    p = p * r + 0x1.555556p-5f;
+    p = p * r + 0x1.555556p-3f;
+    p = p * r + 0.5f;
+    p = p * r + 1.0f;
+    p = p * r + 1.0f;
+    /* p * 2^k in two factors, so that k from -150 to 128 neither overflows nor underflows on the way */
+    const int k1 = k / 2, k2 = k - k1;
+    return p * hwm_asfloat((uint32_t)(k1 + 127) << 23) * hwm_asfloat((uint32_t)(k2 + 127) << 23);
 }
-
-static const struct { double invc, logc; } hwm_log_tab[16] = {
-    {0x1.661ec79f8f3bep+0, -0x1.57bf7808caadep-2}, {0x1.571ed4aaf883dp+0, -0x1.2bef0a7c06ddbp-2},
-    {0x1.49539f0f010bp+0, -0x1.01eae7f513a67p-2},  {0x1.3c995b0b80385p+0, -0x1.b31d8a68224e9p-3},
-    {0x1.30d190c8864a5p+0, -0x1.6574f0ac07758p-3}, {0x1.25e227b0b8eap+0, -0x1.1aa2bc79c81p-3},
-    {0x1.1bb4a4a1a343fp+0, -0x1.a4e76ce8c0e5ep-4}, {0x1.12358f08ae5bap+0, -0x1.1973c5a611cccp-4},
-    {0x1.0953f419900a7p+0, -0x1.252f438e10c1ep-5}, {0x1p+0, 0x0p+0},
-    {0x1.e608cfd9a47acp-1, 0x1.aa5aa5df25984p-5},  {0x1.ca4b31f026aap-1, 0x1.c5e53aa362eb4p-4},
-    {0x1.b2036576afce6p-1, 0x1.526e57720db08p-3}, {0x1.9c2d163a1aa2dp-1, 0x1.bc2860d22477p-3},
-    {0x1.886e6037841edp-1, 0x1.1058bc8a07ee1p-2}, {0x1.767dcf5534862p-1, 0x1.4043057b6ee09p-2},
-};
-static const double hwm_log_a[3] = {-0x1.00ea348b88334p-2, 0x1.5575b0be00b6ap-2, -0x1.ffffef20a4123p-2};
 
 float hw_logf(float x)
 {
     uint32_t ix = hwm_asuint(x);
+    int sub = 0;
     if (ix == 0x3f800000u)
         return 0.0f;
     if (ix - 0x00800000u >= 0x7f800000u - 0x00800000u) {
@@ -522,23 +490,26 @@ float hw_logf(float x)
         if (ix == 0x7f800000u)
             return x;
         if ((ix & 0x80000000u) || ix * 2 >= 0xff000000u)
-            return (x - x) / (x - x);          /* nan */
-        ix = hwm_asuint(x * 0x1p23f);
-        ix -= 23u << 23;
+            return (x - x) / (x - x);
+        ix = hwm_asuint(x * 0x1p23f);   /* subnormal: scaled, exponent corrected below */
+        sub = 23;
     }
-    const uint32_t tmp = ix - 0x3f330000u;
-    const int i = (tmp >> (23 - 4)) % 16;
-    const int k = (int32_t)tmp >> 23;
-    const uint32_t iz = ix - (tmp & 0xff800000u);
-    const double invc = hwm_log_tab[i].invc, logc = hwm_log_tab[i].logc;
-    const double z = hwm_asfloat(iz);
-    const double r = z * invc - 1;
-    const double y0 = logc + (double)k * 0x1.62e42fefa39efp-1;
-    const double r2 = r * r;
-    double y = hwm_log_a[1] * r + hwm_log_a[2];
-    y = hwm_log_a[0] * r2 + y;
-    y = y * r2 + (y0 + r);
-    return (float)y;
+    /* x = 2^e m, m in [sqrt(1/2), sqrt(2)) */
+    int e = (int)(ix >> 23) - 127 - sub;
+    uint32_t mi = (ix & 0x007fffffu) | 0x3f800000u;
+    if (mi > 0x3fb504f3u) {
+        mi -= 0x00800000u;
+        e++;
+    }
+    const float f = hwm_asfloat(mi) - 1.0f, sd = f / (2.0f + f), s2 = sd * sd;
+    /* log m = 2 atanh(sd) = 2 (sd + sd^3 / 3 + ... + sd^9 / 9), |sd| <= 0.1716 */
+    float q = 0x1.c71c72p-4f;
+    q = q * s2 + 0x1.24924ap-3f;
+    q = q * s2 + 0x1.99999ap-3f;
+    q = q * s2 + 0x1.555556p-2f;
+    const float lm = 2.0f * sd + 2.0f * sd * s2 * q;
+    const float ef = (float)e;
+    return ef * 0x1.62e400p-1f + (ef * 0x1.7f7d1cp-20f + lm);
 }
 
 

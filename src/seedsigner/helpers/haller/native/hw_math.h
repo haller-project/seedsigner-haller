@@ -2,13 +2,15 @@
  * Mathematical functions of the handwriting library, without the C math
  * library: the same bits on every machine, those
  * of the functions that numpy and Python call on the Raspberry Pi (glibc
- * 2.28, no FMA), except exp. To be compiled with -ffp-contract=off.
+ * 2.28, no FMA), except exp, expf and logf. To be compiled with
+ * -ffp-contract=off.
  *
  * hw_exp, hw_log: correctly rounded (CORE-MATH). The log of glibc 2.28 is
  *   correctly rounded; its exp (IBM, without its slow path) differs by one
  *   ulp on about 0.08 % of the inputs, and no free implementation gives it.
  * hw_log1p, hw_log1pf: fdlibm as in glibc 2.28.
- * hw_expf, hw_logf: ARM optimized routines as in glibc 2.28 and later.
+ * hw_expf, hw_logf: single precision only (no double), at most 3 and 2 ulp
+ *   from the exact value; not the bits of glibc.
  * hw_fma, hw_scalbn: musl (exact operations).
  * hw_atan2: correctly rounded (CORE-MATH); the atan2 of glibc 2.28 on the Pi gives the same bits (200 000 pairs).
  * hw_hypot: correctly rounded (CORE-MATH), as math.hypot of Python 3.10 to 3.14 (which does not call the C library).

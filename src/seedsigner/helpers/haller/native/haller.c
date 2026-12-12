@@ -241,6 +241,22 @@ static int model_open(haller_model **model, const void *data, size_t size, void 
         return HALLER_ERR_MODEL;
     /* the weights reordered for the path of the build, after the storage */
     const size_t reader_pack = hw_network_pack_size(&st->reader), detector_pack = hw_detector_pack_size(&st->detector);
+#if defined(HW_PIE_PACKS)
+    /* or read in place, when the blob holds them (entry "pie.packs", hw_network_pack_attach) */
+    size_t packs_size = 0;
+    const uint8_t *packs = entry(b, "pie.packs", &packs_size);
+    if (packs) {
+        if (packs_size != ALIGN(reader_pack) + ALIGN(detector_pack) || !reader_pack || !detector_pack)
+            return HALLER_ERR_MODEL;
+        if (need) {
+            *need = ALIGN(sizeof *st);
+            return HALLER_OK;
+        }
+        hw_network_pack_attach(&st->reader, packs);
+        hw_detector_pack_attach(&st->detector, packs + ALIGN(reader_pack));
+        goto opened;
+    }
+#endif
     if (need) {
         *need = ALIGN(sizeof *st) + ALIGN(reader_pack) + ALIGN(detector_pack);
         return HALLER_OK;
@@ -252,6 +268,9 @@ static int model_open(haller_model **model, const void *data, size_t size, void 
         hw_network_pack(&st->reader, packed);
     if (detector_pack)
         hw_detector_pack(&st->detector, packed + ALIGN(reader_pack));
+#if defined(HW_PIE_PACKS)
+opened:
+#endif
     e->net = &st->reader;
     e->classes = st->reader.classes;
     e->detector = &st->detector;

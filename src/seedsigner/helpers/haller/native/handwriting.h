@@ -86,6 +86,20 @@ typedef struct {
 size_t hw_network_pack_size(const hw_network *net);
 void hw_network_pack(hw_network *net, void *buf);
 
+/*
+ * HW_PIE_PACKS (ESP32-P4 vector path with its reordered copies): the copies may
+ * be written once, before the build, into the weights blob (entry "pie.packs",
+ * the bytes hw_network_pack then hw_detector_pack write, each at a multiple of
+ * 16 bytes) and read there in place: hw_network_pack_attach and
+ * hw_detector_pack_attach set net->wp to `buf` without writing, and set to NULL
+ * the plain weights of the layers they cover, which the vector path no longer
+ * reads. The memory of the model then holds no copy of the weights.
+ */
+#if !defined(HW_GENERIC) && !defined(HW_SIMD) && !defined(HW_UNPACKED) && defined(__riscv_xespv)
+#define HW_PIE_PACKS 1
+#endif
+void hw_network_pack_attach(hw_network *net, const void *buf);
+
 /* Prefix tree of the dictionary, nodes stored parent before child (node 0:
  * root). Letters are class indices 1-36. */
 typedef struct {
@@ -169,6 +183,7 @@ typedef struct {
  * (first layer and output layer excepted). */
 size_t hw_detector_pack_size(const hw_detector *net);
 void hw_detector_pack(hw_detector *net, void *buf);
+void hw_detector_pack_attach(hw_detector *net, const void *buf);   /* HW_PIE_PACKS, see hw_network_pack_attach */
 
 size_t hw_detector_work_size(const hw_detector *net);
 

@@ -942,6 +942,27 @@ void hw_network_pack(hw_network *net, void *buf)
 }
 
 
+#if defined(HW_PIE_PACKS)
+/* the copy of hw_network_pack already written in `buf`: the same pointers, nothing written; the plain weights of the
+ * layers it covers set to NULL (not read by the vector path) */
+void hw_network_pack_attach(hw_network *net, const void *buf)
+{
+    const uint32_t *in = buf;
+    for (int i = 0; i < 6; i++)
+        net->wp[i] = NULL;
+    for (int i = 1; i < 6; i++) {
+        if (!packable(net, i))
+            continue;
+        int O, C, taps;
+        layer_shape(net, i, &O, &C, &taps);
+        net->wp[i] = in;
+        in += PACK_LAYER(NULL, O, C, taps, NULL);
+        net->w[i] = NULL;
+    }
+}
+#endif
+
+
 #if !defined(HW_SIMD)
 /* s0..s3 += sum over the n pairs of channels c of pair(p + 2c) * k[4c + j]
  * (smlad, modulo 2^32). ARM: LDM of the four weights of a pair, two pairs per
@@ -1628,6 +1649,26 @@ void hw_detector_pack(hw_detector *net, void *buf)
     net->wp[0] = NULL;
     detector_pad(net, buf);
 }
+
+
+#if defined(HW_PIE_PACKS)
+/* the copy of hw_detector_pack already written in `buf` (see hw_network_pack_attach): every layer but the first, then
+ * the output layer, whose plain weights are set to NULL */
+void hw_detector_pack_attach(hw_detector *net, const void *buf)
+{
+    const int16_t *in = buf;
+    size_t n = 0;
+    net->wp[0] = NULL;
+    for (int i = 1; i < HW_DETECTOR_LAYERS; i++) {
+        int ca, cb;
+        layer_inputs(net, i, &ca, &cb);
+        net->wp[i] = (const uint32_t *)(in + n);
+        n += pad_layer(NULL, net->channels[i], ca, cb, NULL);
+        net->w[i] = NULL;
+    }
+    net->wo = NULL;
+}
+#endif
 
 
 /* the copy of a band of a concatenation, rows in two halves (hw_halves): rows [ya, yb) of a (ca channels) and of b

@@ -21,5 +21,5 @@ some of its source files, unchanged, on top of our imitation layer.
 | `emulator/` | PC emulator of the application (x86-64 Linux) |
 
 Recipes: [Build recipes](../../docs/haller_build_recipes.md#4-esp32-p4) for
-the firmware, [Headless emulator](../../docs/emulator.md#esp32-p4-board) for
+the firmware, [Headless emulator](../../docs/emulator.md#8-esp32-p4-board) for
 the emulator.

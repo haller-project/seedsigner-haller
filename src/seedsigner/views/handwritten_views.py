@@ -1,14 +1,14 @@
 """
-Loads a seed from a photo of its handwritten words: a SeedSigner 12-word or 24-word
+Loads a seed by scanning its handwritten words: a SeedSigner 12-word or 24-word
 seed card, or a free list of words.
 
 Flow: photo (HandwrittenScanView), reading (HandwrittenReadView),
-result (HandwrittenStatusView: checksum, fingerprint written with the words, Word Check Code
-below the last word, and the confidence of the reader for information), check of the
+result (HandwrittenStatusView: checksum, fingerprint written on the page, Word Check Code
+written on the page, and the confidence of the reader for information), check of the
 words (HandwrittenCheckView: one word at a time, the words pointed at by the Word Check Code
 or marked by the reader first), then, when the seed was not verified by its
 fingerprint, its fingerprint (HandwrittenFingerprintView), when every word was confirmed
-and the page shows no trace of a Word Check Code, the code to write under the last word
+and the page shows no trace of a Word Check Code, the code to write on the page
 (HandwrittenWriteCodeView), and the standard SeedFinalizeView. Checking the words is
 always required, except when the checksum, the fingerprint and the Word Check Code all agree
 (`Reading.review_optional`): it is then offered.
@@ -199,9 +199,9 @@ class HandwrittenReadFailedView(View):
 class HandwrittenStatusView(View):
     """
     Result of the reading: a neutral title, one row per check
-    (checksum, fingerprint written with the words, Word Check Code below the last word), the
-    confidence of the reader, for information only and left out when every check
-    passes, and a line in the color of the state (verified, not verified, not a valid
+    (checksum, fingerprint written on the page, Word Check Code written on the page), the
+    confidence of the reader (first row, for information only), and, unless the review is
+    optional, a line in the color of the state (verified, not verified, not a valid
     seed).
     The words are then checked, unless the checksum, the fingerprint and the Word Check Code
     all agree (`reading.review_optional`): loading the seed is then the button selected,

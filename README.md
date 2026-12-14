@@ -2,23 +2,40 @@
 
 ![Image of SeedSigners in Mini Pill Enclosures](docs/img/Mini_Pill_Main_Photo.jpg)
 
-> **This fork adds Haller: loading a seed from its handwritten words.**
-> Point the camera at your seed words written on paper or on a seed card.
-> Haller reads them offline, on the device, so you do not type them one by one.
-> If you also wrote the fingerprint of the seed (8 hexadecimal digits),
-> Haller checks the words against it and tells you when the seed is
-> verified. You then compare each word with the paper: this review is
-> required, unless the fingerprint and the Word Check Code (WCC, two groups
-> of three letters written with the words) both match; it stays recommended
-> even then.
+> **This fork adds Haller: load a seed by scanning its handwritten words.**
 >
-> Status: proof of concept, disabled by default ("Handwritten seeds" in the
-> advanced settings). It runs on the Raspberry Pi Zero, on a PC, and in the
-> MicroPython application of the ESP32-P4.
+> Haller is an open-source reader of handwritten BIP39 seed words, built to
+> run offline inside signing devices. You show your words to the camera,
+> written on paper or on a seed card, and Haller reads them on the device: you
+> do not type them one by one. This fork is its implementation in SeedSigner;
+> the version it ships is Haller-2. Project site, demonstration and test
+> seeds: [hallerseed.org](https://hallerseed.org).
+>
+> - **Always compare the words read with your paper.** The review of every word
+>   is required. It becomes optional, in one click, only when three checks
+>   agree: the BIP39 checksum, the fingerprint and the Word Check Code. It stays
+>   recommended even then.
+> - **Fingerprint and Word Check Code (WCC): recommended, not required.**
+>   Write each on its own line, anywhere on the page. SeedSigner shows the
+>   fingerprint of the words, without a passphrase, when a seed is loaded. The
+>   WCC is under Seed options → Backup seed → Word Check Code (with handwritten
+>   seeds enabled). The WCC (experimental) is six letters computed from the
+>   words: keep it as secret as the words. See the
+>   [Word Check Code specification](https://hallerseed.org/spec.html).
+> - **English BIP39 word list only.** Test seeds only: this is new, unaudited
+>   software.
+>
+> Status: proof of concept, disabled by default (Settings → Advanced →
+> "Handwritten seeds"). It runs on the Raspberry Pi Zero, on a PC, and in the
+> MicroPython application of the ESP32-P4. The official SeedSigner OS images
+> listed below do not include Haller. To build a microSD image with it, use the
+> [Haller fork of SeedSigner OS](https://github.com/haller-project/seedsigner-os)
+> (branch `haller-2`), or install Raspberry Pi OS by hand
+> ([recipe](docs/haller_build_recipes.md#3-raspberry-pi-zero)).
 >
 > - How it works, its limits and its threat model: [Handwritten seeds](docs/handwritten_seeds.md)
-> - Build the engine, rebuild its weights blob, cross-build for the Pi Zero and the ESP32-P4: [Build recipes](docs/haller_build_recipes.md)
-> - Try it on a PC, with a photo in front of the emulated camera: [Emulator](docs/emulator.md)
+> - Build the engine and its weights blob, for a PC, the Pi Zero and the ESP32-P4: [Build recipes](docs/haller_build_recipes.md)
+> - Try it on a PC, with an image in front of the emulated camera: [Emulator](docs/emulator.md)
 > - The weights and how they are trained: the [Haller repository](https://github.com/haller-project/haller)
 
 ---------------
@@ -68,7 +85,7 @@ If you have specific questions about the project, our [Telegram Group](https://t
   * Guided interface to manually transcribe a seed to the SeedQR format for instant seed loading [(video)](https://youtu.be/c1-PqTNx1vc).
   * BIP39 passphrase (aka 13th or 25th word) support.
   * Import any existing seed phrase via an optimized seed word entry interface.
-  * Load a seed from its handwritten words, read offline by the camera (this fork, proof of concept, [details](docs/handwritten_seeds.md)).
+  * Load a seed by scanning its handwritten words, read offline on the device (this fork, proof of concept, [details](docs/handwritten_seeds.md)).
   * Partial support for Electrum Segwit seed phrases [(info)](docs/electrum.md).
 
 * Wallet setup and transaction signing:

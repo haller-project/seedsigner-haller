@@ -1,12 +1,14 @@
 # Handwritten seeds: build recipes
 
-How to build and check the engine of the handwritten seed reader (Haller-2)
-from a fresh clone of this repository: on a development machine, for the
-Raspberry Pi Zero, for the ESP32-P4, and how to rebuild its weights blob.
-How the engine works: [handwritten_seeds.md](handwritten_seeds.md).
+How to build and check the engine of the handwritten seed reader from a
+fresh clone of this repository: on a development machine, for the Raspberry
+Pi Zero and for the ESP32-P4, and how to rebuild its weights blob. The engine
+is Haller, an offline reader of handwritten BIP39 words; this repository
+ships its second version, Haller-2. How it works:
+[handwritten_seeds.md](handwritten_seeds.md).
 
 Every recipe starts from the root of a clone of this repository, with its
-submodule:
+submodules:
 
 ```bash
 git clone --recurse-submodules -b handwritten-seed https://github.com/haller-project/seedsigner-haller
@@ -29,17 +31,18 @@ pytest
 ```
 
 Expected: every test passes, except the expected failures (`xfail`): the
-pages of the regression bench marked `pending` in
-`tests/handwriting_regression/cases.json` (2 in this release). The engine tests
-(`tests/haller_internal`) take most of the time: from 8 to 20 minutes for the
-whole suite on 16 threads. They build the tools library when it is missing.
+pages of the regression set marked `pending` in
+`tests/handwriting_regression/cases.json` (2 in this release). `pytest` runs
+in one process: the whole suite took 11 to 19 minutes on a 16-thread desktop
+machine. The engine tests (`tests/haller_internal`) take most of that time;
+they build the tools library when it is missing.
 
 The readings are bit-identical on every platform: the frozen reference
 `tests/haller_internal/haller_reference.json` (SHA-256 of every reading of the
-regression bench) holds whatever the compiler, gcc or clang, x86 or ARM. The
+regression set) holds whatever the compiler, gcc or clang, x86 or ARM. The
 library file itself depends on the compiler.
 
-To read your own test photos without a device:
+To read your own images of test seeds without a device:
 [Trying it on a development machine](handwritten_seeds.md#trying-it-on-a-development-machine).
 
 ## 2. Weights blob from the trained weights
@@ -127,24 +130,26 @@ The result is the file the Pi builds itself, bit for bit. For the engine of
 this release (`src/seedsigner/helpers/haller/native` unchanged), the SHA-256 is
 `314d9986ad0389b0f63d49be56282ccc23953f676ce2bc7c2b2b8123cf3be548`
 (`b4c22a1474811f5f0042c05b7bc008095706ac7245a4c110cc11ddebffbd84bf` after
-`llvm-objcopy --strip-all`). The vector path of the ESP32-P4 is not compiled
-for the Pi: the code and the data of the library are those of the engine
-without it; only the names of some local static symbols in its symbol table
-differ (their numbering). Copy it to
+`llvm-objcopy --strip-all`). The Pi build does not compile the ESP32-P4
+vector code, so its code and data are those of an engine without that vector
+code. Only the numbering of a few local static symbols in the symbol table
+differs. Copy it to
 `src/seedsigner/helpers/haller/native/libhaller.so` on the Pi.
 
 `bash tools/pi-zero/build.sh /tmp/libhaller_tools-pi.so libhaller_tools.so`
-builds the tools library for the benches the same way.
+builds the tools library for the tests the same way.
 
 ### SeedSigner OS
 
-The SeedSigner OS image builds the library with its own Buildroot toolchain
-(Buildroot package `seedsigner-handwriting`, branch `haller-2` of the
-SeedSigner OS fork, not published yet): the toolchain wrapper adds the CPU
-flags of the board, the other flags are those of the Makefile, and the package
-installs `libhaller.so` next to the Python sources of the app. The readings are
-the same bits; the library file differs from the one of section 3 (another
-gcc), and its speed on the Pi Zero has not been measured.
+The official SeedSigner OS images do not include Haller. The
+[Haller fork of SeedSigner OS](https://github.com/haller-project/seedsigner-os)
+(branch `haller-2`, recipe in its README) builds an image with it. Its
+Buildroot package `seedsigner-handwriting` builds the library with the
+Buildroot toolchain: the toolchain wrapper adds the CPU flags of the board,
+the other flags are those of the Makefile, and the package installs
+`libhaller.so` next to the Python sources of the app. The readings are the
+same bits. The library file differs from the one built above (another gcc),
+and its speed on the Pi Zero has not been measured.
 
 ## 4. ESP32-P4
 
@@ -152,7 +157,8 @@ The reader also runs in the MicroPython SeedSigner application of the
 [seedsigner-micropython-builder](https://github.com/kdmukai/seedsigner-micropython-builder)
 on the Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3. The engine is the one of this
 repository: when the compiler targets the ESP32-P4, it takes its vector path
-(PIE instructions, on its two cores), with the same results as the scalar code.
+(PIE, the SIMD extension of the ESP32-P4 RISC-V cores, on both cores), with the
+same results as the scalar code.
 The files of the integration
 are in `tools/esp32p4/`:
 
@@ -161,7 +167,7 @@ are in `tools/esp32p4/`:
 | `haller_esp/` | ESP-IDF component: engine, memory of the board, screens, weights read in place from the flash; build options in `haller_config.cmake` |
 | `modhaller_esp.c` | MicroPython module `_haller` |
 | `app/seedsigner/` | views, screens and `seedsigner.helpers.haller` of the MicroPython application |
-| `patch_app.py`, `patch_camera.py` | additions to the application (setting, menu entry) and to the camera (still of 960 x 1280, stop that keeps the still) |
+| `patch_app.py`, `patch_camera.py` | additions to the application (setting, menu entry) and to the camera (still of 960 × 1280, stop that keeps the still) |
 | `pie_blob.sh`, `pie_blob.c`, `pie_x86.py` | the weights blob of the board: the blob plus the reordered copies of the weights for the vector path, written on the host by the engine with its PIE instructions emulated in C |
 | `install.sh`, `build_firmware.sh` | installation into a clone of the builder, build of the firmware |
 
@@ -206,13 +212,13 @@ is the same file on every host, SHA-256
 The firmware image is not reproducible bit for bit: the configuration of the
 builder writes the build date and time into it (`CONFIG_APP_COMPILE_TIME_DATE`,
 without `CONFIG_APP_REPRODUCIBLE_BUILD`). The files and their origin: `tools/esp32p4/README.md`; the
-same application on a PC: [ESP32-P4 board](emulator.md#esp32-p4-board).
+same application on a PC: [ESP32-P4 board](emulator.md#8-esp32-p4-board).
 
 ## 5. What is not here
 
 - An emulator of the device: see [Headless emulator](emulator.md), which runs
   the screens and the engine of a clone, of another work tree or of any branch,
-  with a photo in front of the camera, and the MicroPython application of the
+  with an image in front of the camera, and the MicroPython application of the
   ESP32-P4 board on a PC.
 - The training and the weights: the Haller repository and its recipes.
 - The reference vectors of the networks (`tests/haller_vectors/`) are checked

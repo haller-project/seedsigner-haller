@@ -1,7 +1,7 @@
 # Headless emulator
 
 Run SeedSigner on a development machine, without a Raspberry Pi, a screen or
-a camera, and drive it from the command line: press its keys, put a photo in
+a camera, and drive it from the command line: press its keys, put an image in
 front of its camera, take screenshots, and follow its views and the readings
 of handwritten seeds. Use it to try a branch, to reproduce a bug, or to
 script a walk through the screens.
@@ -10,9 +10,9 @@ What the emulator replaces, and what it keeps:
 
 | Device part | In the emulator |
 |---|---|
-| ST7789 screen, 240 x 240 | each new frame is written to `screen.png` in the session directory (20 frames per second at most) |
+| ST7789 screen, 240 × 240 | each new frame is written to `screen.png` in the session directory (20 frames per second at most) |
 | Joystick and keys 1 to 3 | `RPi.GPIO` is replaced by pin levels; a key press holds its pin low for 150 ms |
-| OV5647 camera | the preview and the still come from the photo you give, fitted to the 4:3 field of the sensor |
+| OV5647 camera | the preview and the still come from the image you give, fitted to the 4:3 field of the sensor |
 | QR decoding, microSD, screensaver | switched off |
 | SeedSigner code, engine of the handwritten seed reader | unchanged: the code of the source tree you choose |
 
@@ -20,7 +20,7 @@ Three tools are in `tools/`:
 
 - `tools/emulator/emulator.py`: the emulator itself (one process per session);
 - `tools/emulator/drive.py`: the client that starts it and sends commands;
-- `tools/read_photo.py`, for the engine alone: reads photos and prints the
+- `tools/read_photo.py`, for the engine alone: reads images and prints the
   result of each reading, without the screens.
 
 ## 1. Setup
@@ -38,7 +38,7 @@ builds the engine library (`make libhaller.so`) when it is missing.
 
 ## 2. A walk to a loaded seed
 
-The pages of the regression bench (`tests/handwriting_regression/images/`)
+The pages of the regression set (`tests/handwriting_regression/images/`)
 are synthetic pages of test seeds. This one holds 12 words, their
 fingerprint and their Word Check Code (WCC):
 
@@ -53,7 +53,7 @@ $E keys press              # take the still; the reading starts
 $E wait HandwrittenStatusView
 $E screenshot result.png --scale 2
 $E state                   # view, last reading: status, checks, time
-$E keys press              # Load seed (the review of the words is optional here)
+$E keys press              # Load seed (the review is optional here, and still recommended)
 $E wait SeedFinalizeView
 $E keys press              # Done
 $E wait SeedOptionsView    # the seed is loaded
@@ -67,8 +67,9 @@ number and its view (`0015-HandwrittenStatusView.png`). The reading takes
 less than a second on a desktop processor, several seconds on a Raspberry Pi
 Zero.
 
-A page read without a verified fingerprint leads to "Check 12 words": the
-review of each word, with `up`, `down` and `press`.
+Unless the checksum, the fingerprint and the WCC all agree, the result screen
+offers only "Check 12 words": the review of each word, with `up`, `down` and
+`press`.
 
 ## 3. Commands
 
@@ -76,16 +77,16 @@ review of each word, with `up`, `down` and `press`.
 |---|---|
 | `start [--source TREE \| --ref REF] [--photo P] [--record DIR] [--idle S]` | starts the emulator in the background and waits for the main menu |
 | `keys K [K ...]` | presses the keys one after the other: `up down left right press key1 key2 key3` |
-| `photo [P]` | puts another photo in front of the camera (none without a path) |
+| `photo [P]` | puts another image in front of the camera (none without a path) |
 | `wait VIEW [--timeout S]` | waits until a view of that class runs |
 | `screenshot OUT.png [--scale N]` | copies the screen, enlarged with sharp pixels |
-| `state` | JSON: view, photo, last reading (status, checks, word count, time; never the words) |
+| `state` | JSON: view, image, last reading (status, checks, word count, time; never the words) |
 | `stop` | stops the emulator |
 
 Every command takes `--session DIR` (default
 `~/.cache/seedsigner-emulator/session`, or `$SEEDSIGNER_EMULATOR_SESSION`).
 The session directory holds `screen.png`, `state.json`, `events.jsonl` (views,
-photos, readings), `emulator.log`, and `settings.json`: the SeedSigner
+images, readings), `emulator.log`, and `settings.json`: the SeedSigner
 settings, kept from one start to the next. Handwritten seeds are enabled in a
 new session (they are disabled by default in SeedSigner). The emulator stops
 by itself after 20 minutes without a command (`--idle`).
@@ -106,15 +107,15 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
 
 `state` gives the commit that runs (`commit`, none for a tree outside git).
 
-## 5. Photos
+## 5. Images
 
-- The photo keeps its own resolution, padded to the 4:3 format of the sensor
-  with its mean color. It is reduced only when larger than 2592 x 1944. It is
+- The image keeps its own resolution, padded to the 4:3 format of the sensor
+  with its mean color. It is reduced only when larger than 2592 × 1944. It is
   never enlarged: an enlargement adds no detail and would change the reading.
-- The EXIF orientation is applied, as a phone shows the photo.
+- The EXIF orientation is applied, as a phone shows the image.
 - The padding to 4:3 can change the reading of a page: `tools/read_photo.py`
-  reads the photo as given, so the two tools may give different trust levels
-  for the same file. Pad the photo to 4:3 yourself to compare them.
+  reads the image as given, so the two tools may give different trust levels
+  for the same file. Pad the image to 4:3 yourself to compare them.
 - Use test seeds only, never a real seed: the screens of the review show the
   words, and `screen.png` and the recorded frames keep them.
 
@@ -123,7 +124,7 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
 - Time: the reading and the screens run at the speed of your machine.
   Measure times on a Raspberry Pi Zero.
 - Camera: no blur, noise, exposure or focus of the sensor. The still is the
-  photo given, saved as JPEG at quality 95.
+  image given, saved as JPEG at quality 95.
 - QR codes are not decoded; the screensaver is off; long presses (key
   repeat) are not emulated.
 - The readings are those of the device, bit for bit: the engine is the same C
@@ -134,7 +135,7 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
 `tests/test_emulator.py` checks the virtual camera and buttons, then runs
 the walk of section 2 in a child process (about 15 seconds).
 
-## ESP32-P4 board
+## 8. ESP32-P4 board
 
 `tools/esp32p4/emulator/` runs the SeedSigner MicroPython application of the
 Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3, with the reading of handwritten
@@ -145,9 +146,9 @@ ESP-IDF and the board.
 
 | Board part | In the emulator |
 |---|---|
-| ST7701 display, 800 x 480 | LVGL draws into a frame buffer written to `screen.png` (20 frames per second at most) |
+| ST7701 display, 800 × 480 | LVGL draws into a frame buffer written to `screen.png` (20 frames per second at most) |
 | GT911 touch screen | `tap` and `swipe` commands |
-| OV5647 camera and its pipeline | the photo you give, fitted to the 960 x 1280 field of the sensor, in RGB565 |
+| OV5647 camera and its pipeline | the image you give, fitted to the 960 × 1280 field of the sensor, in RGB565 |
 | FreeRTOS, esp_lvgl_port, heap of the board | threads, mutexes and a simulated PSRAM of 18.2 MB: an allocation the board would refuse fails |
 | QR decoding | absent |
 | The application, LVGL, the screens, the bindings, the engine and its weights | built from the builder prepared by `install.sh`, unchanged |

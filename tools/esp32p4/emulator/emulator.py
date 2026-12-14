@@ -201,7 +201,11 @@ class Supervisor:
             return {"view": ev.get("view")}
         if kind == "reading":
             fp, code = ev.get("fingerprint", 0), ev.get("check_code", 0)
-            reading = {"status": ev.get("status"), "failure": ev.get("failure"), "count": ev.get("count"),
+            # the same keys as the state of the Raspberry Pi emulator (tools/emulator)
+            status, failure = ev.get("status"), ev.get("failure")
+            status = status.lower() if isinstance(status, str) else status
+            reading = {"status": status, "verified": status == "verified",
+                       "failure": failure.lower() if isinstance(failure, str) else failure, "count": ev.get("count"),
                        "checksum_valid": ev.get("checksum_valid"),
                        "fingerprint": CHECK_STATES[fp] if 0 <= fp < 4 else fp,
                        "check_code": CHECK_STATES[code] if 0 <= code < 4 else code,
@@ -304,7 +308,7 @@ class Supervisor:
 
 # --- client ------------------------------------------------------------------------------------------
 
-class NotRunning(Exception):
+class NotRunning(ConnectionError):
     pass
 
 

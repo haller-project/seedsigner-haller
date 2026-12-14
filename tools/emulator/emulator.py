@@ -393,9 +393,12 @@ def install_probes(session: Session) -> None:
             session.event("reading", f"error {type(e).__name__}", seconds=seconds)
             raise
         seconds = round(time.perf_counter() - start, 2)
+        # the same keys as the state of the ESP32-P4 emulator (tools/esp32p4/emulator)
         summary = {"status": reading.status.name.lower(), "verified": reading.verified,
-                   "count": len(reading.words) or reading.found_count, "review_optional": reading.review_optional,
+                   "failure": reading.failure.name.lower() if reading.failure is not None else None,
+                   "count": len(reading.words) or reading.found_count, "checksum_valid": reading.checksum_valid,
                    "fingerprint": reading.fingerprint.name.lower(), "check_code": reading.check_code.name.lower(),
+                   "review_optional": reading.review_optional, "to_review": sorted(i + 1 for i in reading.doubtful),
                    "seconds": seconds}
         session.save_state(reading=summary)
         session.event("reading", f"{summary['count']} words, {summary['status']}, "

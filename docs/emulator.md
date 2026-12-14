@@ -80,7 +80,7 @@ offers only "Check 12 words": the review of each word, with `up`, `down` and
 | `photo [P]` | puts another image in front of the camera (none without a path) |
 | `wait VIEW [--timeout S]` | waits until a view of that class runs |
 | `screenshot OUT.png [--scale N]` | copies the screen, enlarged with sharp pixels |
-| `state` | JSON: view, image, last reading (status, checks, word count, time; never the words) |
+| `state` | JSON: view, image, last reading (never the words): `status` (`verified`, `high`, `medium`, `low`, `not_found`), `verified`, `failure`, `count`, `checksum_valid`, `fingerprint` and `check_code` (`absent`, `unreadable`, `match`, `mismatch`), `review_optional`, `to_review` (word numbers), `seconds`; the same keys in the ESP32-P4 emulator |
 | `stop` | stops the emulator |
 
 Every command takes `--session DIR` (default

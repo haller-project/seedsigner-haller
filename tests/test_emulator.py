@@ -113,3 +113,16 @@ def test_a_whole_run_to_a_loaded_seed(tmp_path):
     finally:
         drive("stop")
     assert json.loads(drive("state").stdout)["status"] == "stopped"
+
+
+def test_esp32_client_on_a_new_session(tmp_path):
+    """ The client of the ESP32-P4 emulator on a session without emulator: alive() is False and stop() returns,
+    so that `start` can run on a new session. """
+    path = os.path.join(ROOT, "tools", "esp32p4", "emulator", "emulator.py")
+    spec_esp = importlib.util.spec_from_file_location("esp32_emulator", path)
+    esp = importlib.util.module_from_spec(spec_esp)
+    spec_esp.loader.exec_module(esp)
+    assert esp.alive(tmp_path) is False
+    esp.stop(tmp_path)
+    with pytest.raises(esp.NotRunning):
+        esp.send(tmp_path, {"cmd": "ping"})

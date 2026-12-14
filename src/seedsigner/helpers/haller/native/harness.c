@@ -732,6 +732,9 @@ static int floor_pil(double v)
 #if defined(HW_FLOAT_CROP) && HW_FLOAT_CROP != 2
 #error "HW_FLOAT_CROP: only 2 (float with a bound and a fallback to double, the same bits) is supported"
 #endif
+/* the pixel functions below serve the HW_FLOAT_CROP path only: the double path is written out in transform_part and
+   transform_lazy */
+#ifdef HW_FLOAT_CROP
 typedef struct { const uint8_t *in; size_t stride; const struct lazy_reduced *lazy; } crop_source;
 static inline uint8_t lazy_at_source(const crop_source *s, int x, int y);
 
@@ -766,7 +769,6 @@ static inline uint8_t crop_pixel_d(const double *a, const crop_source *s, int w,
     return (uint8_t)v1;
 }
 
-#ifdef HW_FLOAT_CROP
 static inline int floor_f(float v)
 {
     if (v >= 0.0f)
@@ -848,7 +850,6 @@ static inline int crop_pixel_f(const float *a, const crop_source *s, int w, int 
     *o = (uint8_t)v;
     return 1;
 }
-#endif
 
 #ifdef HW_CROP_STATS
 #include <stdio.h>
@@ -863,7 +864,6 @@ __attribute__((destructor)) static void crop_stats(void)
 static inline uint8_t crop_pixel(const double *a, const float *af, const crop_source *s, int w, int h, int fill, int x,
                                  int y)
 {
-#ifdef HW_FLOAT_CROP
     uint8_t o;
 #ifdef HW_CROP_STATS
     hw_crop_pixels++;
@@ -874,11 +874,8 @@ static inline uint8_t crop_pixel(const double *a, const float *af, const crop_so
     hw_crop_fallbacks++;
 #endif
     return crop_pixel_d(a, s, w, h, fill, x, y);
-#else
-    (void)af;
-    return crop_pixel_d(a, s, w, h, fill, x, y);
-#endif
 }
+#endif
 
 typedef struct { const uint8_t *in; int w, h, stride; const double *a; int ow, oh, fill; uint8_t *out; } transform_job;
 
@@ -1875,10 +1872,12 @@ static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
     return s->cache[i];
 }
 
+#ifdef HW_FLOAT_CROP
 static inline uint8_t lazy_at_source(const crop_source *s, int x, int y)
 {
     return lazy_at(s->lazy, x, y);
 }
+#endif
 
 /* hw_transform_perspective on the reduced image, read through lazy_at */
 static void transform_lazy(const lazy_reduced *s, int w, int h, const double *a, int ow, int oh, int fill,

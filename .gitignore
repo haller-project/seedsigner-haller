@@ -13,3 +13,6 @@ src/seedsigner/models/settings_definition.json
 
 # Libraries of the engine Haller (built with make)
 src/seedsigner/helpers/haller/native/libhaller*.so
+
+# Virtual environment of the build recipes
+.venv/

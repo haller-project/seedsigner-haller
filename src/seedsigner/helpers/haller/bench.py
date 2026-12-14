@@ -300,4 +300,8 @@ def _sha256(path: str) -> str:
 if __name__ == "__main__":
     if len(sys.argv) != 6 or sys.argv[1] != "pack":
         sys.exit(__doc__)
+    missing = [p for p in sys.argv[2:5] if not os.path.isfile(p)]
+    if missing:
+        sys.exit("pack: file not found: " + ", ".join(missing))
+    os.makedirs(os.path.dirname(os.path.abspath(sys.argv[5])), exist_ok=True)
     print("\n".join(write_blob(*sys.argv[2:6])))

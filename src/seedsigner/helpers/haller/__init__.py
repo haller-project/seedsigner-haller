@@ -254,7 +254,9 @@ class Reading:
     confirmed: frozenset
     images: tuple                  # the crop of each word, in memory only
     fingerprint: LineState
-    fingerprint_text: str | None
+    fingerprint_text: str | None   # the fingerprint line as read (8 digits), not the fingerprint of the seed: on a
+                                   # MATCH it may differ by a digit (the match is the probability of the fingerprint
+                                   # of the seed given the line, shifts included); fingerprint_of(words) gives it
     check_code: LineState
     check_code_text: str | None
     suggestions: Mapping[int, str] # words the code read would correct (suggestion only)

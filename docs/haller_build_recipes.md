@@ -61,8 +61,12 @@ that does not match is removed. With `--from DIR` (or the environment
 variable `HALLER_WEIGHTS_DIR`), it takes them from a local directory instead,
 for example a copy of the release assets:
 
+In the environment of section 1 (Pillow and the other requirements installed),
+with the optional extra `tools`:
+
 ```bash
 python3 tools/fetch_weights.py --out haller-2-weights      # or: --from DIR
+pip install -r requirements.txt    # if this is a new environment
 pip install -e ".[tools]"          # numpy, needed by the packing only
 mkdir -p /tmp/blob
 python -m seedsigner.helpers.haller.bench pack \
@@ -121,6 +125,9 @@ The first run installs the toolchain without root in
 about 300 MB, each checked against the SHA-256 fixed in
 `tools/pi-zero/toolchain.sh` (Raspbian packages from legacy.raspbian.org,
 qemu from the Ubuntu 24.04 archive); `dpkg-deb -x` runs no package script.
+To take the packages from a local copy, set `HALLER_SOURCES_MIRROR=DIR`: each
+package is taken from `DIR/pi-zero-toolchain/raspbian-buster-gcc8.3/` when its
+SHA-256 matches, and downloaded from its source otherwise.
 Then the script checks the library: ARMv6, VFPv2, floats in VFP registers, no
 Thumb-2 nor NEON, needs libc and libm only, glibc symbols up to 2.28, and no
 instruction outside ARMv6 + VFPv2 in the disassembly when `llvm-objdump` is

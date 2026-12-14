@@ -217,7 +217,10 @@ the C library in a memory block provided by Python, and returns an immutable
   word read where the reader sees no BIP39 word, no fingerprint);
 - `checksum_valid`, `words`, `doubtful`, `confirmed`, and `images` (the image
   of each word, in memory only);
-- `fingerprint` and `fingerprint_text`, `check_code` and `check_code_text`;
+- `fingerprint` and `fingerprint_text`, `check_code` and `check_code_text`.
+  `fingerprint_text` is the line as read: on a match it can differ by a digit
+  from the fingerprint of the seed, which `fingerprint_of(words)` gives (see
+  [Check of the fingerprint](#check-of-the-fingerprint));
 - `suggestions`: the words the WCC read would correct;
 - `review_optional` and `review_order`.
 

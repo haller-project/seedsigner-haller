@@ -30,7 +30,9 @@ def summary(reading: haller.Reading, show_words: bool) -> dict:
            "count": len(reading.words) or reading.found_count,
            "checksum_valid": reading.checksum_valid,
            "fingerprint": reading.fingerprint.name,
-           "fingerprint_text": reading.fingerprint_text,
+           "fingerprint_text": reading.fingerprint_text,      # the line as read
+           # the fingerprint of the seed verified (the one written on the page); it can differ from the line as read
+           "fingerprint_of_seed": haller.fingerprint_of(" ".join(reading.words)).hex() if reading.verified else None,
            "check_code": reading.check_code.name,
            "check_code_text": reading.check_code_text,
            "to_review": sorted(i + 1 for i in reading.doubtful),

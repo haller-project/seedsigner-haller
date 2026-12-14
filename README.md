@@ -2,6 +2,25 @@
 
 ![Image of SeedSigners in Mini Pill Enclosures](docs/img/Mini_Pill_Main_Photo.jpg)
 
+> **This fork adds Haller: loading a seed from its handwritten words.**
+> Point the camera at your seed words written on paper or on a seed card.
+> Haller reads them offline, on the device, so you do not type them one by one.
+> If you also wrote the fingerprint of the seed (8 hexadecimal digits),
+> Haller checks the words against it and tells you when the seed is
+> verified. You then compare each word with the paper: this review is
+> required, unless the fingerprint and the Word Check Code (WCC, two groups
+> of three letters written with the words) both match; it stays recommended
+> even then.
+>
+> Status: proof of concept, disabled by default ("Handwritten seeds" in the
+> advanced settings). It runs on the Raspberry Pi Zero, on a PC, and in the
+> MicroPython application of the ESP32-P4.
+>
+> - How it works, its limits and its threat model: [Handwritten seeds](docs/handwritten_seeds.md)
+> - Build the engine, rebuild its weights blob, cross-build for the Pi Zero and the ESP32-P4: [Build recipes](docs/haller_build_recipes.md)
+> - Try it on a PC, with a photo in front of the emulated camera: [Emulator](docs/emulator.md)
+> - The weights and how they are trained: the [Haller repository](https://github.com/haller-project/haller)
+
 ---------------
 
 * [Project Summary](#project-summary)
@@ -49,6 +68,7 @@ If you have specific questions about the project, our [Telegram Group](https://t
   * Guided interface to manually transcribe a seed to the SeedQR format for instant seed loading [(video)](https://youtu.be/c1-PqTNx1vc).
   * BIP39 passphrase (aka 13th or 25th word) support.
   * Import any existing seed phrase via an optimized seed word entry interface.
+  * Load a seed from its handwritten words, read offline by the camera (this fork, proof of concept, [details](docs/handwritten_seeds.md)).
   * Partial support for Electrum Segwit seed phrases [(info)](docs/electrum.md).
 
 * Wallet setup and transaction signing:

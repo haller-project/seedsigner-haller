@@ -46,19 +46,31 @@ To read your own test photos without a device:
 
 `src/seedsigner/resources/haller/haller-2.bin` is packed from the two int16
 weight files of the training, `haller-2-detector.npz` and
-`haller-2-reader.npz`. They are published with the
+`haller-2-reader.npz`. They are attached to the
 [Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
-of the Haller repository (their SHA-256 are in `releases/haller-2/weights.sha256`
-there and in `haller-weights.json` here).
+of the Haller repository. Their SHA-256 are listed in
+`src/seedsigner/resources/haller/haller-weights.json` (under `sources`, with
+their download addresses under `downloads`) and in
+`releases/haller-2/weights.sha256` of the Haller repository.
+
+`tools/fetch_weights.py` downloads both files and checks their SHA-256; a file
+that does not match is removed. With `--from DIR` (or the environment
+variable `HALLER_WEIGHTS_DIR`), it takes them from a local directory instead,
+for example a copy of the release assets:
 
 ```bash
+python3 tools/fetch_weights.py --out haller-2-weights      # or: --from DIR
 pip install -e ".[tools]"          # numpy, needed by the packing only
 mkdir -p /tmp/blob
 python -m seedsigner.helpers.haller.bench pack \
-    haller-2-detector.npz haller-2-reader.npz \
+    haller-2-weights/haller-2-detector.npz haller-2-weights/haller-2-reader.npz \
     src/seedsigner/resources/haller/haller-weights.json /tmp/blob/haller-2.bin
 cmp /tmp/blob/haller-2.bin src/seedsigner/resources/haller/haller-2.bin && echo identical
 ```
+
+To check the files by hand: `sha256sum haller-2-weights/*.npz` and compare
+with the manifest, or run `sha256sum -c weights.sha256` in a directory that
+holds the release assets.
 
 `pack` reads the channels and the height factor of the detector from the
 shipped manifest, prints the SHA-256 of each source and of the blob with
@@ -153,14 +165,21 @@ are in `tools/esp32p4/`:
 | `pie_blob.sh`, `pie_blob.c`, `pie_x86.py` | the weights blob of the board: the blob plus the reordered copies of the weights for the vector path, written on the host by the engine with its PIE instructions emulated in C |
 | `install.sh`, `build_firmware.sh` | installation into a clone of the builder, build of the firmware |
 
-Host: x86-64 Linux with `git`, `python3`, `gcc`, and
-[ESP-IDF v5.5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/get-started/linux-macos-setup.html)
-installed for the ESP32-P4:
+Host: x86-64 Linux with `git`, `python3`, `gcc`, the
+[ESP-IDF prerequisites](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/get-started/linux-macos-setup.html#step-1-install-prerequisites)
+(among them `cmake` and `ninja-build`, which ESP-IDF takes from the host on
+Linux), and ESP-IDF v5.5.5 installed for the ESP32-P4. Plan about 12 GB of
+disk (ESP-IDF 4.7 GB, its tools 2.7 GB, the builder and its submodules
+4.3 GB) and about 12 minutes of downloads and builds on 16 threads.
 
 ```bash
+sudo apt-get install cmake ninja-build      # Debian or Ubuntu
 git clone -b v5.5.5 --recursive https://github.com/espressif/esp-idf ~/esp-idf
 ~/esp-idf/install.sh esp32p4
 ```
+
+If `idf.py` reports that `cmake` must be available on the PATH, check that
+the first `cmake` of the PATH runs (`cmake --version`).
 
 Then, in a clone of this repository:
 
@@ -177,7 +196,16 @@ as its second and third arguments) and stops if the engine has no vector path
 (an engine older than this release). The image is in
 `/tmp/builder/build/WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_43/`; the build prints
 the `esptool` command that flashes it. The readings on the board are those of
-x86, bit for bit. The files and their origin: `tools/esp32p4/README.md`; the
+x86, bit for bit.
+
+What can be compared without a board: the weights blob of the board,
+`haller_pie.bin` (the blob plus the reordered weights of the vector path,
+written by `install.sh` into `BUILDER/ports/esp32/haller_esp/`),
+is the same file on every host, SHA-256
+`e859b84dc6bd2bb49c90ab400064526f730f9f66f6fa0d8901c1ea34c52a8005`.
+The firmware image is not reproducible bit for bit: the configuration of the
+builder writes the build date and time into it (`CONFIG_APP_COMPILE_TIME_DATE`,
+without `CONFIG_APP_REPRODUCIBLE_BUILD`). The files and their origin: `tools/esp32p4/README.md`; the
 same application on a PC: [ESP32-P4 board](emulator.md#esp32-p4-board).
 
 ## 5. What is not here

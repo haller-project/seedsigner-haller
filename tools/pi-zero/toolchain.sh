@@ -66,7 +66,7 @@ echo "$PACKAGES" | while read -r h u; do
   if [ ! -s "$f" ] && [ -n "${HALLER_SOURCES_MIRROR:-}" ] && [ -s "$m" ] && echo "$h  $m" | sha256sum -c --quiet 2>/dev/null; then
     cp "$m" "$f"
   fi
-  [ -s "$f" ] || curl -sSfL -o "$f" "$u"
+  [ -s "$f" ] || { echo "  downloading $(basename "$u")" >&2; curl -sSfL -o "$f" "$u"; }
 done
 check
 

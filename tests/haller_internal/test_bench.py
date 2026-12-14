@@ -21,7 +21,8 @@ def test_the_bench_reads_as_haller(bench):
 def test_record(bench):
     record = bench.read_record(Image.open(PAGE))
     assert record["status"] == "valid" and record["verified"] and record["level"] == 4 and record["count"] == 24
-    assert 0.0 < record["conf"] <= 1.0 and 0.0 < record["pmin"] <= 1.0
+    assert record["words"] == list(bench.read(Image.open(PAGE))[0].words) and record["review_optional"] in (True, False)
+    assert 0.0 < record["probability"] <= 1.0 and 0.0 < record["min_word_probability"] <= 1.0
     assert 1 <= record["seeds_compared"] <= 3
 
 

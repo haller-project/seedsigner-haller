@@ -6,6 +6,9 @@ and the Word Check Code (WCC) lines, the words to review, and the time of the re
 
     python tools/read_photo.py PHOTO [PHOTO...] [--show-words] [--json]
 
+The page must be upright in the photo (its EXIF orientation is applied): small slants and perspective are
+followed, a page upside down or turned a quarter turn is not found. The photo is read as given; the emulator
+(docs/emulator.md) first pads it to the 4:3 frame of the camera, which can change the reading.
 The words are hidden unless --show-words is given. Use test seeds only, never a real seed.
 Setup: pip install -r requirements.txt && pip install -e . && make -C src/seedsigner/helpers/haller/native
 """
@@ -39,14 +42,20 @@ def summary(reading: haller.Reading, show_words: bool) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("photos", nargs="+")
     ap.add_argument("--show-words", action="store_true", help="print the words read (test seeds only)")
     ap.add_argument("--json", action="store_true", help="one JSON object per photo")
     args = ap.parse_args(argv)
     haller.preload()
+    status = 0
     for path in args.photos:
-        photo = ImageOps.exif_transpose(Image.open(path))   # the orientation of the camera, as a device has it
+        try:
+            photo = ImageOps.exif_transpose(Image.open(path))   # the orientation of the camera, as a device has it
+        except OSError as e:
+            print(f"{path}: cannot open the photo ({e.strerror or e})", file=sys.stderr)
+            status = 1
+            continue
         t0 = time.perf_counter()
         reading = haller.read(photo)
         s = summary(reading, args.show_words) | {"seconds": round(time.perf_counter() - t0, 3)}
@@ -58,7 +67,7 @@ def main(argv=None) -> int:
         for k, v in s.items():
             if v not in (None, [], {}):
                 print(f"  {k}: {' '.join(v) if k == 'words' else v}")
-    return 0
+    return status
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """The Controller logs every Destination with its `view_args` (INFO, the default level of main.py): neither the
-photo of a seed nor any word read may travel in them (endurance test of 03/12/2026 on the Pi: each photo written
+photo of a seed nor any word read may travel in them (endurance test of 2026-12-03 on the Pi: each photo written
 four times in the log, the other readings of a word on "Other")."""
 import logging
 

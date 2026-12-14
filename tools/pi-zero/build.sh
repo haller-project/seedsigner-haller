@@ -46,6 +46,7 @@ check() {
 if [ "${1:-}" = check ]; then check "${2:?FILE.so}"; exit; fi
 OUT=$(realpath -m "${1:-libhaller-pi.so}"); TARGET=${2:-libhaller.so}
 
+[ -e "$PI_TOOLCHAIN/READY" ] || echo "installing the Pi toolchain in $PI_TOOLCHAIN (19 packages, about 300 MB, first run only)" >&2
 bash "$D/toolchain.sh" >/dev/null
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 cp -r "$NATIVE"/. "$W/"; rm -f "$W"/*.so

@@ -37,7 +37,7 @@ const hw_settings hw_settings_default = {
 
     /* ---------- zoom on the document */
     /* documents covering less than this share of the photo are detected again on their region (0.4 before the
-     * detector of 21/11/2026) (r-landscape-zoom) */
+     * detector of 2026-11-21) (r-landscape-zoom) */
     .zoom_share = 0.5,
     /* margin of that region, share of its size on each side */
     .zoom_margin = 0.15,
@@ -150,12 +150,12 @@ const hw_settings hw_settings_default = {
     /* ---------- boxes off the sheet, specks, crossed-out words */
     /* A word box whose background (OFF_SHEET_PERCENTILE of the gray levels of its crop) is darker than OFF_SHEET
      * times the median background of the words of its document is off the sheet, left out when the count is wrong
-     * (real photos of the Pi, 21/11/2026: phantom words on the dark table at 0.02 to 0.11, words on paper at 0.79 or
+     * (real photos of the Pi, 2026-11-21: phantom words on the dark table at 0.02 to 0.11, words on paper at 0.79 or
      * more) */
     .off_sheet = 0.4,
     .off_sheet_percentile = 90.0,
     /* A word box at least MAX_HEIGHT_SHARE times taller than the median is an object around the sheet, left out when
-     * the count is wrong (series of the Pi of 21/11/2026: an object at the top of the frame read as a word 2.5 times
+     * the count is wrong (series of the Pi of 2026-11-21: an object at the top of the frame read as a word 2.5 times
      * taller) */
     .max_height_share = 2.0,
     /* Gray levels under the boxes are measured on the photo reduced this many times, on the box widened by
@@ -166,7 +166,7 @@ const hw_settings hw_settings_default = {
      * seen through the sheet, left out when the count is wrong (same photo: 4 and 7 pixels against a median of 90) */
     .speck = 0.15,
     /* [2b] A word box with a share of dark pixels at least CROSSED_OUT times the median share of the words of the
-     * photo may be a word scribbled over (real photo of the Pi, 21/11/2026: 0.66 for the line crossed out, 0.24 to
+     * photo may be a word scribbled over (real photo of the Pi, 2026-11-21: 0.66 for the line crossed out, 0.24 to
      * 0.40 for the 15 words; up to 2.7 times the median for short or bold words of other photos): left out, with the
      * number written against it, by a second search made when the first reading is neither verified nor valid
      */
@@ -175,13 +175,13 @@ const hw_settings hw_settings_default = {
     /* ---------- writing too small (message to the user) */
     /* No word box found but at least SMALL_PIXELS output pixels of word probability SMALL_WORD_PROBABILITY or more,
      * of a median height under SMALL_HEIGHT output pixels: words too small to be found (real photo of the Pi,
-     * 21/11/2026) */
+     * 2026-11-21) */
     .small_word_probability = 0.2,
     .small_pixels = 4,
     .small_height = 4.8,
 
     /* ---------- extension of the lines by their ink */
-    /* The word map may cover only part of a word (first or last letters lost: real photos of the site, 22/11/2026).
+    /* The word map may cover only part of a word (first or last letters lost: real photos of the site, 2026-11-22).
      * Each line is extended on either side while strokes follow one another, up to the next box of its row, the next
      * column or INK_REACH heights. Protected by r-ink-reach-*, r-faint-pencil-slots, r-title-over-columns-*,
      * s-ink-reach-one-column, s-ink-reach-word-cut-short.
@@ -273,7 +273,7 @@ const hw_settings hw_settings_default = {
     /* Words abbreviated to their first 4 letters: a layout on which at least
      * ABBREVIATED_MIN_WORDS words, and ABBREVIATED_SHARE of its words, read better as an abbreviation than as any
      * word written in full by ABBREVIATION_EVIDENCE is an abbreviated list, read again with ABBREVIATED_PAGE_PENALTY.
-     * Chosen on the tuning pages only (22/11/2026) (s-abbreviated-card-12, s-abbreviated-card-24) */
+     * Chosen on the tuning pages only (2026-11-22) (s-abbreviated-card-12, s-abbreviated-card-24) */
     .abbreviated_page_penalty = 0.0,
     .abbreviation_evidence = 3.0,
     .abbreviated_min_words = 3,
@@ -297,7 +297,7 @@ const hw_settings hw_settings_default = {
      * max_seeds_compared). */
     .fingerprint_candidates = 3,
     /* Seeds of the first search compared at once, before a second search may be made; the others are compared at the
-     * end with those of the second search (chosen on the 19 frozen benches, 22/11/2026) */
+     * end with those of the second search (chosen on the 19 frozen benches, 2026-11-22) */
     .first_search_checks = 2,
     /* The fingerprint line is read as cut, and without FINGERPRINT_TRIM of its height at the top, then at the bottom;
      * the probability of a fingerprint is the mean of the three (a single cut is too sensitive to its edges)
@@ -352,7 +352,7 @@ const hw_settings hw_settings_default = {
      * FINGERPRINT_CANDIDATES (3) times that, 1.0e-6, per photo: at most 3 (seed, line) pairs are compared over the
      * whole reading of a photo, its two searches included. A
      * pair is counted once per line read, so that the bound holds whichever lines the searches read. Chosen on
-     * 21/11/2026 as the lowest threshold whose bound per photo is at most 1e-6, for the number of candidates that
+     * 2026-11-21 as the lowest threshold whose bound per photo is at most 1e-6, for the number of candidates that
      * verified the most right seeds on the tuning pages (simulated lists with a fingerprint kept apart from the
      * tests, and the development half of the real photos). */
     .min_match_probability = 0.0007,

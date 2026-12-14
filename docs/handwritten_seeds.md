@@ -2,7 +2,7 @@
 
 ## Status
 
-**Proof of concept.** The reading engine is complete and measured (see
+**Proof of concept.** The reading engine is complete (figures: see
 [Accuracy](#accuracy)); the user experience is not final. Known limits:
 
 - A blank official card is read as 12 uncertain words instead of being
@@ -30,8 +30,8 @@ used.
 1. Camera preview, while the weights are loaded in the background
    (`haller.preload`); a click takes a full-resolution photo (2592x1944), kept
    as JPEG data.
-2. The photo is read on the device (5 to 9 seconds on a Pi Zero for 12 words,
-   see [Timings](#timings)). The progress bar moves at a steady pace from the
+2. The photo is read on the device (several seconds on a Pi Zero, see
+   [Timings](#timings)). The progress bar moves at a steady pace from the
    click; the screen shows the photo while the words are searched, then the
    area of the words with the word being read outlined, and that word.
 3. Result ("Scan result"): one row per check, each passed (green), failed
@@ -397,8 +397,8 @@ The caveat reported is the first that applies, in this order:
 none.
 
 The announced shares (`trust_rates`) were chosen with Haller-1 on simulated
-tuning pages only (DEV2, TIGHT_DEV and lists with a fingerprint, 2 757
-pages). With the detector alone, the 95 % Wilson lower bound of the measured
+tuning pages only (usual pages, tight columns and lists with a fingerprint,
+2 757 pages). With the detector alone, the 95 % Wilson lower bound of the measured
 share was 97.6 % for `HIGH` (845 of 858 seeds right) and 66.7 % for `MEDIUM`
 (302 of 426); the announced shares stay 90 % and 40 % (a share of 60 % for
 `MEDIUM` would be too optimistic on the red team: 79 of 194). On every test
@@ -478,7 +478,7 @@ Python fallback.
 | `hw_settings_default.c` | every threshold of the reading, with its reason |
 | `hw_math.c`, `hw_exp.c`, `hw_log.c`, `hw_hypot.c`, `hw_atan2.c`, `hw_sin.c`, `hw_cos.c` | mathematical functions with the same bits on every machine (CORE-MATH, musl, fdlibm, ARM optimized routines) |
 
-`tools/haller_tools.c` (settings of a context, analysis behind a result,
+`native/tools/haller_tools.c` (settings of a context, analysis behind a result,
 outputs of the networks for the reference vectors) is built only into
 `libhaller_tools.so`, for the benches and the tests, and is never shipped.
 `fuzz/fuzz.c` holds the fuzzing targets.
@@ -630,13 +630,44 @@ generator.
 
 ## Accuracy
 
-The figures of this section were measured on Haller-1, the engine before
-Haller-2 (two word networks and a fingerprint network, with a Python harness
-around the C networks); they have not been measured again in this document
-for the engine in C.
+**Haller-2: TBD.** The accuracy of Haller-2, the engine and weights of this
+repository, will be given by the model card of the
+[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2) of the Haller repository, with the
+benches it is measured on. Until then, no figure of this document applies to
+Haller-2.
+
+### Haller-1 (history)
+
+The figures below were measured on Haller-1, the previous version (two word
+networks and a fingerprint network, with a Python harness around the C
+networks). They are kept as a record of how the engine was built.
+
+The benches named in the tables:
+
+- **Real photos, development half and test half**: real photos of
+  handwritten test seeds, split in two halves. Rules and thresholds were set
+  on the development half only; the test half was only read to measure.
+- **Seed cards of an evaluation set**: blank seed cards of other makers,
+  photographed, with simulated writing; never used in training.
+- **Usual simulated photos**: simulated cards and lists, usual framing.
+- **Badly framed**: simulated pages cut by the frame, too close, too far,
+  turned, in perspective, under objects or shadows.
+- **Red team**: simulated pages built to provoke wrong readings
+  (look-alike words, word order traps, extra lines and documents).
+- **Supports kept apart**: simulated writing on photos of writing supports
+  (papers, notebooks, cards) never used in training.
+- **Several columns, tight columns**: lists in three or more columns, and
+  two columns close to each other.
+- **With a fingerprint line**: the same kinds of pages with the fingerprint
+  written above or below the words.
+- **Tuning pages**: simulated pages used to set thresholds, apart from every
+  bench above.
+- **Previous engine (rules on the page)**: the engine before the word
+  detector: the layout found by rules on the page, the detector used only
+  when they found no valid seed.
 
 Haller-1 as shipped (word detector alone, fingerprint check, trust gauge),
-measured on 21/11/2026 against the previous engine (rules on the page, the
+measured on 2026-11-21 against the previous engine (rules on the page, the
 detector when they found no valid seed). Seeds verified by their fingerprint
 (wrong ones) / seeds exact (every word right, whatever the trust level) /
 words read correctly:
@@ -761,9 +792,14 @@ thresholds keep a margin) and the readings are the same, photo for photo.
 
 ## Timings
 
-The figures of this section were measured on Haller-1 (Python harness around
-the C networks); they have not been measured again in this document for the
-engine in C.
+**Haller-2: TBD.** The reading times of Haller-2 on a Raspberry Pi Zero and
+on the ESP32-P4 will be given by the model card of the
+[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2).
+
+### Haller-1 (history)
+
+The figures below were measured on Haller-1 (Python harness around the C
+networks), as a record.
 
 Measured on a Raspberry Pi Zero with the C library, the application stopped,
 on photos taken by the device (12 words), from the click to the result screen:
@@ -783,7 +819,7 @@ The calibrated analysis and the widening of the list crops add, on the same
 photos: nothing on the card, 0.4 s on the lists in capitals, 0.5 to 1.9 s on
 the lowercase and cursive lists (more readings of each word to combine).
 
-With the detector alone (Pi Zero, 21/11/2026, application stopped, 9 photos
+With the detector alone (Pi Zero, 2026-11-21, application stopped, 9 photos
 taken by the device or found online, two runs within 0.7 s of each other):
 1.7 to 11.0 s, median 5.9 s, against 2.1 to 23.2 s, median 4.6 s, for the
 engine made of rules only. A card takes 5.9 to 8.6 s (4.4 to 23.2 s
@@ -798,7 +834,7 @@ The progress bar never stayed still for more than 0.9 s. The display of the
 reading cost 3 to 5 % of processor time.
 
 A list with a fingerprint line cost more (Haller-1, measured on a Pi Zero
-with the numpy and embit of the device, 21/11/2026): each line that may be a
+with the numpy and embit of the device, 2026-11-21): each line that may be a
 fingerprint was read by both networks and decoded (0.2 to 0.35 s per network
 for the decoding), the line left out was read again by the fingerprint
 network, loaded the first time (1 to 2 s), with the probability of each digit
@@ -852,14 +888,16 @@ letter), a learning rate of 1e-4 and the batch normalization frozen, so that
 it also reads the Word Check Code below the words.
 
 They are produced, from scratch and reproducibly, by the separate
-[Haller](https://github.com/haller-project/haller) repository (branch
-`multitache`, tag `haller-2` at release): synthetic words, real handwritten
+[Haller](https://github.com/haller-project/haller) repository (tag
+`haller-2` at release): synthetic words, real handwritten
 words, training, then quantization. Photos taken by users are never used.
 
 The weights stay in this repository, since the device works offline; the
 [Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
-(not published yet) carries the same files with the model card, the recipe
-and the evaluation report.
+(not published yet) carries the two `.npz` files the blob is packed from,
+with the model card, the recipe and the evaluation report;
+`tools/fetch_weights.py` downloads them and checks their SHA-256
+([recipe](haller_build_recipes.md#2-weights-blob-from-the-trained-weights)).
 
 Haller is named after Neil M. Haller of Bellcore, author of RFC 1760, "The
 S/KEY One-Time Password System" (1995). S/KEY, designed with Phil Karn and

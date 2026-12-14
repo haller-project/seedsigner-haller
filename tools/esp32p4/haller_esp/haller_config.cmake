@@ -8,13 +8,13 @@
 # (HW_PIE_PACKS of the engine). The FPU of the
 # ESP32-P4 has no double: HW_FLOAT_BOX (box means on an integral image in integers) and HW_FLOAT_CROP=2 (rectified
 # crops in float with a bound on the error and a fallback to double) avoid most of the double arithmetic left,
-# with the same bits (11/12/2026); not on the Raspberry Pi, whose FPU has double (HW_FLOAT_CROP slows it down).
+# with the same bits (2026-12-11); not on the Raspberry Pi, whose FPU has double (HW_FLOAT_CROP slows it down).
 # Emulator (HALLER_ESP_EMULATOR_DEFINITIONS, x86 and WebAssembly):
 #   HW_GENERIC              portable C (no x86 vector code, no ARM instructions)
 #   HW_UNPACKED             the weights read in place, no reordered copy (1.5 MB)
 # Both:
 #   HW_HOST_CRYPTO          no cryptography of its own: the fingerprint comes from embit (haller_set_fingerprint);
-#                           without effect since the engine holds no cryptography (04/12/2026), kept for older trees
+#                           without effect since the engine holds no cryptography (2026-12-04), kept for older trees
 #   HW_DETECTOR_BAND_ROWS   the detector by bands of 32 rows: 3.7 MB of work instead of 10.1 MB
 #   HW_BOX_CAPACITY         4096 boxes per photo (at most 1 710 measured at 960 x 1280 on 203 pages)
 #   MEMO_BYTES              cache of the outputs of the networks: 640 KiB (smaller only slows down)

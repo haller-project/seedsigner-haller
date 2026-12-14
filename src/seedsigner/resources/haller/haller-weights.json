@@ -2,6 +2,10 @@
   "version": "haller-2",
   "release": "https://github.com/haller-project/haller/releases/tag/haller-2",
   "published": false,
+  "downloads": {
+    "haller-2-detector.npz": "https://github.com/haller-project/haller/releases/download/haller-2/haller-2-detector.npz",
+    "haller-2-reader.npz": "https://github.com/haller-project/haller/releases/download/haller-2/haller-2-reader.npz"
+  },
   "weights": {
     "haller-2.bin": "a073ef30ea0abab6ac7ddbe33631238f409d203fbd1790a809cd2fb6a9d08b17"
   },

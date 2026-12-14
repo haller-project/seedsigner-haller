@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import signal
@@ -303,10 +304,17 @@ class Supervisor:
 
 # --- client ------------------------------------------------------------------------------------------
 
+class NotRunning(Exception):
+    pass
+
+
 def send(session: Path, msg: dict, timeout: float = 20) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
-        s.connect(str(session / "ctl.sock"))
+        try:
+            s.connect(str(session / "ctl.sock"))
+        except (FileNotFoundError, ConnectionRefusedError) as e:
+            raise NotRunning(f"no emulator running in {session} (start it first)") from e
         s.sendall((json.dumps(msg) + "\n").encode())
         data = b""
         while not data.endswith(b"\n"):
@@ -352,7 +360,21 @@ def stop(session: Path, timeout: float = 10) -> None:
         time.sleep(0.2)
 
 
+def tail(path: Path, lines: int = 15) -> str:
+    if not path.exists():
+        return ""
+    return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
+
+
 def start(session: Path, binary: Path, photo: str | None, idle: int, timeout: float = 120) -> int:
+    missing = [m for m in ("numpy", "PIL") if importlib.util.find_spec(m) is None]
+    if missing:
+        print(f"missing Python modules: {', '.join('Pillow' if m == 'PIL' else m for m in missing)} "
+              f"(pip install Pillow numpy)", file=sys.stderr)
+        return 1
+    if not binary.is_file():
+        print(f"{binary}: no emulator binary (build it with tools/esp32p4/emulator/build.sh)", file=sys.stderr)
+        return 1
     stop(session)
     session.mkdir(parents=True, exist_ok=True)
     for name in ("state.json", "events.jsonl", "emu_events.jsonl", "screen.png"):
@@ -373,7 +395,11 @@ def start(session: Path, binary: Path, photo: str | None, idle: int, timeout: fl
         if proc.poll() is not None or current.get("status") in ("crashed", "stopped"):
             break
         time.sleep(0.3)
-    print(f"the emulator did not start; see {session / 'console.log'}", file=sys.stderr)
+    print(f"the emulator did not start", file=sys.stderr)
+    for name in ("supervisor.log", "console.log"):
+        text = tail(session / name)
+        if text:
+            print(f"--- end of {session / name}\n{text}", file=sys.stderr)
     return 1
 
 
@@ -471,6 +497,9 @@ def main(argv=None) -> int:
         return wait(session, a.view, a.event, a.timeout, 0 if a.view else events_size(session))
     if a.action == "screenshot":
         from PIL import Image
+        if not (session / "screen.png").exists():
+            print(f"no screen in {session}: is the emulator running? (state, start)", file=sys.stderr)
+            return 1
         with Image.open(session / "screen.png") as im:
             im = im.convert("RGB")
             if a.scale > 1:
@@ -484,5 +513,13 @@ def main(argv=None) -> int:
     return 2
 
 
+def run(argv=None) -> int:
+    try:
+        return main(argv)
+    except NotRunning as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

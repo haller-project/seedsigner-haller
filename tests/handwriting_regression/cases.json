@@ -1578,8 +1578,8 @@
    "state": "active",
    "style": "capitals",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0304"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -1611,8 +1611,8 @@
    "state": "active",
    "style": "capitals",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0081"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -1656,8 +1656,8 @@
    "state": "active",
    "style": "lowercase",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0310"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -1689,8 +1689,8 @@
    "state": "active",
    "style": "lowercase",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0068"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -1722,8 +1722,8 @@
    "state": "active",
    "style": "lowercase",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0141"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [
@@ -1767,8 +1767,8 @@
    "state": "active",
    "style": "capitals",
    "generation": {
-    "tool": "demonstration library of hallerseed.org",
-    "page": "p0369"
+    "tool": "synthetic page drawn for this case",
+    "layout": ""
    },
    "expected": {
     "words": [

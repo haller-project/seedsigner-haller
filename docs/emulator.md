@@ -16,7 +16,7 @@ What the emulator replaces, and what it keeps:
 | QR decoding, microSD, screensaver | switched off |
 | SeedSigner code, engine of the handwritten seed reader | unchanged: the code of the source tree you choose |
 
-Two tools are in `tools/`:
+Three tools are in `tools/`:
 
 - `tools/emulator/emulator.py`: the emulator itself (one process per session);
 - `tools/emulator/drive.py`: the client that starts it and sends commands;
@@ -112,6 +112,9 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
   with its mean color. It is reduced only when larger than 2592 x 1944. It is
   never enlarged: an enlargement adds no detail and would change the reading.
 - The EXIF orientation is applied, as a phone shows the photo.
+- The padding to 4:3 can change the reading of a page: `tools/read_photo.py`
+  reads the photo as given, so the two tools may give different trust levels
+  for the same file. Pad the photo to 4:3 yourself to compare them.
 - Use test seeds only, never a real seed: the screens of the review show the
   words, and `screen.png` and the recorded frames keep them.
 
@@ -182,9 +185,11 @@ $E tap 400 360 && $E wait --view SeedOptionsView        # Done: the seed is load
 $E stop
 ```
 
-The scan result is the one of the Raspberry Pi emulator above: confidence
-High, checksum valid, fingerprint `e3e13082` and Word Check `YKY GNU`
-matching. The engine on the board, in the emulator and on x86 gives the same
+The scan result gives the values of the Raspberry Pi emulator above:
+confidence High, checksum valid, fingerprint `e3e13082` and Word Check
+`YKY GNU` matching. The colors follow the theme of the board application:
+the fingerprint and the Word Check Code are not shown in green, and "Load
+seed" is not highlighted. The engine on the board, in the emulator and on x86 gives the same
 readings, bit for bit.
 
 Commands: `start`, `tap X Y [X Y ...] [--then EVENT]`, `swipe X0 Y0 X1 Y1`,

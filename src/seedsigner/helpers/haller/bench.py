@@ -140,24 +140,27 @@ class Bench(Engine):
     def read_record(self, photo: Image.Image) -> dict:
         """
             The record of a reading written by the benches of the project: status (checksum analysis:
-            "valid", "uncertain", "invalid", or "not_found"), count, words (the words), verified, fp and fingerprint_text (the
-            fingerprint line), level (Status, 1 to 4), confidence (the level without the fingerprint), conf
-            (probability of the seed), pmin (least probability of a word), uncertain, review_optional (review
-            optional), code (the Word Check Code line), seeds_compared (seeds whose fingerprint was computed).
+            "valid", "uncertain", "invalid", or "not_found"), count, words (the words read), verified, fingerprint
+            and fingerprint_text (the fingerprint line), level (Status, 1 to 4), confidence (the level without the
+            fingerprint), probability (probability of the seed), min_word_probability (least probability of a
+            word), uncertain (number of uncertain words), review_optional, check_code and check_code_text (the Word
+            Check Code line), caveat (Caveat name or None), seeds_compared (seeds whose fingerprint was computed);
+            error and found when the seed is not found.
         """
         reading, r = self.read(photo)
         out = dict(seeds_compared=self.fingerprints)
         if reading.status is Status.NOT_FOUND:
-            return dict(out, status="not_found", count=0, words=[], verified=False, err=reading.failure.name,
+            return dict(out, status="not_found", count=0, words=[], verified=False, error=reading.failure.name,
                         found=reading.found_count)
         probability, words = self.analysis(r)
         line = {2: "verified", 3: "mismatch"}
         out.update(
             status="invalid" if not reading.checksum_valid else "uncertain" if reading.doubtful else "valid",
             count=len(reading.words), words=list(reading.words), verified=reading.verified,
-            fp=line.get(reading.fingerprint), fingerprint_text=reading.fingerprint_text, level=int(reading.status),
-            confidence=int(reading.confidence), conf=probability, pmin=min(words), uncertain=len(reading.doubtful),
-            review_optional=reading.review_optional, code={2: "match", 3: "mismatch"}.get(reading.check_code),
+            fingerprint=line.get(reading.fingerprint), fingerprint_text=reading.fingerprint_text,
+            level=int(reading.status), confidence=int(reading.confidence), probability=probability,
+            min_word_probability=min(words), uncertain=len(reading.doubtful),
+            review_optional=reading.review_optional, check_code={2: "match", 3: "mismatch"}.get(reading.check_code),
             check_code_text=reading.check_code_text, caveat=reading.caveat.name if reading.caveat else None)
         return out
 
@@ -267,7 +270,7 @@ def write_blob(detector: str, reader: str, manifest: str, out: str) -> list[str]
         with open(listed) as f:
             m = json.load(f)
     else:
-        m = {k: source[k] for k in ("version", "release", "published") if k in source}
+        m = {k: source[k] for k in ("version", "release", "published", "downloads") if k in source}
     expected = dict(source.get("weights", {}))
     for part in source.get("sources", {}).values():
         expected.update({k: v for k, v in part.items() if isinstance(v, str)})

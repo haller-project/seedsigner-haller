@@ -188,7 +188,7 @@ enum { HW_ATTEMPT_FIRST, HW_ATTEMPT_LIST, HW_ATTEMPT_CROSSED };
 void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(void *, const char *, int, int),
                       void *user);
 
-/* boxes of a photo: at most 2 167 on the benches of 02/12/2026 (345 pages). The table, the ink statistics and the fitted
+/* boxes of a photo: at most 2 167 on the benches of 2026-12-02 (345 pages). The table, the ink statistics and the fitted
    boxes are taken at this capacity for each photo; a build with less memory (the ESP32-P4) sets a smaller one. A photo
    with more boxes fails to read (HALLER_ERR_MEMORY), it is never read with boxes left out. */
 #ifndef HW_BOX_CAPACITY

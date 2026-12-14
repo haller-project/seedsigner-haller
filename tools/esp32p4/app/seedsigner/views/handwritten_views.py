@@ -11,7 +11,7 @@ then, when the seed was not verified by its fingerprint, its fingerprint (Handwr
 standard SeedFinalizeView. Checking the words is always required, except when the checksum, the fingerprint and the
 Word Check Code all agree (`Reading.review_optional`): it is then offered. Once the user has
 confirmed every word, and only if the page shows no trace of a Word Check Code, the Word Check Code
-of the seed is offered to be written (HandwrittenWriteCodeView, rule of 03/12/2026).
+of the seed is offered to be written (HandwrittenWriteCodeView, rule of 2026-12-03).
 
 The reading is the engine Haller, behind `seedsigner.helpers.haller`. The photo is only kept in the memory of the
 firmware, and only until the reading is done.

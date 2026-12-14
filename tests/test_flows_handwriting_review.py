@@ -1,4 +1,4 @@
-"""Flows of the handwritten seed screens on the engine Haller: result of the checks, the
+"""Flows of the handwritten seed screens on the Haller engine: result of the checks, the
 words checked one at a time (those pointed at by the Word Check Code or marked by the reader first), the check of the words
 offered (not required, "Load seed" selected) when checksum, fingerprint and Word Check Code all agree."""
 from dataclasses import replace
@@ -21,7 +21,7 @@ from seedsigner.views.view import MainMenuView
 FINGERPRINT = Seed(list(VALID_MNEMONIC)).get_fingerprint()
 
 
-class TestHandwritingFlowsV2(FlowTest):
+class TestHandwritingReviewFlows(FlowTest):
     scan_steps = _Base.scan_steps
 
     def setup_method(self):
@@ -241,9 +241,9 @@ class TestHandwritingFlowsV2(FlowTest):
         ], initial_destination_view_args=dict(flow=Controller.FLOW__VERIFY_SINGLESIG_ADDR))
 
 
-class TestWriteCodeAfterLoad(TestHandwritingFlowsV2):
+class TestWriteCodeAfterLoad(TestHandwritingReviewFlows):
     """
-    The code to write with the words, after the seed is loaded :
+    The code to write with the words, after the seed is loaded:
     offered, with a warning, only when the user confirmed every word and no usable code was read (LineState.ABSENT or
     UNREADABLE); never after "Load seed", nor when a code was read, matching or not.
     """

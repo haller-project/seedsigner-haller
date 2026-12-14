@@ -24,13 +24,13 @@ wrong seed given as sure or verified.
 
 | Key | Meaning |
 |---|---|
-| `id` | name of the case (`s-` synthetic) |
+| `id` | name of the case: `s-` (synthetic page) and what the page shows; the image is `images/<id>.jpg` unless `image` says otherwise |
 | `fix` | the fix the case stands for, with its commit |
 | `image` | page, under `images/` |
 | `scope` | `line` for a case on a single line image: the image is a crop given to the word normalization (`preprocess`), not a page |
 | `mechanism` | what goes wrong without the fix |
 | `before` | engine commit before the fix (it fails on the page) |
-| `twin_of` | private real photo the page reproduces |
+| `twin_of` | private real photo the page reproduces (`r-` name, the photo is not published) |
 | `level` | `regression` or `security` (only safety is expected) |
 | `state` | `active`, or `pending` (fix on a branch not merged yet, or a known failure with no fix): expected failure |
 | `truth` | seed written, when `expected` does not ask for the exact seed |

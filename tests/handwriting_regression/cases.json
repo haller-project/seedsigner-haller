@@ -1445,7 +1445,7 @@
    "rotation": 0,
    "mechanism": "Two numbered columns in capitals written row by row on lined paper, the number of the right column written against the word of the left one (POTATO4). With a detector that boxes numbers apart from the words, the slots of the numbers found give no valid count and the rows merge across the columns: the list is not found. The words are now put in the column of numbers whose start precedes them and grouped into lines there: 12 lines, exact words. The detector of Haller-2 reads the page right too.",
    "level": "regression",
-   "state": "pending",
+   "state": "active",
    "style": "capitals",
    "generation": {
     "tool": "synthetic page drawn for this case",
@@ -1510,7 +1510,7 @@
    "rotation": 0,
    "mechanism": "List of 12 words in capitals, the check code (HNH ZPZ) below it and the line FINGERPRINT D2872065 under the code. With a reassigned detector, the code channel also fires on the label FINGERPRINT, longer than the code: only the longest line of the channel was read, as no code, and the check of the words was not optional although the seed was verified. Every line of the channel is now a candidate: the code is read and the check becomes optional.",
    "level": "regression",
-   "state": "pending",
+   "state": "active",
    "style": "capitals",
    "generation": {
     "tool": "synthetic page drawn for this case",

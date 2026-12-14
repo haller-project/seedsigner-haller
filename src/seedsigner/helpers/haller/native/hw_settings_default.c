@@ -44,14 +44,15 @@ const hw_settings hw_settings_default = {
 
     /* ---------- card cut by the frame */
     /* frame closer than this after the text of a card reaching it: a further column may be out of the photo, numbers
-     * included (COLUMN_GAP plus about the width of a number) (s-safety-half-card-high-trust, s-card-numbers-beyond-frame) */
+     * included (COLUMN_GAP plus about the width of a number) (s-safety-half-card-high-trust,
+     * s-card-numbers-beyond-frame) */
     .cut_after_gap = 2.5,
     /* writing of a card farther than this beyond its text: the card is cut there */
     .beyond_text = 0.3,
 
     /* ---------- lines and columns */
-    /* two boxes closer than this across the text are on one line (r-numbered-bands, r-rows-of-five, r-tight-numbered-columns,
-     * r-ink-reach-alarm and 13 others) */
+    /* two boxes closer than this across the text are on one line (r-numbered-bands, r-rows-of-five,
+     * r-tight-numbered-columns, r-ink-reach-alarm and 13 others) */
     .same_line = 0.55,
     /* two boxes closer than this across the text are on one line even when stacked */
     .same_word = 0.3,
@@ -63,13 +64,13 @@ const hw_settings hw_settings_default = {
      * word is certain */
     .edge_lines = 0.6,
     /* a column of fewer lines mostly on the frame is text of another sheet; also the smallest column whose lines are
-     * aligned by the ink extension (r-ink-reach-alarm, r-ink-reach-dinosaur, r-faint-pencil-slots, r-title-over-columns-fingerprint and 5
-     * others) */
+     * aligned by the ink extension (r-ink-reach-alarm, r-ink-reach-dinosaur, r-faint-pencil-slots,
+     * r-title-over-columns-fingerprint and 5 others) */
     .min_column_lines = 3,
 
     /* ---------- grids, rows, bands (grouping) */
-    /* gap along a row above which two pieces are two words of a grid (r-numbered-bands, r-rows-of-five, r-tight-numbered-columns,
-     * s-numbered-bands and 3 others) */
+    /* gap along a row above which two pieces are two words of a grid (r-numbered-bands, r-rows-of-five,
+     * r-tight-numbered-columns, s-numbered-bands and 3 others) */
     .grid_word_gap = 0.9,
     /* share of the rows of a grid holding its full number of words */
     .min_grid_rows_share = 0.75,
@@ -127,8 +128,8 @@ const hw_settings hw_settings_default = {
     .max_number = 33,
     /* a number reading is right with this probability, otherwise any value */
     .number_trust = 0.7,
-    /* numbers read before an order may be decided by them (r-numbered-bands, r-rows-of-five, r-tight-numbered-columns, s-numbered-bands
-     * and 3 others) */
+    /* numbers read before an order may be decided by them (r-numbered-bands, r-rows-of-five,
+     * r-tight-numbered-columns, s-numbered-bands and 3 others) */
     .min_numbers_read = 3,
     /* log-likelihood lead of the best order over the others */
     .order_margin = 9.210340371976184,
@@ -182,7 +183,8 @@ const hw_settings hw_settings_default = {
     /* ---------- extension of the lines by their ink */
     /* The word map may cover only part of a word (first or last letters lost: real photos of the site, 22/11/2026).
      * Each line is extended on either side while strokes follow one another, up to the next box of its row, the next
-     * column or INK_REACH heights. Protected by r-c1-*, r-c2-*, r-c3-*, s-ink-reach-one-column, s-ink-reach-word-cut-short.
+     * column or INK_REACH heights. Protected by r-ink-reach-*, r-faint-pencil-slots, r-title-over-columns-*,
+     * s-ink-reach-one-column, s-ink-reach-word-cut-short.
      * farthest a line is extended on either side */
     .ink_reach = 6.0,
     /* largest gap between two strokes of one word (GRID_WORD_GAP: between words) */
@@ -291,7 +293,8 @@ const hw_settings hw_settings_default = {
     /* ---------- bound of the seeds compared with a fingerprint */
     /* The fingerprint line is checked against the FINGERPRINT_CANDIDATES most probable valid seeds, over the whole
      * reading of a photo: a wrong seed is verified by chance with a probability of
-     * at most 3 x 3.3e-7 = 1e-6 per photo. Safety bound: never raised (s-safety-neighbor-seed-15, max_seeds_compared). */
+     * at most 3 x 3.3e-7 = 1e-6 per photo. Safety bound: never raised (s-safety-neighbor-seed-15,
+     * max_seeds_compared). */
     .fingerprint_candidates = 3,
     /* Seeds of the first search compared at once, before a second search may be made; the others are compared at the
      * end with those of the second search (chosen on the 19 frozen benches, 22/11/2026) */

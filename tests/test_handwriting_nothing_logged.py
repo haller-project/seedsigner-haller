@@ -8,7 +8,7 @@ from base import FlowStep, FlowTest
 
 from handwriting_stub import not_found, stub_reading
 from test_flows_handwriting import VALID_MNEMONIC, make_photo
-from test_flows_handwriting_v2 import TestHandwritingFlowsV2 as _V2
+from test_flows_handwriting_review import TestHandwritingReviewFlows as _Review
 
 from seedsigner.models.settings_definition import SettingsConstants
 from seedsigner.views import handwritten_views as hv
@@ -18,9 +18,9 @@ DOUBTFUL = {5: ["paddle", "fiscal", "gossip"]}
 
 
 class TestNothingLogged(FlowTest):
-    scan_steps = _V2.scan_steps
-    word = _V2.word
-    record = _V2.record
+    scan_steps = _Review.scan_steps
+    word = _Review.word
+    record = _Review.record
 
     def setup_method(self):
         super().setup_method()

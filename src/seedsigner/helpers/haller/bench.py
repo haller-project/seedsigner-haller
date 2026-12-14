@@ -136,7 +136,7 @@ class Bench(Engine):
 
     def read_record(self, photo: Image.Image) -> dict:
         """
-            The record of a reading written by the benches (the private benches): status (checksum analysis:
+            The record of a reading written by the benches of the project: status (checksum analysis:
             "valid", "uncertain", "invalid", or "not_found"), count, words (the words), verified, fp and fingerprint_text (the
             fingerprint line), level (Status, 1 to 4), confidence (the level without the fingerprint), conf
             (probability of the seed), pmin (least probability of a word), uncertain, review_optional (review

@@ -8,20 +8,20 @@ repository) with virtual hardware in place of the Raspberry Pi modules:
 - display: every frame sent to the 240 x 240 ST7789 screen is written to `<session>/screen.png` (when it changes,
   20 frames per second at most); `--record DIR` also keeps each distinct frame as a numbered PNG;
 - buttons: RPi.GPIO is replaced by a table of pin levels; a `press` command holds a pin low for 150 ms (a click);
-- camera: the preview and the still come from the photo given by the `photo` command, fitted to the 4:3 field of the
-  OV5647 sensor (padded with its mean color); the still keeps the resolution of the photo, reduced only above
+- camera: the preview and the still come from the image given by the `image` command, fitted to the 4:3 field of the
+  OV5647 sensor (padded with its mean color); the still keeps the resolution of the image, reduced only above
   2592 x 1944;
 - QR decoding (pyzbar), microSD detection and the screensaver are switched off.
 
 Commands: one JSON line per connection on the Unix socket `<session>/ctl.sock`, one JSON line in reply:
-{"cmd": "press", "key": "down"}, {"cmd": "photo", "path": "page.jpg"}, {"cmd": "state"}, {"cmd": "quit"}.
+{"cmd": "press", "key": "down"}, {"cmd": "image", "path": "page.jpg"} (former name: "photo"), {"cmd": "state"}, {"cmd": "quit"}.
 `drive.py` sends them from the command line.
 
-State: `<session>/state.json` (current view, last reading); log: `<session>/events.jsonl` (views, photos, readings:
+State: `<session>/state.json` (current view, last reading); log: `<session>/events.jsonl` (views, images, readings:
 status and time, never the words). SeedSigner keeps its settings in `<session>/settings.json`; handwritten seeds are
 enabled in a new session. The process stops after `--idle` seconds without a command.
 
-    python tools/emulator/emulator.py --session DIR [--source TREE | --ref REF] [--photo PAGE] [--record DIR]
+    python tools/emulator/emulator.py --session DIR [--source TREE | --ref REF] [--image PAGE] [--record DIR]
 """
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ class Session:
             record.mkdir(parents=True, exist_ok=True)
         self.state = {
             "pid": os.getpid(), "source": source, "commit": None, "status": "starting", "started": now_iso(),
-            "frame": 0, "frame_at": None, "view": None, "last_input": None, "photo": None, "idle_s": idle,
+            "frame": 0, "frame_at": None, "view": None, "last_input": None, "image": None, "idle_s": idle,
             "reading": None,
         }
         self.save_state()
@@ -199,8 +199,8 @@ class Session:
                 photo = ImageOps.exif_transpose(im).convert("RGB")
         with self.lock:
             self.photo, self.photo_path, self._raw_cache = photo, path, {}
-        self.save_state(photo=os.path.basename(path) if path else None)
-        self.event("photo", f"in front of the camera: {os.path.basename(path)}" if path else "no photo")
+        self.save_state(image=os.path.basename(path) if path else None)
+        self.event("image", f"in front of the camera: {os.path.basename(path)}" if path else "no image")
 
     def raw_frame(self, resolution, angle: int, native: bool = False):
         """
@@ -331,7 +331,7 @@ def install_camera(session: Session) -> None:
         raw = session.raw_frame(getattr(self, "_emu_resolution", SENSOR_RESOLUTION), angle(self), native=True)
         buf = io.BytesIO()
         raw.save(buf, "JPEG", quality=95)
-        session.event("camera", f"still taken ({raw.width} x {raw.height}, {session.state.get('photo') or 'no photo'})")
+        session.event("camera", f"still taken ({raw.width} x {raw.height}, {session.state.get('image') or 'no image'})")
         return buf.getvalue()
 
     def stop_single_frame_mode(self):
@@ -456,10 +456,10 @@ class CommandServer:
             self.queue.append((key, int(msg.get("hold_ms", 150))))
             self.queue_event.set()
             return {"ok": True, "queued": len(self.queue)}
-        if cmd == "photo":
+        if cmd in ("image", "photo"):
             path = msg.get("path")
             if path and not Path(path).is_file():
-                return {"ok": False, "error": "photo not found"}
+                return {"ok": False, "error": f"image not found: {path}"}
             session.set_photo(path)
             return {"ok": True}
         if cmd == "state":
@@ -509,7 +509,7 @@ def main(argv=None) -> None:
                        help="root of a SeedSigner source tree (default: this checkout)")
     where.add_argument("--ref", help="branch or commit of this repository, extracted by git archive into "
                                      f"{CACHE} (the work tree is not touched)")
-    parser.add_argument("--photo", help="photo in front of the camera at start")
+    parser.add_argument("--image", "--photo", dest="image", help="image in front of the camera at start (--photo: former name)")
     parser.add_argument("--record", type=Path, help="keep every distinct frame of the screen in this directory")
     parser.add_argument("--idle", type=int, default=1200, help="stop after N seconds without a command")
     args = parser.parse_args(argv)
@@ -544,8 +544,8 @@ def main(argv=None) -> None:
     install_display(session)
     install_camera(session)
     install_probes(session)
-    if args.photo:
-        session.set_photo(str(Path(args.photo).resolve()))
+    if args.image:
+        session.set_photo(str(Path(args.image).resolve()))
 
     CommandServer(session)
     threading.Thread(target=watchdog, args=(session,), daemon=True, name="emu-idle").start()

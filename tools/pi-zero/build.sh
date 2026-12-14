@@ -45,7 +45,7 @@ check() {
   else
     unknown="not checked (no llvm-objdump)"
   fi
-  [ $err = 0 ] && echo "checked: ARMv6 VFPv2 hard-float, ARM without Thumb-2 nor NEON, needs [$needed], glibc up to $gmax, instructions outside ARMv6 + VFPv2: $unknown"
+  [ $err = 0 ] && echo "checked: ARMv6 VFPv2 hard-float, ARM without Thumb-2 nor NEON, needs [$needed], glibc symbols up to $gmax (2.28 at most), instructions outside ARMv6 + VFPv2: $unknown"
   echo "sha256 $(sha256sum "$so" | cut -d' ' -f1)  $so"
   return $err
 }

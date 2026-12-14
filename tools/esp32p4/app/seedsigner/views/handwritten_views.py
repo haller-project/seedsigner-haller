@@ -111,7 +111,7 @@ class HandwrittenReadFailedView(View):
     CARD_CUT_OFF, TOO_SMALL, WRONG_COUNT), or ENGINE when the reading could not finish.
     `found`: number of words found, for WRONG_COUNT.
     """
-    RETAKE = ButtonOption("Retake photo", FontAwesomeIconConstants.CAMERA)
+    RETAKE = ButtonOption("Scan again", FontAwesomeIconConstants.CAMERA)
     CANCEL = ButtonOption("Cancel")
 
     def __init__(self, failure: str = "NO_WORDS", found: int = 0):
@@ -123,22 +123,22 @@ class HandwrittenReadFailedView(View):
     def run(self):
         if self.failure == "CARD_CUT_OFF":
             status_headline = _("Card cut off")
-            text = _("Move the camera back so the whole card fits in the photo.")
+            text = _("Move the camera back to fit the whole card.")
         elif self.failure == "WORDS_CUT_OFF":
             status_headline = _("Words cut off")
-            text = _("Move the camera back so all the words fit in the photo.")
+            text = _("Move the camera back to fit all the words.")
         elif self.failure == "TOO_SMALL":
             status_headline = _("Words too small")
-            text = _("Move the camera closer so the words fill more of the photo, with good light and no blur.")
+            text = _("Move the camera closer. Good light, no blur.")
         elif self.failure == "WRONG_COUNT" and self.found:
             status_headline = _("{} words found").format(self.found)
-            text = _("A seed has 12, 15, 18, 21 or 24 words. Check that none is missing.")
+            text = _("A seed has 12, 15, 18, 21 or 24 words.")
         elif self.failure == "ENGINE":
             status_headline = _("Reading stopped")
-            text = _("The reading could not finish. Take the photo again.")
+            text = _("The reading could not finish. Scan again.")
         else:
             status_headline = _("Words not found")
-            text = _("Fit all the words in the photo, with good light and no blur.")
+            text = _("Frame all the words, in good light, no blur.")
 
         button_data = [self.RETAKE, self.CANCEL]
         selected_menu_num = self.run_status_screen(
@@ -240,19 +240,19 @@ class HandwrittenStatusView(View):
             return None, GUIConstants.SUCCESS_COLOR
         if reading.verified:
             if code_mismatch:
-                return _("Verified, but the code does not match: check each word."), GUIConstants.SUCCESS_COLOR
+                return _("Verified, but Word Check does not match: check each word."), GUIConstants.SUCCESS_COLOR
             return _("Verified by the fingerprint. Still check each word."), GUIConstants.SUCCESS_COLOR
         if code_mismatch and reading.suggestions:
             # TRANSLATOR_NOTE: Inserts the number of the word pointed at by the Word Check Code (e.g. "7")
-            text = _("Not verified. The code points at word {}: shown first.").format(min(reading.suggestions) + 1)
+            text = _("Not verified. Word Check points at word {}: shown first.").format(min(reading.suggestions) + 1)
         elif reading.caveat == Caveat.FINGERPRINT_MISMATCH or self.review.first.verified:
             text = _("Not verified: a word or a digit may be misread.")
         elif reading.caveat == Caveat.CARD_AT_EDGE:
-            text = _("Not verified. The card reaches the edge of the photo.")
+            text = _("Not verified. The card reaches the edge of the frame.")
         elif reading.caveat == Caveat.AMBIGUOUS_ORDER:
             text = _("Not verified. Two orders are possible: check the numbers.")
         elif reading.check_code == LineState.MATCH:
-            text = _("Not verified: code matches, no fingerprint. Check each word.")
+            text = _("Not verified: Word Check matches, no fingerprint. Check each word.")
         else:
             text = _("Not verified: no fingerprint. Check each word.")
         return text, GUIConstants.WARNING_COLOR
@@ -565,7 +565,7 @@ class HandwrittenFingerprintView(View):
                 # A fingerprint line was found but could not be read
                 text = _("For the words you confirmed: compare it with the fingerprint written with them.")
             else:
-                text = _("Fingerprint of your seed. Write it near your words: it lets Haller verify them next time.")
+                text = _("Fingerprint of your seed. Write it on its own line with your words: it lets Haller verify them.")
             if self.fingerprint_screen(seed_fingerprint, text) == RET_CODE__BACK_BUTTON:
                 return Destination(BackStackView)
             return loaded_destination(self.controller, self.review)
@@ -652,7 +652,7 @@ def run_check_code_screen(view: View, seed: Seed, button: ButtonOption, warning:
         code_screen,
         title=_("Word Check Code"),
         code=haller.check_code(seed.mnemonic_list),
-        text=_("Word Check Code of your seed. Write it near your words: checking them becomes optional next time. Keep it secret."),
+        text=_("Your Word Check Code. Write it with your words and the fingerprint: checking them becomes optional. Keep it secret."),
         warning=warning,
         show_back_button=False,
         button_data=[button],

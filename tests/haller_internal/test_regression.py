@@ -101,7 +101,8 @@ def test_cases_are_well_formed():
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param(c, id=c["id"], marks=[pytest.mark.xfail(reason=f"pending ({c.get('branch', '')})", strict=False)]
+    pytest.param(c, id=c["id"], marks=[pytest.mark.xfail(reason=f"pending: {c.get('accepted_loss') or c.get('branch') or 'known failure'}",
+                                                     strict=False)]
                  if c["state"] == "pending" else [])
     for c in READ])
 def test_regression_case(case, monkeypatch):

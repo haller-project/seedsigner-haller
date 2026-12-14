@@ -29,7 +29,9 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The tests of the engine Haller build it under AddressSanitizer, UBSan and libFuzzer, then run
+    # its fuzzing targets: about 20 minutes on 4 cores, screenshots included
+    timeout-minutes: 30
     strategy:
       matrix:
         # 3.10: currently used by Seedsigner

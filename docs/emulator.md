@@ -20,7 +20,7 @@ Three tools are in `tools/`:
 
 - `tools/emulator/emulator.py`: the emulator itself (one process per session);
 - `tools/emulator/drive.py`: the client that starts it and sends commands;
-- `tools/read_photo.py`, for the engine alone: reads images and prints the
+- `tools/read_image.py`, for the engine alone: reads images and prints the
   result of each reading, without the screens.
 
 ## 1. Setup
@@ -46,7 +46,7 @@ fingerprint and their Word Check Code (WCC):
 E="python tools/emulator/drive.py --session /tmp/emu"
 PAGE=tests/handwriting_regression/images/s-code-printed-label.jpg
 
-$E start --photo $PAGE --record /tmp/emu-frames   # prints the pid and the first view
+$E start --image $PAGE --record /tmp/emu-frames   # prints the pid and the first view
 $E keys right press        # Seeds, Load a seed
 $E keys down press         # Scan written seed: the camera preview shows the page
 $E keys press              # take the still; the reading starts
@@ -75,12 +75,12 @@ offers only "Check 12 words": the review of each word, with `up`, `down` and
 
 | Command | Effect |
 |---|---|
-| `start [--source TREE \| --ref REF] [--photo P] [--record DIR] [--idle S]` | starts the emulator in the background and waits for the main menu |
+| `start [--source TREE \| --ref REF] [--image P] [--record DIR] [--idle S]` | starts the emulator in the background and waits for the main menu |
 | `keys K [K ...]` | presses the keys one after the other: `up down left right press key1 key2 key3` |
-| `photo [P]` | puts another image in front of the camera (none without a path) |
+| `image [P]` | puts another image in front of the camera (none without a path) |
 | `wait VIEW [--timeout S]` | waits until a view of that class runs |
 | `screenshot OUT.png [--scale N]` | copies the screen, enlarged with sharp pixels |
-| `state` | JSON: view, image, last reading (never the words): `status` (`verified`, `high`, `medium`, `low`, `not_found`), `verified`, `failure`, `count`, `checksum_valid`, `fingerprint` and `check_code` (`absent`, `unreadable`, `match`, `mismatch`), `review_optional`, `to_review` (word numbers), `seconds`; the same keys in the ESP32-P4 emulator |
+| `state` | JSON: `view`, `image` (the file in front of the camera), `reading` (never the words): `status` (`verified`, `high`, `medium`, `low`, `not_found`), `verified`, `failure` (`null` when a seed is found), `count`, `checksum_valid`, `fingerprint` and `check_code` (`absent`, `unreadable`, `match`, `mismatch`), `review_optional`, `to_review` (list of word numbers), `seconds`; the same keys and value types in the ESP32-P4 emulator |
 | `stop` | stops the emulator |
 
 Every command takes `--session DIR` (default
@@ -93,7 +93,7 @@ by itself after 20 minutes without a command (`--idle`).
 
 The emulator also takes commands on the Unix socket `ctl.sock` of the
 session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
-`{"cmd": "photo", "path": "/abs/page.jpg"}`, `{"cmd": "state"}`,
+`{"cmd": "image", "path": "/abs/page.jpg"}`, `{"cmd": "state"}`,
 `{"cmd": "quit"}`.
 
 ## 4. Which code runs
@@ -113,7 +113,7 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
   with its mean color. It is reduced only when larger than 2592 × 1944. It is
   never enlarged: an enlargement adds no detail and would change the reading.
 - The EXIF orientation is applied, as a phone shows the image.
-- The padding to 4:3 can change the reading of a page: `tools/read_photo.py`
+- The padding to 4:3 can change the reading of a page: `tools/read_image.py`
   reads the image as given, so the two tools may give different trust levels
   for the same file. Pad the image to 4:3 yourself to compare them.
 - Use test seeds only, never a real seed: the screens of the review show the
@@ -122,7 +122,9 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
 ## 6. Differences from the device
 
 - Time: the reading and the screens run at the speed of your machine.
-  Measure times on a Raspberry Pi Zero.
+  Measure times on a Raspberry Pi Zero. A reading of a fraction of a second
+  can end before the reading screen is drawn again: the recorded frames may
+  then show "Finding the words" without the still, which a Pi Zero shows.
 - Camera: no blur, noise, exposure or focus of the sensor. The still is the
   image given, saved as JPEG at quality 95.
 - QR codes are not decoded; the screensaver is off; long presses (key
@@ -175,12 +177,12 @@ Python 3.10 or later with Pillow and numpy.
 E="python3 tools/esp32p4/emulator/emulator.py --session /tmp/esp32-session"
 PAGE=tests/handwriting_regression/images/s-code-printed-label.jpg
 
-$E start --binary /tmp/esp32-emulator/micropython-esp32 --photo $PAGE
+$E start --binary /tmp/esp32-emulator/micropython-esp32 --image $PAGE
 $E tap 555 190 && $E wait --view LoadSeedView           # Seeds (no seed loaded: Load a seed)
 $E tap 400 200 && $E wait --view HandwrittenScanView    # Scan written seed: the preview shows the page
 $E tap 400 400 && $E wait --view HandwrittenStatusView  # shutter; the reading follows
 $E screenshot result.png
-$E state                                                # view, reading, simulated PSRAM
+$E state                                                # view, reading, simulated PSRAM (peak read with the reading)
 $E tap 400 360 && $E wait --view SeedFinalizeView       # Load seed
 $E tap 400 360 && $E wait --view SeedOptionsView        # Done: the seed is loaded
 $E stop
@@ -194,7 +196,7 @@ seed" is not highlighted. The engine on the board, in the emulator and on x86 gi
 readings, bit for bit.
 
 Commands: `start`, `tap X Y [X Y ...] [--then EVENT]`, `swipe X0 Y0 X1 Y1`,
-`photo [PAGE]`, `wait (--view NAME | --event KIND)`, `screenshot OUT.png
+`image [PAGE]`, `wait (--view NAME | --event KIND)`, `screenshot OUT.png
 [--scale N]`, `state`, `stop`; each takes `--session DIR`. The session
 directory holds `flash/` (internal file system of the board), `sd/` (the
 microSD card, with the SeedSigner settings: handwritten seeds enabled),

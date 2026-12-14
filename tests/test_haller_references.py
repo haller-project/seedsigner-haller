@@ -14,7 +14,7 @@ PATHS = ("src/seedsigner/helpers/haller", "src/seedsigner/resources/haller",
          "tests/test_haller_api.py", "tests/test_haller_references.py", "tests/test_flows_handwriting.py",
          "tests/test_flows_handwriting_review.py", "tests/test_flows_handwriting_check_code.py",
          "docs/handwritten_seeds.md", "docs/haller_build_recipes.md", "docs/emulator.md", "tools/pi-zero", "tools/esp32p4",
-         "tools/emulator", "tools/read_photo.py", "tests/test_emulator.py")
+         "tools/emulator", "tools/read_image.py", "tests/test_emulator.py")
 TEXT = (".py", ".c", ".h", ".cpp", ".S", ".sh", ".cmake", ".md", ".json", ".txt", "Makefile", ".gitignore")
 
 

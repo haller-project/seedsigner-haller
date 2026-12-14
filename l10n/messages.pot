@@ -1589,3 +1589,272 @@ msgid ""
 "MicroSD card to continue."
 msgstr ""
 
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Reading words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Loading the reader"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Finding the words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Looking closer"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Sorting the lines"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Reading line numbers"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Checking the order"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Reading the words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Re-reading unclear words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Reading the fingerprint"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Reading the Word Check"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Try {}: as a list"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Try {}: no crossed-out words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "{} lines found"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "Seed card, {} words"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid "list"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+#: src/seedsigner/views/handwritten_views.py
+msgid "Word Check"
+msgstr ""
+
+#: src/seedsigner/gui/screens/handwritten_screens.py
+msgid ""
+"Word Check Code of your seed. Write it on the page of your words, with "
+"the fingerprint: checking them becomes optional. Keep it secret."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Scan again"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Card cut off"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Move the camera back so the whole card fits in the frame."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Words cut off"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Move the camera back so all the words fit in the frame."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Words too small"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid ""
+"Move the camera closer so the words fill more of the frame, with good "
+"light and no blur."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "{} words found"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "A seed has 12, 15, 18, 21 or 24 words. Check that none is missing."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Words not found"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Fit all the words in the frame, with good light and no blur."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Scan Failed"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Check words"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Confidence"
+msgstr ""
+
+#. Inserts the number of words read (e.g. "12 words")
+#: src/seedsigner/views/handwritten_views.py
+msgid "{} words"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "unreadable"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "not found"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not a valid seed: some words were misread."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Verified, but Word Check does not match: check each word."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Verified by the fingerprint. Still check each word."
+msgstr ""
+
+#. Inserts the number of the word pointed at by the Word Check Code (e.g. "7")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified. Word Check points at word {}: shown first."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified: a word or a digit may be misread."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified. The card reaches the edge of the frame."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified. Two orders are possible: check the numbers."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified: Word Check matches, no fingerprint. Check each word."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Not verified: no fingerprint. Check each word."
+msgstr ""
+
+#. Inserts the number of words to check (e.g. "Check 12 words")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Check {} words"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Scan result"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Other word"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Type the word"
+msgstr ""
+
+#. Inserts the word number and the number of words (e.g. "Word 5 of 12")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Word {} of {}"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Unsure"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Suggested by the Word Check"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid ""
+"For the words you confirmed: compare it with the fingerprint written with"
+" them."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid ""
+"Fingerprint of your seed. Write it on its own line, on the same page as "
+"your words: it lets Haller verify them."
+msgstr ""
+
+#. Inserts the fingerprint as read on the paper (e.g. "73c5da0a")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Yours, {}, matches the words you confirmed."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Does not match"
+msgstr ""
+
+#. Inserts the fingerprint as read on the paper (e.g. "73c5da0a")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Your fingerprint, read {}, does not match the words you confirmed."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "A word or a character may be misread: compare each word with your paper."
+msgstr ""
+
+#. Inserts the fingerprint of the words confirmed (e.g. "73c5da0a")
+#: src/seedsigner/views/handwritten_views.py
+msgid "For information, these words give {}. Keep the fingerprint you wrote."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Review words"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid "Continue anyway"
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid ""
+"Write it with your words and the fingerprint: checking them becomes "
+"optional. Keep it secret."
+msgstr ""
+
+#: src/seedsigner/views/handwritten_views.py
+msgid ""
+"Your backup already has a code? Haller could not read it. Check it and "
+"your words."
+msgstr ""
+

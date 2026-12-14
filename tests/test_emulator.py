@@ -90,7 +90,7 @@ def test_a_whole_run_to_a_loaded_seed(tmp_path):
         return subprocess.run([sys.executable, os.path.join(TOOL, "drive.py"), "--session", str(tmp_path / "s"),
                                *args], capture_output=True, text=True, timeout=timeout)
 
-    started = drive("start", "--photo", PAGE, "--idle", "120")
+    started = drive("start", "--image", PAGE, "--idle", "120")
     assert started.returncode == 0, started.stderr + (tmp_path / "s" / "emulator.log").read_text()
     try:
         # Seeds, Load a seed, Scan written seed, then the still and its reading
@@ -101,6 +101,8 @@ def test_a_whole_run_to_a_loaded_seed(tmp_path):
         while reading.get("status") == "running":
             reading = json.loads(drive("state").stdout)["reading"]
         assert reading["verified"] and reading["count"] == 12 and reading["review_optional"]
+        assert reading["failure"] is None and reading["to_review"] == []
+        assert json.loads(drive("state").stdout)["image"] == os.path.basename(PAGE)
         assert "words" not in reading
         # Load seed, then Done on the fingerprint of the seed
         assert drive("keys", "press").returncode == 0
@@ -126,3 +128,14 @@ def test_esp32_client_on_a_new_session(tmp_path):
     esp.stop(tmp_path)
     with pytest.raises(esp.NotRunning):
         esp.send(tmp_path, {"cmd": "ping"})
+
+
+@pytest.mark.parametrize("client", ["emulator/drive.py", "esp32p4/emulator/emulator.py"])
+def test_start_with_a_missing_image(tmp_path, client):
+    """ Both clients refuse a missing image before they start anything, with its path """
+    extra = ["--binary", sys.executable] if "esp32p4" in client else []
+    done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", client), "--session", str(tmp_path / "s"),
+                           "start", *extra, "--image", str(tmp_path / "nope.jpg")], capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 1 and "image not found" in done.stderr and "nope.jpg" in done.stderr
+    assert not (tmp_path / "s" / "state.json").exists()

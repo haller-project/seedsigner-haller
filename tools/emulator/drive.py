@@ -2,9 +2,9 @@
 """
 Command line client of the headless SeedSigner emulator (emulator.py).
 
-    drive.py start [--source TREE | --ref REF] [--photo PAGE] [--record DIR]   start the emulator in the background
+    drive.py start [--source TREE | --ref REF] [--image PAGE] [--record DIR]   start the emulator in the background
     drive.py keys up down press ...                                           press keys, one after the other
-    drive.py photo PAGE                                                       put a photo in front of the camera
+    drive.py image PAGE                                                       put an image in front of the camera
     drive.py wait VIEW [--timeout 60]                                         wait until VIEW is on the screen
     drive.py screenshot OUT.png [--scale 3]                                   copy of the screen (sharp pixels)
     drive.py state                                                            current view and last reading (JSON)
@@ -117,15 +117,15 @@ def main(argv=None) -> int:
     where = p.add_mutually_exclusive_group()
     where.add_argument("--source", help="root of a SeedSigner source tree (default: this checkout)")
     where.add_argument("--ref", help="branch or commit of this repository")
-    p.add_argument("--photo")
+    p.add_argument("--image", "--photo", dest="image", help="image in front of the camera (--photo: former name)")
     p.add_argument("--record")
     p.add_argument("--idle", type=int, default=1200)
     sub.add_parser("stop")
     p = sub.add_parser("keys")
     p.add_argument("keys", nargs="+")
     p.add_argument("--gap", type=float, default=0.45, help="seconds between two presses")
-    p = sub.add_parser("photo")
-    p.add_argument("path", nargs="?", help="no path: no photo")
+    p = sub.add_parser("image", aliases=["photo"])
+    p.add_argument("path", nargs="?", help="no path: no image")
     p = sub.add_parser("wait")
     p.add_argument("view")
     p.add_argument("--timeout", type=float, default=60)
@@ -142,8 +142,12 @@ def main(argv=None) -> int:
             extra += ["--source", str(Path(args.source).resolve())]
         if args.ref:
             extra += ["--ref", args.ref]
-        if args.photo:
-            extra += ["--photo", str(Path(args.photo).resolve())]
+        if args.image:
+            image = Path(args.image).resolve()
+            if not image.is_file():
+                print(f"image not found: {image}", file=sys.stderr)
+                return 1
+            extra += ["--image", str(image)]
         if args.record:
             extra += ["--record", str(Path(args.record).resolve())]
         return start(session, extra)
@@ -159,8 +163,8 @@ def main(argv=None) -> int:
             settle(session)
             time.sleep(args.gap)
         return 0
-    if args.action == "photo":
-        reply = send(session, {"cmd": "photo", "path": str(Path(args.path).resolve()) if args.path else None})
+    if args.action in ("image", "photo"):
+        reply = send(session, {"cmd": "image", "path": str(Path(args.path).resolve()) if args.path else None})
         if not reply.get("ok"):
             print(reply.get("error"), file=sys.stderr)
             return 1

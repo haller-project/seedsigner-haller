@@ -16,3 +16,6 @@ src/seedsigner/helpers/haller/native/libhaller*.so
 
 # Virtual environment of the build recipes
 .venv/
+
+# Weights downloaded by tools/fetch_weights.py (default directory)
+haller-2-weights/

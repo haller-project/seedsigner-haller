@@ -149,7 +149,7 @@ class TestHandwritingReviewFlows(FlowTest):
             self.word(0),
         ])
         kwargs = screens[0][2]
-        assert kwargs["note"] == "Not verified: code matches, no fingerprint. Check each word."
+        assert kwargs["note"] == "Not verified: Word Check matches, no fingerprint. Check each word."
         assert len(kwargs["button_data"]) == 1
 
     def test_words_confidence_before_verification(self):
@@ -198,7 +198,7 @@ class TestHandwritingReviewFlows(FlowTest):
             self.word(6, screens=screens),
             self.word(0),
         ])
-        assert screens[0][2]["note"] == "Not verified. The code points at word 7: shown first."
+        assert screens[0][2]["note"] == "Not verified. Word Check points at word 7: shown first."
         kwargs = screens[1][2]
         assert kwargs["button_data"][0].button_label == "able"
         assert kwargs["note"] == "Suggested by the Word Check"

@@ -509,9 +509,10 @@ def generate_screenshots(locale):
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_mismatch), screenshot_name="HandwrittenFingerprintView_mismatch"),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_corrected), screenshot_name="HandwrittenFingerprintView_corrected"),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_not_read), screenshot_name="HandwrittenFingerprintView_line_not_read"),
-                ScreenshotConfig(handwritten_views.HandwrittenFingerprintChoiceView),
+                ScreenshotConfig(handwritten_views.HandwrittenFingerprintChoiceView, dict(review=handwritten_review_fingerprint_mismatch)),
                 ScreenshotConfig(handwritten_views.HandwrittenInvalidView),
                 ScreenshotConfig(handwritten_views.HandwrittenCheckCodeView, dict(seed=seed_12)),
+                ScreenshotConfig(handwritten_views.HandwrittenWriteCodeView),
             ],
             "PSBT Views": [
                 ScreenshotConfig(psbt_views.PSBTSelectSeedView, mock_context_manager=mock_controller_psbt_seed_empty),

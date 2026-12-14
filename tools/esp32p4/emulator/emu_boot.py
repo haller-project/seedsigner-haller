@@ -87,11 +87,14 @@ try:
         t0 = time.ticks_ms()
         r = _read()
         ms = time.ticks_diff(time.ticks_ms(), t0)
+        # failure: null when a seed was found; to_review: numbers of the words to check (as in tools/emulator)
         _emu.event('{"ev":"reading","status":%s,"failure":%s,"count":%d,"checksum_valid":%s,"fingerprint":%d,'
-                   '"check_code":%d,"review_optional":%s,"to_review":%d,"ms":%d}' % (
-                       _q(_hm.Status.name(r.status)), _q(_hm.Failure.name(r.failure)), len(r.words),
+                   '"check_code":%d,"review_optional":%s,"to_review":[%s],"ms":%d}' % (
+                       _q(_hm.Status.name(r.status)),
+                       "null" if r.failure == _hm.Failure.NONE else _q(_hm.Failure.name(r.failure)), len(r.words),
                        "true" if r.checksum_valid else "false", r.fingerprint, r.check_code,
-                       "true" if r.review_optional else "false", len(r.doubtful), ms))
+                       "true" if r.review_optional else "false", ",".join(str(i + 1) for i in sorted(r.doubtful)),
+                       ms))
         return r
     _hm.read = _logged_read
 except ImportError as e:

@@ -28,9 +28,7 @@ C="$B/ports/esp32/haller_esp"
 mkdir -p "$C/engine"
 rm -f "$C"/engine/*
 cp -p "$D"/haller_esp/* "$C/"   # (cp -p: dates kept, incremental builds)
-for f in "$N"/*.c "$N"/*.h; do
-  case "$(basename "$f")" in hw_fingerprint.c) ;; *) cp -p "$f" "$C/engine/" ;; esac
-done
+cp -p "$N"/*.c "$N"/*.h "$C/engine/"
 cp "$M" "$C/haller.bin"
 bash "$D/pie_blob.sh" "$N" "$M" "$C/haller_pie.bin"
 cp "$D/modhaller_esp.c" "$B/bindings/modhaller_esp.c"

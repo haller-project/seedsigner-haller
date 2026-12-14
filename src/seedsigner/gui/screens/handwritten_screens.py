@@ -1058,7 +1058,7 @@ class HandwrittenCheckCodeScreen(ButtonListScreen):
     """
     title: str = _mft("Word Check")
     code: str = ""
-    text: str = _mft("Word Check Code of your seed. Write it near your words: checking them becomes optional next time. Keep it secret.")
+    text: str = _mft("Your Word Check Code. Write it with your words and the fingerprint: checking them becomes optional. Keep it secret.")
     warning: str = None
     code_font_size: int = 44
     code_font_size_with_warning: int = 32

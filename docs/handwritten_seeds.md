@@ -110,7 +110,7 @@ words:
 
 - When the seed was not verified (no fingerprint, a fingerprint that does not
   match, or a word of a verified seed changed by you), a screen shows the
-  fingerprint of the words. Write it near them: the next scan of that page can
+  fingerprint of the words. Write it on its own line, on the same page: the next scan of that page can
   then be verified. If a fingerprint was read and does not match, the screen
   quotes it, and you must compare every word with the paper.
 - When you confirmed every word and no WCC was read, the WCC screen is offered
@@ -131,7 +131,7 @@ and are dropped with the views.
 
 The [headless emulator](emulator.md) runs the whole device on a development
 machine: screens, keys, and an image in front of the camera.
-`tools/read_photo.py IMAGE...` prints the result of the engine for each image.
+`tools/read_image.py IMAGE...` prints the result of the engine for each image.
 To call the engine from Python (Python 3.10 or later, a C compiler and
 `make`):
 

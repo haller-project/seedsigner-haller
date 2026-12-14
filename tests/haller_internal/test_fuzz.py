@@ -14,6 +14,8 @@ import pytest
 
 from conftest import NATIVE, make
 
+# the targets are built in parallel: each one compiles the whole engine under the sanitizers
+JOBS = f"-j{os.cpu_count() or 1}"
 TARGETS = ("word", "reader", "crop", "ink", "analysis", "box", "detector", "line", "search", "haller", "model")
 
 
@@ -25,7 +27,7 @@ def environment() -> dict:
 @pytest.mark.skipif(shutil.which("gcc") is None or shutil.which("make") is None, reason="gcc and make needed")
 @pytest.mark.parametrize("target", TARGETS)
 def test_fuzz_targets_under_sanitizers(target):
-    make("fuzz-gcc")
+    make("fuzz-gcc", JOBS)
     runs = os.environ.get("HW_FUZZ_RUNS_HALLER", "4") if target == "haller" else os.environ.get("HW_FUZZ_RUNS", "30")
     done = subprocess.run([os.path.join(NATIVE, "fuzz", f"fuzz_{target}_run"), runs], capture_output=True, text=True,
                           env=dict(environment(), ASAN_OPTIONS="detect_leaks=1"))
@@ -47,7 +49,7 @@ def test_libfuzzer(target, tmp_path):
     clang = clang_with_libfuzzer()
     if clang is None:
         pytest.skip("clang with libFuzzer not installed")
-    make("fuzz", f"CLANG={clang}")
+    make("fuzz", f"CLANG={clang}", JOBS)
     seconds = os.environ.get("HW_FUZZ_SECONDS", "10")
     done = subprocess.run([os.path.join(NATIVE, "fuzz", f"fuzz_{target}"), f"-max_total_time={seconds}",
                            "-rss_limit_mb=4096", "-timeout=120", f"-artifact_prefix={tmp_path}/"], capture_output=True,

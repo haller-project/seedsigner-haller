@@ -59,7 +59,7 @@ their download addresses under `downloads`) and in
 `tools/fetch_weights.py` downloads both files and checks their SHA-256; a file
 that does not match is removed. With `--from DIR` (or the environment
 variable `HALLER_WEIGHTS_DIR`), it takes them from a local directory instead,
-for example a copy of the release assets:
+for example a copy of the release assets.
 
 In the environment of section 1 (Pillow and the other requirements installed),
 with the optional extra `tools`:
@@ -129,9 +129,10 @@ To take the packages from a local copy, set `HALLER_SOURCES_MIRROR=DIR`: each
 package is taken from `DIR/pi-zero-toolchain/raspbian-buster-gcc8.3/` when its
 SHA-256 matches, and downloaded from its source otherwise.
 Then the script checks the library: ARMv6, VFPv2, floats in VFP registers, no
-Thumb-2 nor NEON, needs libc and libm only, glibc symbols up to 2.28, and no
-instruction outside ARMv6 + VFPv2 in the disassembly when `llvm-objdump` is
-available. It prints the SHA-256 of the library.
+Thumb-2 nor NEON, needs libc and libm only, glibc symbols no newer than 2.28
+(the glibc of Raspbian buster), and no instruction outside ARMv6 + VFPv2 in
+the disassembly when `llvm-objdump` is available. It prints the SHA-256 of the
+library.
 
 The result is the file the Pi builds itself, bit for bit. For the engine of
 this release (`src/seedsigner/helpers/haller/native` unchanged), the SHA-256 is
@@ -192,7 +193,9 @@ git clone -b v5.5.5 --recursive https://github.com/espressif/esp-idf ~/esp-idf
 ```
 
 If `idf.py` reports that `cmake` must be available on the PATH, check that
-the first `cmake` of the PATH runs (`cmake --version`).
+the first `cmake` of the PATH runs (`cmake --version`). If it does not (for
+example a broken copy left in `/usr/local/bin` by pip), put a working one
+first: `export PATH=/usr/bin:$PATH`.
 
 Then, in a clone of this repository:
 

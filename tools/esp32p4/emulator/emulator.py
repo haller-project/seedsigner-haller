@@ -3,10 +3,10 @@
 PC emulator of the SeedSigner MicroPython application of the Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board, with the
 reading of handwritten seeds: supervisor and command line client. Build the binary with build.sh first.
 
-    emulator.py start --binary BIN [--photo PAGE] [--session DIR]   start in the background, wait for the first screen
+    emulator.py start --binary BIN [--image PAGE] [--session DIR]   start in the background, wait for the first screen
     emulator.py tap X Y [X Y ...] [--then KIND]                     taps on the 800 x 480 touch screen
     emulator.py swipe X0 Y0 X1 Y1 [--ms 300]
-    emulator.py photo [PAGE]                                        photo in front of the camera (none: test pattern)
+    emulator.py image [PAGE]                                        image in front of the camera (none: test pattern)
     emulator.py wait (--view NAME | --event KIND) [--timeout 120]
     emulator.py screenshot OUT.png [--scale 1]
     emulator.py state
@@ -14,7 +14,7 @@ reading of handwritten seeds: supervisor and command line client. Build the bina
 
 Every command takes --session DIR (default: $ESP32_EMULATOR_SESSION, else ~/.cache/seedsigner-esp32-emulator/session).
 In the session directory: flash/ (internal file system of the board), sd/ (microSD card: settings.json of
-SeedSigner), camera.rgb565 (the photo in front of the camera), screen.png, state.json, events.jsonl (views, camera,
+SeedSigner), camera.rgb565 (the image in front of the camera), screen.png, state.json, events.jsonl (views, camera,
 readings: status and checks, never the words), console.log (output of MicroPython), ctl.sock (commands of this
 client, JSON lines) and emu.sock (socket of the MicroPython process). Requirements: Python 3.10 or later, Pillow and
 numpy.
@@ -93,7 +93,7 @@ class Supervisor:
         self.proc: subprocess.Popen | None = None
         self.stopping = False
         self.state = {"pid": os.getpid(), "binary": str(binary), "status": "starting", "started": now_iso(),
-                      "frame": 0, "frame_at": None, "view": None, "last_input": None, "photo": None, "idle_s": idle,
+                      "frame": 0, "frame_at": None, "view": None, "last_input": None, "image": None, "idle_s": idle,
                       "reading": None, "psram": None, "screen": [W, H]}
         self.save_state()
 
@@ -155,8 +155,8 @@ class Supervisor:
             target.unlink(missing_ok=True)
         else:
             write_atomic(target, data)
-        self.save_state(photo=os.path.basename(path) if path else None)
-        self.event("photo", f"in front of the camera: {os.path.basename(path)}" if path else "no photo (test pattern)")
+        self.save_state(image=os.path.basename(path) if path else None)
+        self.event("image", f"in front of the camera: {os.path.basename(path)}" if path else "no image (test pattern)")
 
     # follow the log of the process, the screen and the PSRAM
     def follow(self) -> None:
@@ -183,7 +183,8 @@ class Supervisor:
                         changes.update(self.translate(json.loads(line)))
                     except ValueError:
                         continue
-            if time.monotonic() - last_mem > 5:
+            # after a reading, the PSRAM is read at once: its peak goes into the state with the reading
+            if time.monotonic() - last_mem > 5 or "reading" in changes:
                 last_mem = time.monotonic()
                 try:
                     t, u, p = (int(v) for v in self.emu("mem", timeout=2).split())
@@ -240,8 +241,11 @@ class Supervisor:
             self.emu("swipe %d %d %d %d %d" % (*a, int(msg.get("ms", 300))), timeout=15)
             self.save_state(last_input="swipe")
             return {"ok": True}
-        if cmd == "photo":
-            self.set_photo(msg.get("path"))
+        if cmd in ("image", "photo"):
+            path = msg.get("path")
+            if path and not Path(path).is_file():
+                return {"ok": False, "error": f"image not found: {path}"}
+            self.set_photo(path)
             return {"ok": True}
         if cmd in ("state", "ping"):
             return {"ok": True, "state": self.state}
@@ -371,6 +375,9 @@ def tail(path: Path, lines: int = 15) -> str:
 
 
 def start(session: Path, binary: Path, photo: str | None, idle: int, timeout: float = 120) -> int:
+    if photo and not Path(photo).is_file():
+        print(f"image not found: {Path(photo).resolve()}", file=sys.stderr)
+        return 1
     missing = [m for m in ("numpy", "PIL") if importlib.util.find_spec(m) is None]
     if missing:
         print(f"missing Python modules: {', '.join('Pillow' if m == 'PIL' else m for m in missing)} "
@@ -386,7 +393,7 @@ def start(session: Path, binary: Path, photo: str | None, idle: int, timeout: fl
     cmd = [sys.executable, str(Path(__file__).resolve()), "--session", str(session), "serve", "--binary", str(binary),
            "--idle", str(idle)]
     if photo:
-        cmd += ["--photo", str(Path(photo).resolve())]
+        cmd += ["--image", str(Path(photo).resolve())]
     with open(session / "supervisor.log", "ab") as out:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                 start_new_session=True)
@@ -441,7 +448,7 @@ def main(argv=None) -> int:
     for name in ("start", "serve"):
         sp = sub.add_parser(name)
         sp.add_argument("--binary", type=Path, required=True, help="micropython-esp32 built by build.sh")
-        sp.add_argument("--photo")
+        sp.add_argument("--image", "--photo", dest="image", help="image in front of the camera (--photo: former name)")
         sp.add_argument("--idle", type=int, default=1200, help="stop after N seconds without a command")
     sub.add_parser("stop")
     sp = sub.add_parser("tap")
@@ -452,8 +459,8 @@ def main(argv=None) -> int:
     sp = sub.add_parser("swipe")
     sp.add_argument("points", nargs=4, type=int)
     sp.add_argument("--ms", type=int, default=300)
-    sp = sub.add_parser("photo")
-    sp.add_argument("path", nargs="?")
+    sp = sub.add_parser("image", aliases=["photo"])
+    sp.add_argument("path", nargs="?", help="no path: the test pattern")
     sp = sub.add_parser("wait")
     sp.add_argument("--view")
     sp.add_argument("--event")
@@ -466,14 +473,14 @@ def main(argv=None) -> int:
     session = a.session.resolve()
 
     if a.action == "serve":
-        Supervisor(session, a.binary.resolve(), a.idle).run(a.photo)
+        Supervisor(session, a.binary.resolve(), a.idle).run(a.image)
         return 0
     if a.action == "start":
-        return start(session, a.binary.resolve(), a.photo, a.idle)
+        return start(session, a.binary.resolve(), a.image, a.idle)
     if a.action == "stop":
         stop(session)
         return 0
-    if a.action in ("tap", "swipe", "photo"):
+    if a.action in ("tap", "swipe", "image", "photo"):
         start_at = events_size(session)
         if a.action == "tap":
             if len(a.points) % 2:
@@ -483,7 +490,7 @@ def main(argv=None) -> int:
         elif a.action == "swipe":
             msgs = [dict(zip(("x0", "y0", "x1", "y1"), a.points), cmd="swipe", ms=a.ms)]
         else:
-            msgs = [{"cmd": "photo", "path": str(Path(a.path).resolve()) if a.path else None}]
+            msgs = [{"cmd": "image", "path": str(Path(a.path).resolve()) if a.path else None}]
         for msg in msgs:
             reply = send(session, msg, timeout=60)
             if not reply.get("ok"):

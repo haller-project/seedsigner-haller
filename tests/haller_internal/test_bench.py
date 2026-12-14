@@ -35,3 +35,30 @@ def test_settings(bench):
     with pytest.raises(KeyError):
         bench.set(NO_SUCH_SETTING=1)
 
+
+
+def test_pack_writes_the_shipped_blob():
+    """ The shipped blob is its weights, as stored, and the tables that pack writes from the shipped manifest
+        (prefix tree, abbreviations, words, channels and height factor of the detector), in the same order. """
+    import json
+    from seedsigner.helpers import haller
+    from seedsigner.helpers.haller import bench as b
+    with open(os.path.join(haller.RESOURCES, haller.WEIGHTS), "rb") as f:
+        blob = f.read()
+    with open(os.path.join(haller.RESOURCES, "haller-weights.json")) as f:
+        manifest = json.load(f)
+    items = b.unpack(blob)
+    weights = [(name, value) for name, value in items if name[:2] in ("D.", "R.")]
+    assert items[:len(weights)] == weights
+    assert b.pack(weights + b.table_entries(manifest)) == blob
+
+
+def test_detector_manifest():
+    from seedsigner.helpers.haller.bench import detector_manifest
+    channels = {"word": 0}
+    assert detector_manifest({"detector_channels": channels}) == {"detector_channels": channels,
+                                                                  "detector_height_factor": 1.0}
+    nested = {"sources": {"detector": {"x.npz": "00", "detector_channels": channels, "detector_height_factor": 0.5}}}
+    assert detector_manifest(nested) == {"detector_channels": channels, "detector_height_factor": 0.5}
+    with pytest.raises(KeyError):
+        detector_manifest({"sources": {}})

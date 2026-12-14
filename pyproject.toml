@@ -15,6 +15,10 @@ readme = "README.md"
 requires-python = ">=3.10"
 version = "0.8.7"
 
+[project.optional-dependencies]
+# packing the weights blob of the handwritten seed reader from .npz files (python -m seedsigner.helpers.haller.bench pack)
+tools = ["numpy>=1.24"]
+
 [project.urls]
 "Bug Tracker" = "https://github.com/SeedSigner/seedsigner/issues"
 Homepage = "https://seedsigner.com/"

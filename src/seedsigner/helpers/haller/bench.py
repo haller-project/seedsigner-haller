@@ -7,10 +7,13 @@
         record = bench.read_record(photo)                 # the record of a reading, as the benches write it
 
         python -m seedsigner.helpers.haller.bench pack DETECTOR.npz READER.npz MANIFEST.json OUT.bin
-            the weights blob of an engine (HWB1, read in place by haller_model_open) from the weights of the
+            the weights blob of an engine (HWB1, read in place by haller_model_open) from the int16 weights of the
             training: the reader and the detector, the BIP39 prefix tree, the channels and the height factor of the
-            detector from MANIFEST (its keys detector_channels and detector_height_factor); its SHA-256 entered in
-            haller-weights.json beside OUT.bin
+            detector from MANIFEST (a haller-weights.json, keys detector_channels and detector_height_factor under
+            sources.detector, or at its top level); its SHA-256 entered in haller-weights.json beside OUT.bin
+            (written from MANIFEST when there is none). Prints the SHA-256 of the sources and of the blob, each
+            compared with the one MANIFEST lists under the same file name. Needs numpy (pip install numpy, or the
+            extra "tools": pip install -e .[tools]).
 """
 from __future__ import annotations
 
@@ -189,20 +192,48 @@ def entries(detector: str, reader: str, manifest: str) -> list[tuple[str, bytes]
         with np.load(path) as w:
             for k in w.files:
                 out.append((prefix + k, np.ascontiguousarray(w[k]).tobytes()))
+    with open(manifest) as f:
+        return out + table_entries(json.load(f))
+
+
+def table_entries(manifest: dict) -> list[tuple[str, bytes]]:
+    """ The entries of the blob that are not weights: the BIP39 prefix tree, the abbreviations, the word list, the
+        channels and the height factor of the detector. """
     lib = _native.load()
     words = [lib.haller_bip39_word(i).decode() for i in range(2048)]
     abbreviable = [i for i, w in enumerate(words) if len(w) > ABBREVIATION_LETTERS]
     parent, letter, word_end = _prefix_tree(words + [words[i][:ABBREVIATION_LETTERS] for i in abbreviable])
-    with open(manifest) as f:
-        m = json.load(f)
+    m = detector_manifest(manifest)
     channels = m["detector_channels"]
-    out += [("trie_parent", struct.pack(f"<{len(parent)}i", *parent)),
+    return [("trie_parent", struct.pack(f"<{len(parent)}i", *parent)),
             ("trie_letter", struct.pack(f"<{len(letter)}h", *letter)),
             ("trie_word_end", struct.pack(f"<{len(word_end)}i", *word_end)),
             ("abbrev", struct.pack(f"<{len(abbreviable)}i", *abbreviable)),
             ("words", "\n".join(words).encode()),
             ("channels", struct.pack("<9i", *(channels.get(n, -1) for n in CHANNEL_NAMES))),
-            ("height_factor", struct.pack("<d", float(m.get("detector_height_factor", 1.0))))]
+            ("height_factor", struct.pack("<d", float(m["detector_height_factor"])))]
+
+
+def detector_manifest(m: dict) -> dict:
+    """ The keys detector_channels and detector_height_factor of a manifest: under sources.detector in the
+        haller-weights.json of a package, or at the top level of an older source manifest. """
+    detector = m.get("sources", {}).get("detector", {})
+    found = detector if "detector_channels" in detector else m
+    if "detector_channels" not in found:
+        raise KeyError("the manifest has no detector_channels (at its top level or under sources.detector)")
+    return {"detector_channels": found["detector_channels"],
+            "detector_height_factor": found.get("detector_height_factor", 1.0)}
+
+
+def unpack(blob: bytes) -> list[tuple[str, bytes]]:
+    """ The entries of a blob HWB1, as pack takes them. """
+    if blob[:4] != b"HWB1":
+        raise ValueError("not a blob HWB1")
+    n, = struct.unpack_from("<I", blob, 4)
+    out = []
+    for i in range(n):
+        name, at, length = struct.unpack_from("<40sII", blob, 8 + 48 * i)
+        out.append((name.rstrip(b"\0").decode(), blob[at:at + length]))
     return out
 
 
@@ -222,24 +253,40 @@ def pack(items: list[tuple[str, bytes]]) -> bytes:
     return b"HWB1" + struct.pack("<I", len(items)) + b"".join(table) + b"\0" * (-head % 16) + b"".join(data)
 
 
-def write_blob(detector: str, reader: str, manifest: str, out: str):
-    """ The blob written to `out` and its SHA-256 entered in the manifest of its directory (haller-weights.json),
-        with the SHA-256 of the weights it was packed from. """
+def write_blob(detector: str, reader: str, manifest: str, out: str) -> list[str]:
+    """ The blob written to `out` and its SHA-256 entered in the manifest of its directory (haller-weights.json,
+        started from `manifest` when the directory has none), with the SHA-256 of the weights it was packed from.
+        Returns one line per file: its SHA-256 and whether it is the one `manifest` lists under its name. """
     blob = pack(entries(detector, reader, manifest))
     with open(out, "wb") as f:
         f.write(blob)
-    listed = os.path.join(os.path.dirname(os.path.abspath(out)), "haller-weights.json")
-    m = json.load(open(listed)) if os.path.exists(listed) else {}
     with open(manifest) as f:
         source = json.load(f)
-    m.setdefault("weights", {})[os.path.basename(out)] = hashlib.sha256(blob).hexdigest()
-    m["sources"] = dict(detector={os.path.basename(detector): _sha256(detector),
-                                  "detector_channels": source["detector_channels"],
-                                  "detector_height_factor": source.get("detector_height_factor", 1.0)},
-                        reader={os.path.basename(reader): _sha256(reader)})
+    listed = os.path.join(os.path.dirname(os.path.abspath(out)), "haller-weights.json")
+    if os.path.exists(listed):
+        with open(listed) as f:
+            m = json.load(f)
+    else:
+        m = {k: source[k] for k in ("version", "release", "published") if k in source}
+    expected = dict(source.get("weights", {}))
+    for part in source.get("sources", {}).values():
+        expected.update({k: v for k, v in part.items() if isinstance(v, str)})
+    digests = {os.path.basename(detector): _sha256(detector), os.path.basename(reader): _sha256(reader),
+               os.path.basename(out): hashlib.sha256(blob).hexdigest()}
+    m.setdefault("weights", {})[os.path.basename(out)] = digests[os.path.basename(out)]
+    m["sources"] = dict(detector={os.path.basename(detector): digests[os.path.basename(detector)],
+                                  **detector_manifest(source)},
+                        reader={os.path.basename(reader): digests[os.path.basename(reader)]})
     m["packed_by"] = "python -m seedsigner.helpers.haller.bench pack"
     with open(listed, "w") as f:
         json.dump(m, f, indent=2)
+    report = []
+    for name, digest in digests.items():
+        known = expected.get(name)
+        state = "not listed in the manifest" if known is None else ("as listed" if known == digest else
+                                                                     f"DIFFERS from the manifest ({known})")
+        report.append(f"{digest}  {name}  {state}")
+    return report
 
 
 def _sha256(path: str) -> str:
@@ -250,4 +297,4 @@ def _sha256(path: str) -> str:
 if __name__ == "__main__":
     if len(sys.argv) != 6 or sys.argv[1] != "pack":
         sys.exit(__doc__)
-    write_blob(*sys.argv[2:6])
+    print("\n".join(write_blob(*sys.argv[2:6])))

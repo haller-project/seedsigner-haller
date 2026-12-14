@@ -91,8 +91,11 @@ are dropped with the views.
 
 ## Trying it on a development machine
 
-There is no desktop emulator in this repository. On a development machine
-(Python 3.10 or later, a C compiler and `make`):
+The [headless emulator](emulator.md) runs the whole device on a development
+machine: screens, keys, and a photo in front of the camera.
+`tools/read_photo.py PHOTO...` prints the result of the engine for each photo.
+To call the engine from Python (Python 3.10 or later, a C compiler and
+`make`):
 
 ```bash
 pip install -r requirements.txt && pip install -e .
@@ -533,7 +536,7 @@ with clang and libFuzzer).
 
 The built libraries are ignored by git. SeedSigner OS builds the library for
 each board when the image is built (Buildroot package
-`seedsigner-handwriting`, branch `handwritten-seed` of the SeedSigner OS
+`seedsigner-handwriting`, branch `haller-2` of the SeedSigner OS
 fork, not published yet): the Buildroot toolchain wrapper adds the board's
 CPU flags (pi0: `-mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard`), the other
 flags are those of the Makefile. The package must build `libhaller.so` in
@@ -544,7 +547,13 @@ with the library built on the Pi by the second command above.
 
 Dependencies: no new Python dependency. Pillow and embit already ship with
 SeedSigner OS; the engine and its tests need no numpy (`bench.py` imports it
-only to pack the weights from `.npz` files).
+only to pack the weights from `.npz` files: optional extra `tools`,
+`pip install -e ".[tools]"`).
+
+Build recipes for a development machine, the Pi Zero (on the Pi, or cross
+built on an x86-64 host into the same file, bit for bit), SeedSigner OS and the
+ESP32-P4, and the rebuild of the weights blob:
+[haller_build_recipes.md](haller_build_recipes.md).
 
 ### Reference vectors
 
@@ -829,6 +838,10 @@ python -m seedsigner.helpers.haller.bench pack DETECTOR.npz READER.npz MANIFEST.
 ```
 
 which enters its SHA-256 in `haller-weights.json` beside `OUT.bin`.
+`MANIFEST.json` is the shipped `haller-weights.json` (channels and height
+factor of the detector under `sources.detector`); `pack` prints the SHA-256 of
+the sources and of the blob against those it lists
+([recipe](haller_build_recipes.md#2-weights-blob-from-the-trained-weights)).
 
 The reader was first trained from scratch on 1.2 million synthetic and public
 strips: multitask strips (numbered words, fingerprints with or without a

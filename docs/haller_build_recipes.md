@@ -33,9 +33,8 @@ pytest
 Expected: every test passes, except the expected failures (`xfail`): the
 pages of the regression set marked `pending` in
 `tests/handwriting_regression/cases.json` (2 in this release). `pytest` runs
-in one process: the whole suite took 11 to 19 minutes on a 16-thread desktop
-machine. The engine tests (`tests/haller_internal`) take most of that time;
-they build the tools library when it is missing.
+in one process. The engine tests (`tests/haller_internal`) take most of the
+time; they build the tools library when it is missing.
 
 The readings are bit-identical on every platform: the frozen reference
 `tests/haller_internal/haller_reference.json` (SHA-256 of every reading of the
@@ -106,8 +105,7 @@ make -C src/seedsigner/helpers/haller/native CFLAGS_ARCH="-mcpu=arm1176jzf-s -mf
 
 ### Cross build on an x86-64 Linux host
 
-`tools/pi-zero/build.sh` builds the same file on an x86-64 Linux host in
-about a minute and a half: it runs the compiler of the Pi itself (Raspbian
+`tools/pi-zero/build.sh` builds the same file on an x86-64 Linux host: it runs the compiler of the Pi itself (Raspbian
 gcc 8.3.0-6+rpi1, binutils 2.31.1-16+rpi2) under `qemu-arm-static`, with a
 sysroot of Raspbian buster packages. A cross gcc of Debian or Ubuntu does not
 fit: it targets ARMv7 and Thumb-2.
@@ -184,7 +182,7 @@ Host: x86-64 Linux with `git`, `python3`, `gcc`, the
 (among them `cmake` and `ninja-build`, which ESP-IDF takes from the host on
 Linux), and ESP-IDF v5.5.5 installed for the ESP32-P4. Plan about 12 GB of
 disk (ESP-IDF 4.7 GB, its tools 2.7 GB, the builder and its submodules
-4.3 GB) and about 12 minutes of downloads and builds on 16 threads.
+4.3 GB), most of it downloaded.
 
 ```bash
 sudo apt-get install cmake ninja-build      # Debian or Ubuntu

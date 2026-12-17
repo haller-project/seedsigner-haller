@@ -135,7 +135,7 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
 ## 7. Tests
 
 `tests/test_emulator.py` checks the virtual camera and buttons, then runs
-the walk of section 2 in a child process (about 15 seconds).
+the walk of section 2 in a child process.
 
 ## 8. ESP32-P4 board
 
@@ -167,8 +167,8 @@ git clone -b v1.27.0 https://github.com/micropython/micropython /tmp/micropython
 bash tools/esp32p4/emulator/build.sh /tmp/builder /tmp/micropython /tmp/esp32-emulator
 ```
 
-The binary is `/tmp/esp32-emulator/micropython-esp32` (about 7 MB, one to
-two minutes on 8 threads after the firmware build). The client needs
+The binary is `/tmp/esp32-emulator/micropython-esp32` (about 7 MB), built after the
+firmware. The client needs
 Python 3.10 or later with Pillow and numpy.
 
 ### A walk to a loaded seed

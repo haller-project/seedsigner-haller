@@ -235,7 +235,8 @@ void hw_fp_lattice(const float *p, int classes, int frames, const float *mask, i
  * Writes the n combinations of the last position (returned): log-probability
  * out_logp[i], its exponential out_p[i], reading chosen at each position
  * out_options[i * positions + k], 1 in out_valid[i] if the words pass the
- * BIP39 checksum; and per position and reading the sum of out_p over the
+ * BIP39 checksum (always 1 when `checksum` is 0: positions may then be 1 to
+ * 24); and per position and reading the sum of out_p over the
  * valid combinations (valid_sums) and over all of them (beam_sums), both
  * positions x stride, added in the order of the combinations.
  * work: hw_seed_beam_work_size(positions, stride, width) bytes.
@@ -245,7 +246,7 @@ int hw_bip39_checksum_ok(const int32_t *index, int n);
 
 size_t hw_seed_beam_work_size(int positions, int stride, int width);
 int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t *words, const double *logq,
-                 int width, double max_log_ratio, double *out_logp, double *out_p, int32_t *out_options,
+                 int width, double max_log_ratio, int checksum, double *out_logp, double *out_p, int32_t *out_options,
                  uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work);
 
 /*

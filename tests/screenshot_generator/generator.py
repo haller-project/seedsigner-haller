@@ -150,6 +150,9 @@ handwritten_review_code_suggestion = handwritten_review(doubtful={6: ["artist"]}
 handwritten_review_fingerprint_corrected = handwritten_review(doubtful={0: ["form"]}, fingerprint=LineState.MISMATCH,
                                                               fingerprint_text=_fingerprint_24)
 handwritten_review_fingerprint_not_read = handwritten_review(fingerprint=LineState.UNREADABLE)
+# The first 11 words of mnemonic_12, scanned for the calculation of its last word
+handwritten_review_first_words = handwritten_views.HandwrittenReview(
+    stub_reading(mnemonic_12[:11], image=_word_image, doubtful={0: ["form", "found"]}), 11)
 
 
 # Grab the most recent release version info for the "release build" splash screenshots.
@@ -492,6 +495,7 @@ def generate_screenshots(locale):
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WORDS_CUT_OFF"), screenshot_name="HandwrittenReadFailedView_at_edge"),
                 ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WRONG_COUNT", found=11), screenshot_name="HandwrittenReadFailedView_line_count"),
+                ScreenshotConfig(handwritten_views.HandwrittenReadFailedView, dict(failure="WRONG_COUNT", found=9, words_only=11), screenshot_name="HandwrittenReadFailedView_first_words_count"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_valid), screenshot_name="HandwrittenStatusView_high"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_uncertain), screenshot_name="HandwrittenStatusView_medium"),
                 ScreenshotConfig(handwritten_views.HandwrittenStatusView, dict(review=handwritten_review_low), screenshot_name="HandwrittenStatusView_low"),
@@ -504,6 +508,8 @@ def generate_screenshots(locale):
                 ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_uncertain, step=0), screenshot_name="HandwrittenCheckView_word"),
                 ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_valid, step=0), screenshot_name="HandwrittenCheckView_word_not_flagged"),
                 ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_code_suggestion, step=0), screenshot_name="HandwrittenCheckView_code_suggestion"),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_first_words, step=0), screenshot_name="HandwrittenCheckView_first_words"),
+                ScreenshotConfig(handwritten_views.HandwrittenCheckView, dict(review=handwritten_review_first_words, step=10), screenshot_name="HandwrittenCheckView_first_words_last"),
                 ScreenshotConfig(handwritten_views.HandwrittenWordEntryView, dict(review=handwritten_review_uncertain, step=0, word_index=0)),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_valid)),
                 ScreenshotConfig(handwritten_views.HandwrittenFingerprintView, dict(review=handwritten_review_fingerprint_mismatch), screenshot_name="HandwrittenFingerprintView_mismatch"),
@@ -563,6 +569,7 @@ def generate_screenshots(locale):
                 ScreenshotConfig(tools_views.ToolsDiceEntropyMnemonicLengthView),
                 ScreenshotConfig(tools_views.ToolsDiceEntropyEntryView, dict(total_rolls=50)),
                 ScreenshotConfig(tools_views.ToolsCalcFinalWordNumWordsView),
+                ScreenshotConfig(tools_views.ToolsCalcFinalWordEntryMethodView),
                 ScreenshotConfig(tools_views.ToolsCalcFinalWordFinalizePromptView),
                 ScreenshotConfig(tools_views.ToolsCalcFinalWordCoinFlipsView),
                 ScreenshotConfig(tools_views.ToolsCalcFinalWordShowFinalWordView, screenshot_name="ToolsCalcFinalWordShowFinalWordView_pick_word"),

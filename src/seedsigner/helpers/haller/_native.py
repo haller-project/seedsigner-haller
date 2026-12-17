@@ -60,6 +60,8 @@ SIGNATURES = (
     ("haller_set_fingerprint", None, [_P, FINGERPRINT_FN, _P]),
     ("haller_wipe", None, [_P]),
     ("haller_read", ctypes.c_int, [_P, _P, ctypes.c_int, ctypes.c_int, ctypes.c_int, PROGRESS_FN, _P, _P]),
+    ("haller_read_words", ctypes.c_int, [_P, _P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, PROGRESS_FN,
+                                         _P, _P]),
     ("haller_confirm", ctypes.c_int, [_P, _P, ctypes.c_int, ctypes.c_uint16, _P]),
     ("haller_choices", ctypes.c_int, [_P, _P, ctypes.c_int, _P, ctypes.c_int]),
     ("haller_word_image", ctypes.c_int, [_P, ctypes.c_int, ctypes.c_int, ctypes.c_int, _P, _P, ctypes.c_int,

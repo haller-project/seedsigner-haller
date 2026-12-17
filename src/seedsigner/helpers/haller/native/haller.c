@@ -464,6 +464,7 @@ typedef struct {
     uint32_t doubtful;            /* positions whose crop may miss part of the word: uncertain unless confirmed */
     uint32_t fit_low;             /* positions read where the reader sees no BIP39 word (fit below WORD_FIT_LOW) */
     uint8_t verified, mismatch, incoherent, cut_across, ambiguous, code_match;
+    uint8_t words_only;           /* a result of haller_read_words: its number of words (no checksum), else 0 */
     double min_seed_probability;
     uint16_t code_checked[HALLER_MAX_WORDS];   /* the seed the Word Check Code read matches */
     uint16_t verified_seed[HALLER_MAX_WORDS];  /* the seed verified by the fingerprint, if verified */
@@ -473,12 +474,21 @@ typedef struct {
 
 typedef char state_fits[sizeof(state) <= sizeof(((haller_result *)0)->state) ? 1 : -1];
 
-/* the state of a result made by haller_read (a seed of 12 to 24 words by 3, its readings in range), or
-   HALLER_ERR_ARGUMENT */
+/* 1 if `count` is a number of words haller_read_words reads: one word less than a seed of 12 to 24 words */
+static int words_only_count(int count)
+{
+    return count >= 11 && count < HALLER_MAX_WORDS && (count + 1) % 3 == 0;
+}
+
+/* the state of a result made by haller_read (a seed of 12 to 24 words by 3) or haller_read_words (its number of
+   words), its readings in range, or HALLER_ERR_ARGUMENT */
 static int state_of(const haller_result *r, state *st)
 {
     memcpy(st, r->state, sizeof *st);
-    if (st->magic != MAGIC || r->count < 12 || r->count > HALLER_MAX_WORDS || r->count % 3)
+    if (st->magic != MAGIC)
+        return HALLER_ERR_ARGUMENT;
+    if (st->words_only ? !words_only_count(r->count) || r->count != st->words_only
+                       : r->count < 12 || r->count > HALLER_MAX_WORDS || r->count % 3)
         return HALLER_ERR_ARGUMENT;
     for (int k = 0; k < r->count; k++) {
         const haller_word *w = &r->words[k];
@@ -512,6 +522,7 @@ int haller_review_analysis(haller_ctx *c, const haller_result *r, int free_posit
         return HALLER_ERR_ARGUMENT;
     uint8_t doubtful[HALLER_MAX_WORDS] = {0};
     use_review_memory(c);
+    c->hw.words_only = st.words_only;   /* the words of no seed: no checksum */
     /* the readings in the memory of the review, not on the stack (16 KB: the stack of the ESP32-P4) */
     hw_word_reading *words = hw_take(&c->hw.search, (size_t)HALLER_MAX_WORDS * sizeof(hw_word_reading));
     if (!words)
@@ -588,7 +599,8 @@ static int finish(haller_ctx *c, haller_result *r)
         hw_analysis_uncertain(a.state, i, &position, others);
         r->words[position].doubtful = 1;
     }
-    r->checksum_valid = status != 0;
+    /* the words of no seed (haller_read_words) pass no checksum: status 2 only says that every word is confident */
+    r->checksum_valid = !st.words_only && status != 0;
     /* VERIFIED only from a reading verified by its fingerprint, kept while every word confirmed is the word of the
        verified seed: a confirmation never verifies */
     static const haller_status levels[5] = {HALLER_LOW, HALLER_LOW, HALLER_MEDIUM, HALLER_HIGH, HALLER_VERIFIED};
@@ -596,7 +608,7 @@ static int finish(haller_ctx *c, haller_result *r)
     const int verified = st.verified && same_as_verified;
     r->status = levels[verified ? 4 : unverified];
     r->confidence = levels[unverified];
-    if (verified)
+    if (verified || (st.words_only && r->caveat == HALLER_CAVEAT_NO_FINGERPRINT))
         r->caveat = HALLER_CAVEAT_NONE;
     /* the review may be skipped when the checksum passes, the seed is verified and the Word Check Code read matches it */
     int same_code = st.code_match && status != 0 && verified;
@@ -661,7 +673,9 @@ static void not_found(const hw_not_found *nf, haller_result *r)
 static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_result *r, state *st)
 {
     const hw_layout *l = s->layout;
-    r->count = s->n;
+    /* haller_read_words: a last word written after the words asked for is left out */
+    r->count = ctx->hw.words_only && s->n > ctx->hw.words_only ? ctx->hw.words_only : s->n;
+    st->words_only = (uint8_t)ctx->hw.words_only;
     st->min_seed_probability = s->min_seed_probability;
     st->verified = (uint8_t)s->verified;
     st->mismatch = s->check && s->check->status == HW_FP_MISMATCH;
@@ -669,7 +683,7 @@ static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
     for (int i = 0; i < l->cut_after_n; i++)
         st->cut_across |= l->cut_after[i] == 0;
     st->ambiguous = (uint8_t)s->ambiguous_order;
-    for (int k = 0; k < s->n; k++) {
+    for (int k = 0; k < r->count; k++) {
         haller_word *w = &r->words[k];
         const hw_word_reading *v = &s->words[k];
         w->candidates = (uint8_t)v->n;
@@ -687,6 +701,8 @@ static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
 /* the fingerprint line and the Word Check Code line of the reading */
 static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_result *r, state *st)
 {
+    if (ctx->hw.words_only)
+        return;   /* the words of no seed: no fingerprint, no Word Check Code (both HALLER_LINE_ABSENT) */
     r->fingerprint = !s->fingerprint && !s->check ? HALLER_LINE_ABSENT
                      : !s->check ? HALLER_LINE_UNREADABLE
                      : s->check->status == HW_FP_VERIFIED ? HALLER_LINE_MATCH : HALLER_LINE_MISMATCH;
@@ -707,13 +723,14 @@ static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
     }
 }
 
-int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, haller_progress_fn progress,
-                void *user, haller_result *result)
+/* haller_read (words_only 0) and haller_read_words (words_only: the number of words) */
+static int read_photo(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, int words_only,
+                      haller_progress_fn progress, void *user, haller_result *result)
 {
     if (result)
         memset(result, 0, sizeof *result);   /* no part of an earlier result is left on an error */
     if (!ctx || !gray || !result || width < 8 || height < 8 || width > HALLER_MAX_SIDE || height > HALLER_MAX_SIDE
-        || stride < width || !ctx->fingerprint)
+        || stride < width || (!words_only && !ctx->fingerprint))
         return HALLER_ERR_ARGUMENT;
     const size_t pixels = (size_t)width * height;
     const size_t copy = stride != width ? ALIGN(pixels) : 0;   /* a copy of a photo whose rows are not contiguous */
@@ -728,6 +745,7 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
     }
     if (start_reading(ctx, rows, width, height, copy, progress, user))
         return HALLER_ERR_MEMORY;
+    ctx->hw.words_only = words_only;
     hw_seed_reading s;
     hw_not_found nf;
     const int found = hw_read_seed(&ctx->hw, &s, &nf);
@@ -753,6 +771,23 @@ int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int
     ctx->progress.fraction = 1.0f;
     report(ctx);
     return done;
+}
+
+int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, haller_progress_fn progress,
+                void *user, haller_result *result)
+{
+    return read_photo(ctx, gray, width, height, stride, 0, progress, user, result);
+}
+
+int haller_read_words(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, int count,
+                      haller_progress_fn progress, void *user, haller_result *result)
+{
+    if (!words_only_count(count)) {
+        if (result)
+            memset(result, 0, sizeof *result);
+        return HALLER_ERR_ARGUMENT;
+    }
+    return read_photo(ctx, gray, width, height, stride, count, progress, user, result);
 }
 
 /* ---------- corrections of the user ---------- */

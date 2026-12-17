@@ -3,6 +3,7 @@
     result, the corrections of the user computed on the readings kept.
 
         reading = haller.read(photo, on_progress)
+        reading = haller.read(photo, on_progress, words=11)   # the first 11 or 23 words of a seed, no seed check
         reading.status, reading.words, reading.doubtful, reading.choices(k), reading.confirm(k, word)
         haller.check_code(words)      # experimental: the code to write under the last word of a backup
 
@@ -248,7 +249,8 @@ class Reading:
     failure: Failure | None        # why, when NOT_FOUND
     found_count: int               # words found when their number is not the length of a seed (WRONG_COUNT)
     caveat: Caveat | None          # what bounds the confidence of a reading found
-    checksum_valid: bool           # the seed proposed passes the BIP39 checksum (not: the seed is right)
+    checksum_valid: bool           # the seed proposed passes the BIP39 checksum (not: the seed is right); always False
+                                   # for read(words=n)
     words: tuple
     doubtful: frozenset
     confirmed: frozenset
@@ -363,11 +365,20 @@ def _word_image(e: Engine, gray: bytes, width: int, height: int, word: _native.W
     return Image.frombytes("L", (crop_width, crop_height), out.raw)
 
 
-def read(photo: Image.Image, on_progress: Callable[[Progress], None] | None = None) -> Reading:
+WORDS_ONLY_COUNTS = (11, 14, 17, 20, 23)
+
+
+def read(photo: Image.Image, on_progress: Callable[[Progress], None] | None = None, words: int | None = None) -> Reading:
     """
         The seed written on `photo` (any mode, upright: EXIF orientation applied by the caller). Never raises for a
         photo without a seed (status NOT_FOUND and its failure); HallerError for a technical error.
+
+        `words`: one of WORDS_ONLY_COUNTS, to read only the first `words` words of a seed of `words` + 1 words, as
+        for the calculation of its last word (haller_read_words): no BIP39 checksum, no fingerprint, no Word Check
+        Code, never VERIFIED; a last word written on the page is left out. Every word is to be checked by the user.
     """
+    if words is not None and words not in WORDS_ONLY_COUNTS:
+        raise HallerError(f"read(words={words}): one of {WORDS_ONLY_COUNTS} words")
     e = _get()
     gray = photo.convert("L")
     width, height = gray.size
@@ -387,7 +398,10 @@ def read(photo: Image.Image, on_progress: Callable[[Progress], None] | None = No
         raise
     reading = None
     try:
-        error = e.lib.haller_read(ctx, pixels, width, height, width, callback, None, ctypes.byref(r))
+        if words is None:
+            error = e.lib.haller_read(ctx, pixels, width, height, width, callback, None, ctypes.byref(r))
+        else:
+            error = e.lib.haller_read_words(ctx, pixels, width, height, width, words, callback, None, ctypes.byref(r))
         if error >= 0:
             images = tuple(_word_image(e, pixels, width, height, r.words[k]) for k in range(r.count))
             reading = _reading(e, r, images)

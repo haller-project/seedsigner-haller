@@ -1788,6 +1788,267 @@
     "verified": true,
     "check_optional": false
    }
+  },
+  {
+   "id": "s-words-only-11-list",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-11-list.jpg",
+   "rotation": 0,
+   "mechanism": "The first 11 words of a seed of 12, read with no BIP39 checksum, no fingerprint and no Word Check Code; nothing after word 11.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list in one column, nothing after word 11"
+   },
+   "words_only": 11,
+   "expected": {
+    "words": [
+     "dolphin",
+     "between",
+     "luggage",
+     "such",
+     "enough",
+     "simple",
+     "permit",
+     "nose",
+     "roof",
+     "vacant",
+     "dune"
+    ],
+    "word_count": 11
+   }
+  },
+  {
+   "id": "s-words-only-11-blank-number",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-11-blank-number.jpg",
+   "rotation": 0,
+   "mechanism": "The first 11 words of a seed of 12, read with no BIP39 checksum, no fingerprint and no Word Check Code; number 12 written alone after word 11.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list in one column, number 12 written alone after word 11"
+   },
+   "words_only": 11,
+   "expected": {
+    "words": [
+     "patch",
+     "blush",
+     "lonely",
+     "alcohol",
+     "lady",
+     "sing",
+     "duck",
+     "scissors",
+     "gown",
+     "round",
+     "above"
+    ],
+    "word_count": 11
+   }
+  },
+  {
+   "id": "s-words-only-11-last-word-written",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-11-last-word-written.jpg",
+   "rotation": 0,
+   "mechanism": "The first 11 words of a seed of 12, read with no BIP39 checksum, no fingerprint and no Word Check Code; word 12 written too (left out of the reading).",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list in one column, word 12 written too (left out of the reading)"
+   },
+   "words_only": 11,
+   "expected": {
+    "words": [
+     "render",
+     "strong",
+     "legend",
+     "grace",
+     "divorce",
+     "flavor",
+     "grape",
+     "long",
+     "victory",
+     "swear",
+     "boring"
+    ],
+    "word_count": 11
+   }
+  },
+  {
+   "id": "s-words-only-11-card-12",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-11-card-12.jpg",
+   "rotation": 0,
+   "mechanism": "The first 11 words of a seed of 12, read with no BIP39 checksum, no fingerprint and no Word Check Code; nothing after word 11.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "SeedSigner card, last line blank, nothing after word 11"
+   },
+   "words_only": 11,
+   "expected": {
+    "words": [
+     "segment",
+     "sibling",
+     "cotton",
+     "cable",
+     "door",
+     "spin",
+     "current",
+     "sport",
+     "service",
+     "depth",
+     "agree"
+    ],
+    "word_count": 11
+   }
+  },
+  {
+   "id": "s-words-only-23-two-columns",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-23-two-columns.jpg",
+   "rotation": 0,
+   "mechanism": "The first 23 words of a seed of 24, read with no BIP39 checksum, no fingerprint and no Word Check Code; nothing after word 23.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list in two columns, nothing after word 23"
+   },
+   "words_only": 23,
+   "expected": {
+    "words": [
+     "text",
+     "wine",
+     "gasp",
+     "very",
+     "firm",
+     "column",
+     "online",
+     "decorate",
+     "cancel",
+     "stone",
+     "swamp",
+     "then",
+     "juice",
+     "first",
+     "lemon",
+     "budget",
+     "waste",
+     "fetch",
+     "squirrel",
+     "because",
+     "work",
+     "radar",
+     "sense"
+    ],
+    "word_count": 23
+   }
+  },
+  {
+   "id": "s-words-only-23-card-24",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-23-card-24.jpg",
+   "rotation": 0,
+   "mechanism": "The first 23 words of a seed of 24, read with no BIP39 checksum, no fingerprint and no Word Check Code; nothing after word 23.",
+   "level": "regression",
+   "state": "active",
+   "style": "capitals",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "SeedSigner card, last line blank, nothing after word 23"
+   },
+   "words_only": 23,
+   "expected": {
+    "words": [
+     "atom",
+     "ostrich",
+     "above",
+     "parrot",
+     "crime",
+     "insane",
+     "team",
+     "shiver",
+     "risk",
+     "cook",
+     "cargo",
+     "news",
+     "vacuum",
+     "hurry",
+     "flip",
+     "reject",
+     "seminar",
+     "exotic",
+     "become",
+     "chimney",
+     "truth",
+     "vendor",
+     "actual"
+    ],
+    "word_count": 23
+   }
+  },
+  {
+   "id": "s-words-only-23-last-word-written",
+   "fix": "reading of the first 11 or 23 words of a seed, without its last word (scan of the last word calculation)",
+   "source": "synthetic",
+   "image": "images/s-words-only-23-last-word-written.jpg",
+   "rotation": 0,
+   "mechanism": "The first 23 words of a seed of 24, read with no BIP39 checksum, no fingerprint and no Word Check Code; word 24 written too (left out of the reading).",
+   "level": "regression",
+   "state": "active",
+   "style": "lowercase",
+   "generation": {
+    "tool": "synthetic page drawn for this case",
+    "layout": "numbered list in two columns, word 24 written too (left out of the reading)"
+   },
+   "words_only": 23,
+   "expected": {
+    "word_count": 23,
+    "min_words_right": 21
+   },
+   "truth": [
+    "tone",
+    "shiver",
+    "glue",
+    "illegal",
+    "guilt",
+    "cancel",
+    "spray",
+    "spell",
+    "taste",
+    "solution",
+    "share",
+    "harsh",
+    "top",
+    "dish",
+    "wing",
+    "decrease",
+    "issue",
+    "keep",
+    "sound",
+    "enact",
+    "trip",
+    "empower",
+    "offer"
+   ]
   }
  ]
 }

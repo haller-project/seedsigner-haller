@@ -126,6 +126,28 @@ The WCC is shown on request only, never on an export screen nor in a QR code.
 Nothing is written to disk: the still and the readings only live in memory
 and are dropped with the views.
 
+### Calculating the last word from scanned words
+
+Tools → "Calc 12th/24th word" computes the last word of a seed (its BIP39
+checksum word) from the first 11 or 23 words. When "Handwritten seeds" is
+enabled and the wordlist is English, it asks how you enter those words:
+
+- "Type the words": the keyboard, as in upstream SeedSigner.
+- "Scan written words": point the camera at the page with the first 11 or
+  23 words. The last line may be blank, or missing. A last word already
+  written there is ignored.
+
+Nothing can check these words: a seed without its last word has no BIP39
+checksum, no fingerprint and no WCC. You therefore check every word, one at
+a time, in the order written: the word as read with its crop from the page,
+the other likely readings, and the keyboard. There is no result screen and
+no way to skip a word. Once every word is confirmed or typed, you choose
+the entropy of the last word (coin flips, a word, or zeros), as after the
+keyboard. "Back" on the first word scans again.
+
+The engine reads such a page with `haller.read(photo, words=11)` (or 23):
+see [C library](#c-library).
+
 
 ## Trying it on a development machine
 
@@ -553,7 +575,7 @@ Python fallback.
 
 | File | Role |
 |---|---|
-| `haller.h`, `haller.c` | public API and entry point: model on the weights blob, context on the memory of the caller, `haller_read`, `haller_confirm`, `haller_choices`, `haller_word_image`, `haller_check_code`; trust level, caveat and review order (`finish`) |
+| `haller.h`, `haller.c` | public API and entry point: model on the weights blob, context on the memory of the caller, `haller_read`, `haller_read_words`, `haller_confirm`, `haller_choices`, `haller_word_image`, `haller_check_code`; trust level, caveat and review order (`finish`) |
 | `handwriting.c` | integer networks (reader and detector), log-softmax, dictionary decoding, connected components, CTC lattice of a fingerprint line, beam over the seeds and BIP39 checksum, resampling |
 | `harness.c` | numeric and geometric functions of the reading code: crops and homography, ink columns, line numbers, analysis of the seeds, grouping of the boxes into lines and columns, links of the numbers, WCC (encoding and decoding) |
 | `hw_read.c` | outputs of the networks on a crop, kept once per crop for an image; reading of a line as a fingerprint or a WCC |
@@ -568,6 +590,16 @@ Python fallback.
 | `hw_bip39.c` | the English BIP39 word list, as a static table |
 | `hw_settings_default.c` | every threshold of the reading, with its reason |
 | `hw_math.c`, `hw_exp.c`, `hw_log.c`, `hw_hypot.c`, `hw_atan2.c`, `hw_sin.c`, `hw_cos.c` | mathematical functions with the same bits on every machine (CORE-MATH, musl, fdlibm, ARM optimized routines) |
+
+`haller_read_words` reads the first 11, 14, 17, 20 or 23 words of a seed
+whose last word is not written yet. It runs the same search and reading of
+the words as `haller_read`, and leaves out what needs the whole seed: the
+BIP39 checksum (the beam over the seeds counts every combination as valid),
+the fingerprint and the WCC. A layout of n or n + 1 words is accepted; word
+n + 1, when written, is left out. Its result is never verified and its
+checksum is never valid. Every branch of this mode depends on it: the
+readings of whole seeds are the same bit for bit (frozen reference of
+`tests/haller_internal/test_regression.py`).
 
 `native/tools/haller_tools.c` (settings of a context, analysis behind a result,
 outputs of the networks for the reference vectors) is built only into

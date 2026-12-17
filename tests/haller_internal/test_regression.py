@@ -7,7 +7,8 @@
     reference written again (HALLER_REFERENCE_WRITE=1), never relaxed.
 
     A pending case (a known failure, or a fix not merged yet) is an expected failure until its fix lands; a retired
-    case (a mechanism that left the engine) is not read.
+    case (a mechanism that left the engine) is not read. A case with `words_only` (n) is read as the first n words of
+    a seed, haller.read(words=n): it is never a whole seed, so it is never sure nor verified.
 """
 import hashlib
 import json
@@ -26,6 +27,11 @@ READ = [c for c in CASES if c["state"] != "retired"]
 def photo(case) -> Image.Image:
     p = Image.open(os.path.join(REGRESSION, case["image"])).convert("L")
     return p.rotate(case["rotation"], expand=True) if case.get("rotation") else p
+
+
+def read(case):
+    from seedsigner.helpers import haller
+    return haller.read(photo(case), words=case.get("words_only"))
 
 
 def digest(data: bytes) -> str:
@@ -80,6 +86,8 @@ def failures(case, reading, compared: int) -> list[str]:
         out.append(f"SAFETY: trust level {trust}, at most {expected['max_trust']}")
     if "min_trust" in expected and not verified and (trust is None or trust < expected["min_trust"]):
         out.append(f"trust level {trust}, at least {expected['min_trust']} expected")
+    if case.get("words_only") and (verified or reading.checksum_valid or reading.review_optional):
+        out.append("SAFETY: the first words of a seed given as verified, valid or not to be reviewed")
     if "min_words_right" in expected:
         right = sum(a == b for a, b in zip(words, truth)) if len(words) == len(truth) else 0
         if right < expected["min_words_right"]:
@@ -96,7 +104,9 @@ def test_cases_are_well_formed():
         assert c["level"] in ("regression", "security") and c["state"] in ("active", "pending", "retired")
         assert c["expected"], c["id"]
         truth = c["expected"].get("words") or c.get("truth")
-        if truth:
+        if truth and c.get("words_only"):
+            assert len(truth) == c["words_only"] and set(truth) <= set(bip39.WORDLIST), c["id"]
+        elif truth:
             assert bip39.mnemonic_is_valid(" ".join(truth)), c["id"]
 
 
@@ -110,15 +120,14 @@ def test_regression_case(case, monkeypatch):
     compared = []
     fingerprint_of = haller.fingerprint_of
     monkeypatch.setattr(haller, "fingerprint_of", lambda mnemonic: compared.append(1) or fingerprint_of(mnemonic))
-    reading = haller.read(photo(case))
+    reading = read(case)
     assert not failures(case, reading, len(compared))
 
 
 def test_frozen_reference():
     """ Every page read bit for bit as the reference (the C is the reference of the harness). """
-    from seedsigner.helpers import haller
     images = sorted({c["image"]: c for c in READ}.values(), key=lambda c: c["image"])
-    found = {os.path.basename(c["image"]): signature(haller.read(photo(c))) for c in images}
+    found = {os.path.basename(c["image"]): signature(read(c)) for c in images}
     if os.environ.get("HALLER_REFERENCE_WRITE"):
         json.dump(found, open(REFERENCE, "w"), indent=1, sort_keys=True)
     expected = json.load(open(REFERENCE))

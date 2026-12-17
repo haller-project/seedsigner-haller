@@ -312,6 +312,47 @@ class ToolsCalcFinalWordNumWordsView(View):
 
         self.controller.storage.init_pending_mnemonic(button_data[selected_menu_num].return_data)
 
+        if ToolsCalcFinalWordEntryMethodView.scan_available(self.settings):
+            return Destination(ToolsCalcFinalWordEntryMethodView)
+
+        return Destination(SeedMnemonicEntryView, view_args=dict(is_calc_final_word=True))
+
+
+
+class ToolsCalcFinalWordEntryMethodView(View):
+    """
+    The first 11 or 23 words: typed with the keyboard, or scanned from the page where they are written
+    (handwritten_views.HandwrittenScanView with `words_only`). A scan is followed by the check of every word, one
+    at a time, before the last word is calculated. Offered only when the reading of handwritten seeds is enabled and
+    the wordlist is English (the only language the reader reads).
+    """
+    SCAN = ButtonOption("Scan written words", FontAwesomeIconConstants.CAMERA)
+    TYPE = ButtonOption("Type the words", FontAwesomeIconConstants.KEYBOARD)
+
+    @staticmethod
+    def scan_available(settings) -> bool:
+        return (settings.get_value(SettingsConstants.SETTING__HANDWRITTEN_SEEDS) == SettingsConstants.OPTION__ENABLED
+                and settings.get_value(SettingsConstants.SETTING__WORDLIST_LANGUAGE)
+                == SettingsConstants.WORDLIST_LANGUAGE__ENGLISH)
+
+    def run(self):
+        words_known = self.controller.storage.pending_mnemonic_length - 1
+        button_data = [self.SCAN, self.TYPE]
+        selected_menu_num = self.run_screen(
+            ButtonListScreen,
+            # TRANSLATOR_NOTE: Inserts the number of words known before the last word is calculated (e.g. "First 11 words")
+            title=_("First {} words").format(words_known),
+            is_button_text_centered=False,
+            button_data=button_data,
+        )
+
+        if selected_menu_num == RET_CODE__BACK_BUTTON:
+            return Destination(BackStackView)
+
+        if button_data[selected_menu_num] == self.SCAN:
+            from seedsigner.views.handwritten_views import HandwrittenScanView
+            return Destination(HandwrittenScanView, view_args=dict(words_only=words_known))
+
         return Destination(SeedMnemonicEntryView, view_args=dict(is_calc_final_word=True))
 
 

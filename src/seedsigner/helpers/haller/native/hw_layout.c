@@ -63,9 +63,12 @@ int hw_word_count(const hw_cols *cols)
     return n;
 }
 
-/* 1 if n is one of the seed lengths (seed_lengths) */
+/* 1 if n is one of the seed lengths (seed_lengths); with words_only: n is words_only, or words_only + 1 (the last
+   word of the seed written too, left out of the result) */
 int hw_valid_count(const hw_ctx *ctx, int n)
 {
+    if (ctx->words_only)
+        return n == ctx->words_only || n == ctx->words_only + 1;
     for (int i = 0; i < ctx->s->seed_lengths_count; i++)
         if ((double)n == ctx->s->seed_lengths[i])
             return 1;

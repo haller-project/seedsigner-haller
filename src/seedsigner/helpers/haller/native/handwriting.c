@@ -2152,7 +2152,7 @@ static void sort_desc(beam_entry *a, beam_entry *tmp, int n)
 }
 
 int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t *words, const double *logq,
-                 int width, double max_log_ratio, double *out_logp, double *out_p, int32_t *out_options,
+                 int width, double max_log_ratio, int checksum, double *out_logp, double *out_p, int32_t *out_options,
                  uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work)
 {
     beam_entry *levels = work, *cand = levels + (size_t)positions * width, *tmp = cand + (size_t)width * stride;
@@ -2193,7 +2193,7 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
         const double p = hw_exp(beam[i].logp);   /* correctly rounded, independent of the C library */
         out_logp[i] = beam[i].logp;
         out_p[i] = p;
-        out_valid[i] = (uint8_t)checksum_ok(seed, positions);
+        out_valid[i] = (uint8_t)(checksum ? checksum_ok(seed, positions) : 1);
         for (int k = 0; k < positions; k++) {
             const int o = k * stride + out_options[(size_t)i * positions + k];
             beam_sums[o] += p;

@@ -1420,6 +1420,19 @@ msgid "Mnemonic Length"
 msgstr ""
 
 #: src/seedsigner/views/tools_views.py
+msgid "Scan written words"
+msgstr ""
+
+#: src/seedsigner/views/tools_views.py
+msgid "Type the words"
+msgstr ""
+
+#. Inserts the number of words known before the last word is calculated (e.g. "First 11 words")
+#: src/seedsigner/views/tools_views.py
+msgid "First {} words"
+msgstr ""
+
+#: src/seedsigner/views/tools_views.py
 msgid "Calculating..."
 msgstr ""
 
@@ -1697,6 +1710,11 @@ msgstr ""
 
 #: src/seedsigner/views/handwritten_views.py
 msgid "{} words found"
+msgstr ""
+
+#. Inserts the number of words to scan before the last word is calculated (e.g. "11")
+#: src/seedsigner/views/handwritten_views.py
+msgid "Scan the first {} words."
 msgstr ""
 
 #: src/seedsigner/views/handwritten_views.py

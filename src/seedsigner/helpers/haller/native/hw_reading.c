@@ -37,7 +37,7 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
             marked[nd++] = k;
     const hw_analysis_settings as = {s->max_readings, s->beam_width, s->compensated_sum, s->min_alternative,
                                      s->max_log_ratio, s->min_confident_word, min_seed_probability,
-                                     s->min_plausible_seed};
+                                     s->min_plausible_seed, ctx->words_only != 0};
     /* the state made compact once computed, the rest given back (hw_analysis_compact: 0.4 MB -> about 30 KB for
        24 words, the same values read), except with analysis_whole: a review keeps the whole state */
     const size_t size = hw_analysis_size(n, stride, s->max_readings, s->beam_width);

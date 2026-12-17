@@ -145,6 +145,9 @@ typedef struct {
     int ncrops, crop_capacity;
     int32_t *fitted;              /* the fitted box of each box (-1: not yet), for one search */
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
+    int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
+                                     first n words of a seed of n + 1 words (haller_read_words): n or n + 1 words
+                                     found, no checksum, no fingerprint, no Word Check Code */
     void (*step)(void *, double); /* progress (display only): a step of this cost is done */
     void (*stage)(void *, const char *, int, int);   /* what the reading does: name, done, total (-1: none) */
     void (*expect)(void *, double); /* progress (display only): new estimate of the cost left */

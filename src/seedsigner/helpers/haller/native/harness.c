@@ -1417,7 +1417,7 @@ static int an_cmp_p(const void *a, const void *b, const void *context)
 int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *counts, const int32_t *ids,
                     const double *scores, const hw_analysis_settings *s, const int32_t *doubtful, int ndoubtful)
 {
-    if (n < 3 || n > 24 || n % 3 || stride < 1 || s->max_readings < 1 || s->width < 1)
+    if ((s->no_checksum ? n < 1 : n < 3 || n % 3) || n > 24 || stride < 1 || s->max_readings < 1 || s->width < 1)
         return -1;
     for (int k = 0; k < n; k++)
         if (counts[k] < 1 || counts[k] > stride)
@@ -1491,8 +1491,8 @@ int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *
     }
     if (unknown)
         return -2;   /* a word followed by the beam is not a BIP39 word */
-    h->m = hw_seed_beam(n, os, v.ocount, v.oid, v.ologq, s->width, s->max_log_ratio, v.logp, v.p, v.opt, v.valid,
-                        v.vsum, v.bsum, v.beam_work);
+    h->m = hw_seed_beam(n, os, v.ocount, v.oid, v.ologq, s->width, s->max_log_ratio, !s->no_checksum, v.logp, v.p,
+                        v.opt, v.valid, v.vsum, v.bsum, v.beam_work);
     for (int i = 0; i < h->m; i++)
         if (v.valid[i])
             v.vidx[h->nvalid++] = i;
@@ -1506,7 +1506,8 @@ int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *
     for (int k = 0; k < n; k++)
         v.mnemonic[k] = v.oj[(size_t)k * os + v.opt[(size_t)v.vidx[0] * n + k]];
     /* probability of the valid seeds: the enumerated ones, and the share of the others passing by chance */
-    h->chance = 1.0 / (double)(1 << (n / 3));
+    /* without a checksum, every combination left out of the beam would count as valid too */
+    h->chance = s->no_checksum ? 1.0 : 1.0 / (double)(1 << (n / 3));
     for (int i = 0; i < h->nvalid; i++)
         work[i] = v.p[v.vidx[i]];
     const double valid = py_sum(work, h->nvalid, s->compensated), rest = 1.0 - py_sum(v.p, h->m, s->compensated);

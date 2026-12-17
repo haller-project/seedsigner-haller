@@ -16,11 +16,12 @@ WORDS = ("busy", "impose", "fantasy", "replace", "pole", "series", "detect", "sh
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "seedsigner")
 
 
-def page(fingerprint: str = None) -> Image.Image:
+def page(fingerprint: str = None, words: tuple = WORDS, numbers: int = 0) -> Image.Image:
+    """ The numbered `words` (and `numbers` more numbers written alone), then the fingerprint line, if any. """
     im = Image.new("L", (480, 700), 235)
     d = ImageDraw.Draw(im)
     font = ImageFont.load_default(size=26)
-    for i, w in enumerate(WORDS):
+    for i, w in enumerate(words + ("",) * numbers):
         d.text((40, 30 + 48 * i), f"{i + 1}. {w.upper()}", fill=30, font=font)
     if fingerprint:
         d.text((40, 30 + 48 * 12 + 10), f"FP: {fingerprint.upper()}", fill=30, font=font)
@@ -124,6 +125,35 @@ def test_the_memory_of_a_reading_is_wiped_after_it():
     block = engine._reading[0]
     assert block[:].count(0) == len(block)
     assert haller.read(page()).words == WORDS   # the next reading waits for the wipe, then reads as before
+
+
+@pytest.mark.parametrize("numbers, words", [(0, WORDS[:11]), (1, WORDS[:11]), (0, WORDS)],
+                         ids=["11-words", "blank-12th-line", "12th-word-written"])
+def test_the_first_words_of_a_seed(numbers, words):
+    """ read(words=11): the first 11 words of a 12-word seed, as for the calculation of its last word. The page may
+    hold the 12th line blank, or the 12th word, which is left out; its fingerprint line is not read. Never a seed:
+    no checksum, no fingerprint, never verified, the review never optional. """
+    reading = haller.read(page("4f5b5534" if len(words) == 12 else None, words, numbers), words=11)
+    assert reading.words == WORDS[:11]
+    assert reading.status in (haller.Status.LOW, haller.Status.MEDIUM, haller.Status.HIGH)
+    assert not reading.checksum_valid and not reading.verified and not reading.review_optional
+    assert reading.fingerprint is haller.LineState.ABSENT and reading.check_code is haller.LineState.ABSENT
+    assert reading.fingerprint_text is None and reading.suggestions == {}
+    assert sorted(reading.review_order) == list(range(11)) and len(reading.images) == 11
+    choices = reading.choices(4)
+    assert choices[0][0] == WORDS[4] and all(0.0 <= p <= 1.0 for _, p in choices)
+    corrected = reading.confirm(4, "zoo")
+    assert corrected.words[4] == "zoo" and corrected.confirmed == frozenset({4})
+    assert not corrected.checksum_valid and corrected.status is not haller.Status.VERIFIED
+
+
+def test_the_first_words_of_a_seed_need_their_number():
+    assert haller.read(page(), words=11).words == WORDS[:11]   # the written 12th word left out
+    reading = haller.read(page(words=WORDS[:8]), words=11)
+    assert reading.status is haller.Status.NOT_FOUND and reading.failure is haller.Failure.WRONG_COUNT
+    for count in (12, 10, 24, 0):
+        with pytest.raises(haller.HallerError):
+            haller.read(page(), words=count)
 
 
 def test_the_views_use_the_public_api_only():

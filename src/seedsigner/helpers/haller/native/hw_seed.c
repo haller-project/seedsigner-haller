@@ -611,7 +611,7 @@ static int attempt(hw_ctx *ctx, int crossed, hw_budget *budget, hw_seed_reading 
         if (guard(ctx, out))
             return HW_FAIL;
     }
-    if (out->fingerprint) {
+    if (out->fingerprint && !ctx->words_only) {   /* the words of no seed have no fingerprint */
         hw_seed_reading checked;
         const int now = crossed ? 0 : s->first_search_checks;
         if (hw_check_fingerprint(ctx, out, pool, !out->layout->single, budget, now, &checked))
@@ -672,7 +672,7 @@ int hw_read_seed(hw_ctx *ctx, hw_seed_reading *out, hw_not_found *nf)
     }
     if (have && !reading.verified && reading.analysis.status == 2 && guard_roles(ctx, &reading))
         return HW_FAIL;
-    if (have && s->check_code) {
+    if (have && s->check_code && !ctx->words_only) {
         if (ctx->stage)
             ctx->stage(ctx->user, "code", -1, -1);
         if (attach_check_code(ctx, &reading))

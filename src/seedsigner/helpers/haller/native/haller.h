@@ -68,7 +68,7 @@ typedef struct {
     int found_count;
     haller_caveat caveat;
     int checksum_valid;
-    int count;                                         /* 0, or 12 to 24 */
+    int count;                                         /* 0, or 12 to 24 (haller_read_words: its count) */
     haller_word words[HALLER_MAX_WORDS];
     haller_line fingerprint;
     char fingerprint_text[9];                          /* as read, NUL-terminated; "" if not read */
@@ -143,6 +143,16 @@ void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *use
  * error. On an error, `result` is cleared. */
 int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride,
                 haller_progress_fn progress, void *user, haller_result *result);
+
+/* Reads the first `count` words of a seed of count + 1 words (11, 14, 17, 20 or 23), as for the calculation of its
+ * last word: the same search and reading of the words as haller_read, without the BIP39 checksum, the fingerprint
+ * and the Word Check Code, which need the whole seed. The page may hold the last line left blank, or no last line; a
+ * last word written there is left out of the result. The status is LOW, MEDIUM or HIGH (the confidence of the reader
+ * in the words alone, never HALLER_VERIFIED), checksum_valid is 0, the fingerprint and the Word Check Code are
+ * HALLER_LINE_ABSENT, review_optional is 0. No fingerprint function is needed. haller_confirm and haller_choices work
+ * on its result. HALLER_ERR_ARGUMENT for another count. */
+int haller_read_words(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, int count,
+                      haller_progress_fn progress, void *user, haller_result *result);
 
 /* The word at `position` set to `word` by the user: a new result, computed from the candidates kept in `in`.
  * Never makes HALLER_VERIFIED a reading that was not; keeps it while every confirmed word is the word of the

@@ -150,7 +150,8 @@ void hw_number_ctc(const float *lp, int frames, int count, const int32_t *labels
 /*
  * Analysis: choice of the seed among the readings of its words (sums plain or
  * compensated, `compensated`: see hw_py_sum).
- * hw_analysis_size: bytes of the state for n positions (3 to 24, by 3), at
+ * hw_analysis_size: bytes of the state for n positions (3 to 24, by 3; 1 to
+ * 24 with no_checksum), at
  * most `stride` readings per position, max_readings and width as in s.
  * hw_analysis_compact: after hw_analysis_run, the state made smaller in place
  * (the beams that are not valid seeds and the work of the run left out), for
@@ -172,6 +173,7 @@ typedef struct {
     int max_readings, width, compensated;   /* max_readings, beam_width, compensated_sum of hw_settings */
     double min_alternative, max_log_ratio;
     double min_confident_word, min_seed_probability, min_plausible_seed;
+    int no_checksum;   /* 1: words that are not a whole seed (1 to 24 of them): every combination counts as valid */
 } hw_analysis_settings;
 
 size_t hw_analysis_size(int n, int stride, int max_readings, int width);

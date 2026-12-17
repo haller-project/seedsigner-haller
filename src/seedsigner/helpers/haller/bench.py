@@ -118,15 +118,22 @@ class Bench(Engine):
             raise KeyError(f"no such setting: {', '.join(unknown)}")
         self.overrides = overrides
 
-    def read(self, photo: Image.Image):
-        """ (the Reading of `photo`, its raw result) as haller.read gives it, crops of the words left out. """
+    def read(self, photo: Image.Image, words: int | None = None):
+        """ (the Reading of `photo`, its raw result) as haller.read(photo, words=words) gives it, crops of the words
+            left out. """
         gray = photo.convert("L")
         width, height = gray.size
         r = _native.Result()
         self.fingerprints = 0
+        no_progress = _native.PROGRESS_FN(lambda p, u: None)
         with self.lock, self.context(width, height) as ctx:
-            _check(self.lib, self.lib.haller_read(ctx, gray.tobytes(), width, height, width,
-                                                  _native.PROGRESS_FN(lambda p, u: None), None, ctypes.byref(r)))
+            if words is None:
+                error = self.lib.haller_read(ctx, gray.tobytes(), width, height, width, no_progress, None,
+                                             ctypes.byref(r))
+            else:
+                error = self.lib.haller_read_words(ctx, gray.tobytes(), width, height, width, words, no_progress, None,
+                                                   ctypes.byref(r))
+            _check(self.lib, error)
         return _reading(self, r, ()), r
 
     def analysis(self, r: _native.Result) -> tuple[float, list[float]]:
@@ -137,7 +144,7 @@ class Bench(Engine):
             _check(self.lib, self.lib.haller_tools_analysis(ctx, ctypes.byref(r), ctypes.byref(probability), words))
         return probability.value, list(words[:r.count])
 
-    def read_record(self, photo: Image.Image) -> dict:
+    def read_record(self, photo: Image.Image, words: int | None = None) -> dict:
         """
             The record of a reading written by the benches of the project: status (checksum analysis:
             "valid", "uncertain", "invalid", or "not_found"), count, words (the words read), verified, fingerprint
@@ -145,9 +152,11 @@ class Bench(Engine):
             fingerprint), probability (probability of the seed), min_word_probability (least probability of a
             word), uncertain (number of uncertain words), review_optional, check_code and check_code_text (the Word
             Check Code line), caveat (Caveat name or None), seeds_compared (seeds whose fingerprint was computed);
-            error and found when the seed is not found.
+            error and found when the seed is not found. With `words` (haller.read(words=n), no checksum): status
+            "words" ("uncertain" if a word is uncertain) instead of "valid" or "invalid".
         """
-        reading, r = self.read(photo)
+        reading, r = self.read(photo, words)
+        words_only = words is not None
         out = dict(seeds_compared=self.fingerprints)
         if reading.status is Status.NOT_FOUND:
             return dict(out, status="not_found", count=0, words=[], verified=False, error=reading.failure.name,
@@ -155,7 +164,8 @@ class Bench(Engine):
         probability, words = self.analysis(r)
         line = {2: "verified", 3: "mismatch"}
         out.update(
-            status="invalid" if not reading.checksum_valid else "uncertain" if reading.doubtful else "valid",
+            status="uncertain" if reading.doubtful else "words" if words_only else "invalid" if not reading.checksum_valid
+            else "valid",
             count=len(reading.words), words=list(reading.words), verified=reading.verified,
             fingerprint=line.get(reading.fingerprint), fingerprint_text=reading.fingerprint_text,
             level=int(reading.status), confidence=int(reading.confidence), probability=probability,

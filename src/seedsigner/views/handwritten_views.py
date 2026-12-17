@@ -13,6 +13,12 @@ and the page shows no trace of a Word Check Code, the code to write on the page
 always required, except when the checksum, the fingerprint and the Word Check Code all agree
 (`Reading.review_optional`): it is then offered.
 
+The calculation of the last word (tools_views) uses the same scan for the first 11 or 23
+words of a seed (`words_only`, haller.read(words=n)): no checksum, fingerprint or Word Check
+Code can check them, so there is no result screen; every word is checked, one at a time, in
+the order written, and the last word is then calculated
+(tools_views.ToolsCalcFinalWordFinalizePromptView).
+
 The reading is the engine Haller, behind `seedsigner.helpers.haller` (one call,
 `haller.read`, and an immutable result, `haller.Reading`).
 The photo is only kept in memory (as JPEG data), and only until the reading is done.
@@ -43,11 +49,13 @@ class HandwrittenReview:
     changes: each word confirmed replaces it by `reading.confirm(k, word)`. `first` is the
     reading as made from the photo; it fixes the order of the check and the seed that
     its fingerprint verified. The default `repr()` keeps the words out of the
-    Controller's back_stack logs.
+    Controller's back_stack logs. `words_only`: the number of words of a reading of the
+    first words of a seed (calculation of its last word), else None.
     """
-    def __init__(self, reading):
+    def __init__(self, reading, words_only: int = None):
         self.first = reading
         self.reading = reading
+        self.words_only = words_only
 
 
     @property
@@ -55,7 +63,10 @@ class HandwrittenReview:
         """
         Positions in the order they are checked, set by the reading: the words pointed
         at by the Word Check Code, then the words the reader is unsure of, then the others.
+        The first words of a seed: in the order written.
         """
+        if self.words_only:
+            return tuple(range(len(self.first.words)))
         return self.first.review_order
 
 
@@ -71,6 +82,12 @@ class HandwrittenReview:
 
 
 class HandwrittenScanView(View):
+    """ `words_only`: scan the first 11 or 23 words of a seed (calculation of its last word). """
+    def __init__(self, words_only: int = None):
+        super().__init__()
+        self.words_only = words_only
+
+
     def run(self):
         # The networks are loaded while the photo is framed: the preview is limited by
         # the camera, not by the processor. A failure is left to the reading, which
@@ -84,6 +101,8 @@ class HandwrittenScanView(View):
             return Destination(BackStackView)
 
         _PhotoHolder.put(photo)
+        if self.words_only:
+            return Destination(HandwrittenReadView, view_args={"words_only": self.words_only})
         return Destination(HandwrittenReadView)
 
 
@@ -118,9 +137,10 @@ class HandwrittenReadView(View):
     `_PhotoHolder` when the View is created (the View is never in the back_stack once
     done, so it is not created again without a new photo), and released once decoded.
     """
-    def __init__(self):
+    def __init__(self, words_only: int = None):
         super().__init__()
         self.photo = _PhotoHolder.take()
+        self.words_only = words_only
 
 
     def run(self):
@@ -130,13 +150,21 @@ class HandwrittenReadView(View):
             jpeg, self.photo = self.photo, None
             photo = Camera.get_instance().decode_frame(jpeg, expand=True, grayscale=True)
             screen.show_photo(photo)
+            if self.words_only:
+                return haller.read(photo, on_progress=screen.show_progress, words=self.words_only)
             return haller.read(photo, on_progress=screen.show_progress)
 
         reading = self.run_screen(HandwrittenReadingScreen, read_function=read_function)
         if reading.status is haller.Status.NOT_FOUND:
-            return Destination(HandwrittenReadFailedView, view_args={"failure": reading.failure.name,
-                                                                     "found": reading.found_count},
-                               skip_current_view=True)
+            failed = {"failure": reading.failure.name, "found": reading.found_count}
+            if self.words_only:
+                failed["words_only"] = self.words_only
+            return Destination(HandwrittenReadFailedView, view_args=failed, skip_current_view=True)
+
+        if self.words_only:
+            # The first words of a seed: nothing to show before the words themselves, each checked in turn
+            return Destination(HandwrittenCheckView, view_args={"review": HandwrittenReview(reading, self.words_only),
+                                                                "step": 0}, skip_current_view=True)
 
         return Destination(HandwrittenStatusView, view_args={"review": HandwrittenReview(reading)}, skip_current_view=True)
 
@@ -147,14 +175,16 @@ class HandwrittenReadFailedView(View):
     `failure`: name of the haller.Failure of the reading (NO_WORDS, WORDS_CUT_OFF,
     CARD_CUT_OFF, TOO_SMALL, WRONG_COUNT).
     `found`: number of words found, for WRONG_COUNT.
+    `words_only`: the number of words scanned for the calculation of the last word, else None.
     """
     RETAKE = ButtonOption("Scan again", FontAwesomeIconConstants.CAMERA)
     CANCEL = ButtonOption("Cancel")
 
-    def __init__(self, failure: str = "NO_WORDS", found: int = 0):
+    def __init__(self, failure: str = "NO_WORDS", found: int = 0, words_only: int = None):
         super().__init__()
         self.failure = failure
         self.found = found
+        self.words_only = words_only
 
 
     def run(self):
@@ -167,6 +197,10 @@ class HandwrittenReadFailedView(View):
         elif self.failure == "TOO_SMALL":
             status_headline = _("Words too small")
             text = _("Move the camera closer. Good light, no blur.")
+        elif self.failure == "WRONG_COUNT" and self.found and self.words_only:
+            status_headline = _("{} words found").format(self.found)
+            # TRANSLATOR_NOTE: Inserts the number of words to scan before the last word is calculated (e.g. "11")
+            text = _("Scan the first {} words.").format(self.words_only)
         elif self.failure == "WRONG_COUNT" and self.found:
             status_headline = _("{} words found").format(self.found)
             text = _("A seed has 12, 15, 18, 21 or 24 words.")
@@ -358,12 +392,36 @@ def loaded_destination(controller, review: HandwrittenReview) -> Destination:
 
 
 
+def last_word_destination(controller, review: HandwrittenReview) -> Destination:
+    """
+    The first words of a seed, every one confirmed or typed by the user: they become the
+    pending mnemonic, and the last word is calculated as after the keyboard
+    (ToolsCalcFinalWordFinalizePromptView). A word not confirmed yet is shown again first:
+    the calculation is never reached before every word was checked.
+    """
+    from seedsigner.helpers import haller
+    from seedsigner.views.tools_views import ToolsCalcFinalWordFinalizePromptView
+    for step, k in enumerate(review.order):
+        if k not in review.reading.confirmed:
+            return Destination(HandwrittenCheckView, view_args={"review": review, "step": step}, skip_current_view=True)
+    words = review.reading.words
+    controller.storage.init_pending_mnemonic(len(words) + 1)
+    for k, word in enumerate(words):
+        controller.storage.update_pending_mnemonic(word, k)
+    # the memory of the reading, wiped in the background since the reading ended, is clear before the flow goes on
+    haller.settle()
+    return Destination(ToolsCalcFinalWordFinalizePromptView)
+
+
+
 def next_step_destination(controller, review: HandwrittenReview, step: int) -> Destination:
     """
     After the word of `step` is confirmed: the next word, or the seed once the last word
-    is confirmed.
+    is confirmed (the first words of a seed: the calculation of its last word).
     """
     if step + 1 >= len(review.order):
+        if review.words_only:
+            return last_word_destination(controller, review)
         return finish_destination(controller, review)
     return Destination(HandwrittenCheckView, view_args={"review": review, "step": step + 1}, skip_current_view=True)
 
@@ -416,6 +474,8 @@ class HandwrittenCheckView(View):
 
 
     def back(self) -> Destination:
+        if self.step == 0 and self.review.words_only:
+            return Destination(BackStackView)   # no result screen: back to the scan
         if self.step == 0:
             return Destination(HandwrittenStatusView, view_args={"review": self.review}, skip_current_view=True)
         return Destination(HandwrittenCheckView, view_args={"review": self.review, "step": self.step - 1}, skip_current_view=True)
@@ -435,7 +495,8 @@ class HandwrittenCheckView(View):
                                                       icon_name=SeedSignerIconConstants.CHECK if i == 0 else None)
                        for i, word in enumerate(shown)]
         button_data.append(self.OTHER if len(words) > 2 else self.TYPE_WORD)
-        flagged = k in self.review.first.doubtful or k in self.review.first.suggestions
+        # the first words of a seed: the word, its readings and the keyboard only
+        flagged = not self.review.words_only and (k in self.review.first.doubtful or k in self.review.first.suggestions)
         selected_menu_num = self.run_screen(
             HandwrittenWordCheckScreen,
             # TRANSLATOR_NOTE: Inserts the word number and the number of words (e.g. "Word 5 of 12")

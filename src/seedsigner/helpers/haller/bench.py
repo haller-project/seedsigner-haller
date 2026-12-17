@@ -164,8 +164,8 @@ class Bench(Engine):
         probability, words = self.analysis(r)
         line = {2: "verified", 3: "mismatch"}
         out.update(
-            status="uncertain" if reading.doubtful else "words" if words_only else "invalid" if not reading.checksum_valid
-            else "valid",
+            status=("uncertain" if reading.doubtful else "words") if words_only
+            else "invalid" if not reading.checksum_valid else "uncertain" if reading.doubtful else "valid",
             count=len(reading.words), words=list(reading.words), verified=reading.verified,
             fingerprint=line.get(reading.fingerprint), fingerprint_text=reading.fingerprint_text,
             level=int(reading.status), confidence=int(reading.confidence), probability=probability,

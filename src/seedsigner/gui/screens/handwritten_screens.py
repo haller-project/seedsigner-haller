@@ -149,7 +149,7 @@ class HandwrittenScanScreen(BaseScreen):
             while True:
                 back_pressed = self._pressed_since_last_check([back_key], watched)
                 if self.hw_inputs.check_for_low(back_key) or back_pressed:
-                    # Have to manually update last input time since we're not in a wait_for loop
+                    # Have to manually update last input time since this is not a wait_for loop
                     self.hw_inputs.update_last_input_time()
                     self.camera.stop_single_frame_mode()
                     return RET_CODE__BACK_BUTTON

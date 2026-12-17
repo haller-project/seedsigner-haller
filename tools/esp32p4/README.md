@@ -6,10 +6,10 @@ application in an emulator on a PC.
 
 They build on the SeedSigner MicroPython builder by Keith Mukai:
 <https://github.com/kdmukai/seedsigner-micropython-builder>, commit `a9f865c`,
-with its submodules. The builder is not copied here. `install.sh` adds our
+with its submodules. The builder is not copied here. `install.sh` adds my
 files to a clone of it; `patch_app.py` and `patch_camera.py` locate their
 changes by short anchors taken from its source files. The emulator compiles
-some of its source files, unchanged, on top of our imitation layer.
+some of its source files, unchanged, on top of my imitation layer.
 
 | Path | Role |
 |---|---|

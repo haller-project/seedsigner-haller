@@ -8,6 +8,7 @@
 #include "haller.h"
 #ifdef HW_MEMORY_STATS
 #include <stdio.h>
+#include <unistd.h>
 #endif
 #include "haller_internal.h"
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -397,9 +398,14 @@ void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept)
 }
 
 /* one line per call site live at the peak of each part (requests of the same site that follow each other are
-   summed): MEMSITE part stage offset bytes count file:line; offsets from the start of the part */
+   summed): MEMSITE part stage offset bytes count file:line pid reading; offsets from the start of the part. The
+   bench runs several processes on one log: the pid and the number of the reading in the process tell the readings
+   apart. */
 static void stat_print(const haller_ctx *ctx)
 {
+    static long reading;
+    const long pid = (long)getpid();
+    reading++;
     static const char *names[3] = {"memo", "scratch", "search"};
     const uint8_t *base[3] = {ctx->memory, ctx->memory + SCRATCH_AT, ctx->memory + PHOTO_AT};
     for (int k = 0; k < 3; k++) {
@@ -409,8 +415,8 @@ static void stat_print(const haller_ctx *ctx)
             size_t sum = P->peak[i].bytes;
             while (j < P->npeak && P->peak[j].line == P->peak[i].line && !strcmp(P->peak[j].file, P->peak[i].file))
                 sum += P->peak[j++].bytes;
-            fprintf(stderr, "MEMSITE %s %s %ld %zu %d %s:%d\n", names[k], P->peak_stage ? P->peak_stage : "-",
-                    (long)(P->peak[i].start - base[k]), sum, j - i, P->peak[i].file, P->peak[i].line);
+            fprintf(stderr, "MEMSITE %s %s %ld %zu %d %s:%d %ld %ld\n", names[k], P->peak_stage ? P->peak_stage : "-",
+                    (long)(P->peak[i].start - base[k]), sum, j - i, P->peak[i].file, P->peak[i].line, pid, reading);
             i = j;
         }
         if (P->dropped)

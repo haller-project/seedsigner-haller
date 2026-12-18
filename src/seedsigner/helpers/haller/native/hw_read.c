@@ -114,6 +114,7 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->ncrops = 0;
     ctx->crop_capacity = 0;
     ctx->fitted = NULL;
+    ctx->search_gen = 1;
     ctx->analysis_whole = 0;
     ctx->tried_lines = 0;
     ctx->fill = 0;

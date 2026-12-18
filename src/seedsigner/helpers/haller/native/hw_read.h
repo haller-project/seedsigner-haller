@@ -47,6 +47,13 @@ typedef struct {
     double cover[HW_LINE_ROLES];  /* share of the kernel on each line channel (0 for a channel absent) */
     double k;                     /* slope of the center line of a slanted box (slanted = 1) */
     int slanted;
+#ifdef HW_LEAN_SEARCH
+    /* board: what the search keeps per box in tables of the box capacity on the desktop (ctx->stats, ctx->fitted),
+       valid when its generation is the search's (ctx->search_gen); a copy of a box starts with none */
+    uint8_t *stats_pixels;        /* the crop of the ink statistics */
+    int32_t stats_rows, stats_cols, fitted;
+    uint16_t stats_gen, fitted_gen;
+#endif
 } hw_obox;
 
 /* a list of boxes (or of other indices), in the arena */
@@ -139,6 +146,12 @@ typedef struct {
                                      of the search part), NULL if no box */
 } hw_marks;
 
+/* a crop of the reduced photo kept for the ink statistics (gray bytes, rows x cols) */
+typedef struct hw_stats_crop {
+    uint8_t *pixels;
+    int rows, cols, known;
+} hw_stats_crop;
+
 /* Context of the reading of a photo. */
 typedef struct {
     const hw_settings *s;
@@ -168,6 +181,8 @@ typedef struct {
     struct hw_crop *crops;        /* crops of lines tried as the fingerprint (hw_fp_crop), for one search */
     int ncrops, crop_capacity;
     int32_t *fitted;              /* the fitted box of each box (-1: not yet), for one search */
+    uint16_t search_gen;          /* HW_LEAN_SEARCH: the number of the search (the boxes' stats and fitted box) */
+    hw_stats_crop stats_slot;     /* HW_LEAN_SEARCH: the stats crop of the last box asked (stats_crop) */
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
     int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
                                      first n words of a seed of n + 1 words (haller_read_words): n or n + 1 words
@@ -266,11 +281,6 @@ int hw_read_code_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *
  * the free reading (fit). Returns 0, or -1 if the scratch memory is too small. */
 int hw_fp_margins(hw_ctx *ctx, const hw_line_memo *m, double *margin, double *fit);
 
-/* a crop of the reduced photo kept for the ink statistics (gray bytes, rows x cols) */
-typedef struct hw_stats_crop {
-    uint8_t *pixels;
-    int rows, cols, known;
-} hw_stats_crop;
 
 /* a crop of the photo under a box tried as a line (hw_fp_crop): its frame is kept for hw_read_crop */
 typedef struct hw_crop {

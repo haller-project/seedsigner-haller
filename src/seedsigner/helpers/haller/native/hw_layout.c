@@ -239,18 +239,43 @@ int hw_aligned_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     hw_ids copies;
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
-    const int n = copies.n, cap = n * (n + 2) + 8;
-    hw_arena a = hw_scratch(ctx);
+    const int n = copies.n;
     fields f;
-    int32_t *origin = hw_take(&a, (size_t)cap * sizeof(int32_t)), *cells = hw_take(&a, ((size_t)n * cap + 1) * sizeof(int32_t));
+    int32_t *origin, *cells;
     int32_t rows, records;
+    int m;
+#ifdef HW_LEAN_GRID
+    /* board: a first run with room for 4 n + 8 records, and the full capacity only when it runs out (-1: the same
+       run again, on fields gathered again); the cells (rows x columns <= capacity, as the run's own cell array) in
+       capacity values instead of n x capacity */
+    for (int full = 0; full < 2; full++) {
+        const int cap = full ? n * (n + 2) + 8 : 4 * n + 8;
+        hw_arena a = hw_scratch(ctx);
+        origin = hw_take(&a, (size_t)cap * sizeof(int32_t));
+        cells = hw_take(&a, ((size_t)cap + 1) * sizeof(int32_t));
+        const size_t wsize = (size_t)cap * 96 + (size_t)n * 16 + 256;
+        void *work = hw_take(&a, wsize);
+        if (a.failed || gather(ctx, &a, copies.id, n, cap, &f))
+            return HW_FAIL;
+        m = hw_aligned_columns(n, cap, f.a0, f.a1, f.c, f.h, f.px, origin, s->piece_gap, s->alignment,
+                               s->min_grid_rows_share, s->min_cut_length, s->min_word_length, s->same_line, cells,
+                               &rows, &records, work, wsize);
+        if (m >= 0)
+            break;
+    }
+#else
+    const int cap = n * (n + 2) + 8;
+    hw_arena a = hw_scratch(ctx);
+    origin = hw_take(&a, (size_t)cap * sizeof(int32_t));
+    cells = hw_take(&a, ((size_t)n * cap + 1) * sizeof(int32_t));
     const size_t wsize = (size_t)cap * 96 + (size_t)n * 16 + 256;
     void *work = hw_take(&a, wsize);
     if (a.failed || gather(ctx, &a, copies.id, n, cap, &f))
         return HW_FAIL;
-    const int m = hw_aligned_columns(n, cap, f.a0, f.a1, f.c, f.h, f.px, origin, s->piece_gap, s->alignment,
-                                            s->min_grid_rows_share, s->min_cut_length, s->min_word_length,
-                                            s->same_line, cells, &rows, &records, work, wsize);
+    m = hw_aligned_columns(n, cap, f.a0, f.a1, f.c, f.h, f.px, origin, s->piece_gap, s->alignment,
+                           s->min_grid_rows_share, s->min_cut_length, s->min_word_length, s->same_line, cells,
+                           &rows, &records, work, wsize);
+#endif
     if (m <= 0)
         return m;
     /* the boxes, then the pieces cut (copies of the box they come from, with their own fields) */

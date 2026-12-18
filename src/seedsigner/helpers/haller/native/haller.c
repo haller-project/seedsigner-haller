@@ -360,6 +360,12 @@ typedef struct {
 } stat_stack;
 static stat_stack stat_part[3];
 static hw_marks *stat_marks;
+/* the combined peak of the parts: at each request, the sum of the ends of the live requests of each part from the
+   start of its arena (the search part without the photo copy), plus the box table of HW_LEAN_SEARCH; with and without
+   the memo part. What one arena holding the three parts one after the other would need at the least. */
+static const uint8_t *stat_base[3];
+static const hw_ctx *stat_hw;
+static size_t stat_total, stat_total_nomemo;
 static const char *stat_stage = "start";
 
 static int stat_part_of(uint8_t **high)
@@ -382,6 +388,23 @@ void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char
         return;
     }
     P->live[P->nlive++] = (stat_req){start, bytes, file, line};
+    {
+        size_t sum[3] = {0, 0, 0};
+        for (int q = 0; q < 3; q++)
+            if (stat_base[q] && stat_part[q].nlive) {
+                const stat_req *t = &stat_part[q].live[stat_part[q].nlive - 1];
+                if (t->start + t->bytes > stat_base[q])
+                    sum[q] = (size_t)(t->start + t->bytes - stat_base[q]);
+            }
+#ifdef HW_LEAN_SEARCH
+        if (stat_hw)
+            sum[2] += (size_t)stat_hw->nboxes * sizeof(hw_obox);
+#endif
+        if (sum[0] + sum[1] + sum[2] > stat_total)
+            stat_total = sum[0] + sum[1] + sum[2];
+        if (sum[1] + sum[2] > stat_total_nomemo)
+            stat_total_nomemo = sum[1] + sum[2];
+    }
     if (!P->peak_end || start + bytes > P->peak_end) {
         P->peak_end = start + bytes;
         memcpy(P->peak, P->live, (size_t)P->nlive * sizeof(stat_req));
@@ -450,6 +473,8 @@ void haller_wipe(haller_ctx *ctx)
                 ctx->marks.scratch ? (long)(ctx->marks.scratch - (ctx->memory + SCRATCH_AT)) : 0L,
                 (ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L) + box_bytes);
     fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
+    fprintf(stderr, "MEMTOTAL %zu %zu\n", stat_total, stat_total_nomemo);
+    stat_total = stat_total_nomemo = 0;
     stat_print(ctx);
 #endif
     clear_part(ctx, 0, ctx->marks.memo);
@@ -755,6 +780,8 @@ static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int he
         return HALLER_ERR_MEMORY;
 #ifdef HW_MEMORY_STATS
     stat_marks = m;
+    stat_base[0] = memo, stat_base[1] = scratch, stat_base[2] = search;
+    stat_hw = &ctx->hw;
 #endif
     hw_ctx_marks(&ctx->hw, m);
     if (hw_ctx_photo(&ctx->hw, rows, width, height))

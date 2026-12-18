@@ -3366,6 +3366,8 @@ int hw_aligned_columns(int n, int capacity, double *a0, double *a1, double *c, d
         total = nat;
     }
     /* grid: each piece in the last column starting before it (alignment heights of slack), merged there */
+    if ((size_t)nrows * m > (size_t)capacity)   /* the cells in `cell` (capacity values) */
+        return -1;
     for (int r = 0; r < nrows; r++) {
         int32_t *cl = cell + (size_t)r * m;
         for (int j = 0; j < m; j++)

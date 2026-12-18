@@ -473,6 +473,27 @@ done:
 /* the box fitted to its ink (fit), computed once per box and kept in ctx->fitted */
 static int fitted_box(hw_ctx *ctx, const hw_det *d, int box)
 {
+#ifdef HW_LEAN_SEARCH
+    /* board: kept in the box for this search instead of a table of the box capacity */
+    if (HW_BOX(ctx, box).fitted_gen != ctx->search_gen) {
+        hw_ids others = hw_ids_take(ctx, d->words.n + d->numbers.n);
+        if (others.n < 0)
+            return HW_FAIL;
+        for (int i = 0; i < d->words.n; i++)
+            if (HW_BOX(ctx, d->words.id[i]).score > 0)
+                others.id[others.n++] = d->words.id[i];
+        for (int i = 0; i < d->numbers.n; i++)
+            others.id[others.n++] = d->numbers.id[i];
+        double before, after;
+        hw_row_bounds(ctx, box, &others, __builtin_inf(), &before, &after);
+        const int f = fit(ctx, d, box, before, after);
+        if (f < 0)
+            return f;
+        HW_BOX(ctx, box).fitted = f;
+        HW_BOX(ctx, box).fitted_gen = ctx->search_gen;
+    }
+    return HW_BOX(ctx, box).fitted;
+#endif
     if (!ctx->fitted) {
         ctx->fitted = hw_take(&ctx->search, (size_t)ctx->box_capacity * sizeof(int32_t));
         if (!ctx->fitted)

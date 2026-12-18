@@ -1039,6 +1039,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     ctx->stats = NULL;
     ctx->crops = NULL;
     ctx->fitted = NULL;
+    ctx->search_gen = (uint16_t)(ctx->search_gen + 1 ? ctx->search_gen + 1 : 1);
     if (crossed) {
         /* without the words scribbled over and the numbers written against them */
         hw_ids words = found_words(ctx, d);

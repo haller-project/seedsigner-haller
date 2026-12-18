@@ -38,8 +38,12 @@ int hw_box_new(hw_ctx *ctx)
 int hw_box_copy(hw_ctx *ctx, int id)
 {
     const int c = hw_box_new(ctx);
-    if (c >= 0)
+    if (c >= 0) {
         HW_BOX(ctx, c) = HW_BOX(ctx, id);
+#ifdef HW_LEAN_SEARCH
+        HW_BOX(ctx, c).stats_gen = HW_BOX(ctx, c).fitted_gen = 0;   /* kept by box index on the desktop: none */
+#endif
+    }
     return c;
 }
 
@@ -970,6 +974,32 @@ static double percentile_bytes(const uint8_t *a, size_t n, double q)
 
 static int stats_crop(hw_ctx *ctx, const hw_det *d, int box, hw_stats_crop **out)
 {
+#ifdef HW_LEAN_SEARCH
+    /* board: the crop kept in the box for this search; *out points to a slot of the context (one box at a time) */
+    hw_obox *o = &HW_BOX(ctx, box);
+    hw_stats_crop *slot = &ctx->stats_slot;   /* read by the caller before any other stats_crop */
+    if (o->stats_gen != ctx->search_gen) {
+        const double margins[3] = {0.0, ctx->s->stats_margin, ctx->s->stats_margin};
+        double q[8];
+        hw_box_quad(o, margins, q);
+        for (int j = 0; j < 4; j++) {
+            double x, y;
+            hw_to_photo(d, q[2 * j], q[2 * j + 1], &x, &y);
+            q[2 * j] = x / ctx->s->stats_reduce;
+            q[2 * j + 1] = y / ctx->s->stats_reduce;
+        }
+        int rows, cols;
+        uint8_t *px;
+        const int done = hw_crop_reduced(ctx, ctx->s->stats_reduce, q, 0, &px, &rows, &cols);
+        if (done)
+            return done;
+        o = &HW_BOX(ctx, box);
+        o->stats_pixels = px, o->stats_rows = rows, o->stats_cols = cols, o->stats_gen = ctx->search_gen;
+    }
+    slot->pixels = o->stats_pixels, slot->rows = o->stats_rows, slot->cols = o->stats_cols, slot->known = 1;
+    *out = slot;
+    return 0;
+#endif
     if (!ctx->stats) {
         ctx->stats = hw_take(&ctx->search, (size_t)ctx->box_capacity * sizeof(hw_stats_crop));
         if (!ctx->stats)

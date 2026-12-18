@@ -332,9 +332,9 @@ static void combine(hw_ctx *ctx, const hw_word_reading *a, const hw_word_reading
 
 
 /* the seed reading of the words in `order`: its words, doubtful positions (all of them for an incomplete layout) and
-   analysis */
+   analysis; the words copied in order into room (n words), or into a copy of their own when room is NULL */
 static int seed_reading(hw_ctx *ctx, const hw_layout *l, const hw_word_reading *words, const int32_t *order,
-                        double min_seed_probability, hw_seed_reading *out)
+                        double min_seed_probability, hw_word_reading *room, hw_seed_reading *out)
 {
     const int n = l->count;
     memset(out, 0, sizeof *out);
@@ -342,7 +342,7 @@ static int seed_reading(hw_ctx *ctx, const hw_layout *l, const hw_word_reading *
     out->fingerprint = l->fingerprint;
     out->fingerprint_other = l->fingerprint_other;
     out->layout = l;
-    out->words = hw_take(&ctx->search, (size_t)n * sizeof(hw_word_reading));
+    out->words = room ? room : hw_take(&ctx->search, (size_t)n * sizeof(hw_word_reading));
     out->doubtful = hw_take(&ctx->search, (size_t)n);
     if (!out->words || !out->doubtful)
         return HW_FAIL;
@@ -414,6 +414,13 @@ static int numbered_order(hw_ctx *ctx, const hw_layout *l)
     return best;
 }
 
+/* the words of a seed reading back in its order (its copy may have been filled for another order since) */
+static void in_order(const hw_word_reading *words, hw_seed_reading *r)
+{
+    for (int p = 0; p < r->n; p++)
+        r->words[p] = words[r->order[p]];
+}
+
 static void stage_word(hw_ctx *ctx, const char *name, int done, int total)
 {
     if (ctx->stage)
@@ -460,10 +467,16 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
         }
     }
     hw_seed_reading reading;
+    /* board: the seed readings of the layout share one copy of the words in order, filled again for each reading
+       analysed; the reading kept gets its order back at the end (the analyses keep no pointer to the words) */
+    hw_word_reading *room = NULL;
 #ifdef HW_LEAN_SEARCH
+    room = hw_take(&ctx->search, (size_t)count * sizeof(hw_word_reading));
+    if (!room)
+        return HW_FAIL;
     uint8_t *reading_start = ctx->search.next;
 #endif
-    if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, &reading))
+    if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, room, &reading))
         return HW_FAIL;
 #ifdef HW_LEAN_SEARCH
     uint8_t *reading_end = ctx->search.next;
@@ -518,7 +531,7 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
                 hw_rewind(&ctx->search, reading_start);
             reading_start = ctx->search.next;
 #endif
-            if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, &reading))
+            if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, room, &reading))
                 return HW_FAIL;
 #ifdef HW_LEAN_SEARCH
             reading_end = ctx->search.next;
@@ -531,7 +544,7 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
         return HW_FAIL;
     readings[0] = reading;
     for (int o = 1; o < l->orders.n; o++)
-        if (seed_reading(ctx, l, words, l->orders.order[o], min_seed_probability, &readings[o]))
+        if (seed_reading(ctx, l, words, l->orders.order[o], min_seed_probability, room, &readings[o]))
             return HW_FAIL;
     if (pool && l->fingerprint)
         for (int o = 0; o < l->orders.n; o++) {
@@ -545,7 +558,8 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
                 hw_pool_entry *e = &pool->entry[pool->n++];
                 e->rank = r;
                 e->seed = ids + (size_t)r * count;
-                e->words = readings[o].words;
+                e->words = words;
+                e->order = readings[o].order;
                 e->count = count;
                 e->log_p = log_p[r];
             }
@@ -560,6 +574,7 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
             return HW_FAIL;
         if (o >= 0) {
             *out = readings[o];
+            in_order(words, out);
             out->numbered = 1;
             if (plausible && is_plausible(ctx, &out->analysis) && plausible->n < HW_PLAUSIBLE)
                 plausible->seed[plausible->n++] = out->analysis.mnemonic;
@@ -577,6 +592,7 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
     for (int o = 1; o < l->orders.n; o++)
         if (out->analysis.status == 0 && readings[o].analysis.status != 0)
             *out = readings[o];
+    in_order(words, out);
     if (nseeds > 1) {
         out->ambiguous_order = 1;
         for (int p = 0; p < count; p++)

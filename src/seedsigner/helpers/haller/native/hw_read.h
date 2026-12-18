@@ -416,11 +416,13 @@ typedef struct hw_code_check {
     int32_t suggestion[24], positions[8];
 } hw_code_check;
 
-/* candidates of the fingerprint check (pool of hw_read_layout): rank, seed (BIP39 indices), word readings, log p */
+/* candidates of the fingerprint check (pool of hw_read_layout): rank, seed (BIP39 indices), word readings of the
+   layout and the order of the seed (position k: words[order[k]]), log p */
 typedef struct {
     int rank, count;
     const int32_t *seed;
     const hw_word_reading *words;
+    const int32_t *order;
     double log_p;
 } hw_pool_entry;
 

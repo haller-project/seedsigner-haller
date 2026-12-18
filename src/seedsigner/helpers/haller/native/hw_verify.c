@@ -217,7 +217,7 @@ static int verified_reading(hw_ctx *ctx, const hw_pending *p, const hw_pool_entr
     if (!out->words || !out->doubtful)
         return HW_FAIL;
     for (int k = 0; k < n; k++) {
-        const hw_word_reading *w = &e->words[k];
+        const hw_word_reading *w = &e->words[e->order[k]];
         hw_word_reading *v = &out->words[k];
         memset(v, 0, sizeof *v);
         v->ink = w->ink;

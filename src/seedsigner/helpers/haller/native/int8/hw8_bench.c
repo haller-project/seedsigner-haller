@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int loaded, use_det, use_rdr, shift_x, shift_y, shift_rand, use_student;
+static int loaded, opened, use_det, use_rdr, shift_x, shift_y, shift_rand, use_student;
 static hw8_motion motion;
 static hw8_student student;
 static float height_mul = 1.0f;
@@ -77,6 +77,7 @@ static void load(void)
         fprintf(stderr, "hw8_bench: %s is not an int8 weights blob\n", path);
         exit(2);
     }
+    opened = 1;
     const char *nets = getenv("HW8_NETS");
     use_det = !nets || strstr(nets, "det") != NULL;
     use_rdr = !nets || strstr(nets, "rdr") != NULL;
@@ -194,6 +195,12 @@ int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *ou
     if (shift_rand)
         shift_x = sx, shift_y = sy;
     return 1;
+}
+
+size_t hw8_bench_reader_work(int width)
+{
+    load();
+    return opened ? hw8_reader_work_size(&rdr, width) : 0;
 }
 
 int hw8_bench_reader_logits(const uint8_t *img, int width, float *out)

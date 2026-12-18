@@ -1155,10 +1155,139 @@ int hw_rectified_crop(const uint8_t *photo, int w, int h, const double *quad, in
 
 size_t hw_ink_work_size(int rows, int width)
 {
+#ifdef HW_LEAN_INK
+    (void)rows;
+    return 4 * (size_t)width * sizeof(int32_t) + hw_ink_rows_work_size(width) + 64;
+#endif
     const size_t n = (size_t)rows * width;
     return 3 * n * sizeof(float) + (size_t)(rows + 4) * (width + 4) * sizeof(double) + 3 * n + 4 * (size_t)width
            * sizeof(int32_t) + 64;
 }
+
+/* np.percentile(x, q) of the float32 values of n bytes counted in hist (hw_percentile_np: the same two order
+   statistics, interpolated in float32) */
+static double hist_percentile(const uint32_t *hist, size_t n, double q)
+{
+    const double virtual = (double)(n - 1) * (q / 100.0);
+    size_t k;
+    double t;
+    if (virtual >= (double)(n - 1)) {
+        k = n - 1;
+        t = virtual + 1.0;
+    } else {
+        k = (size_t)virtual;
+        t = virtual - (double)k;
+    }
+    const size_t k1 = k + 1 < n ? k + 1 : k;
+    int v0 = -1, v1 = 255;
+    size_t cum = 0;
+    for (int v = 0; v < 256; v++) {
+        cum += hist[v];
+        if (v0 < 0 && cum > k)
+            v0 = v;
+        if (cum > k1) {
+            v1 = v;
+            break;
+        }
+    }
+    const float lo = (float)v0, hi = (float)v1, diff = hi - lo;
+    return t >= 0.5 ? (double)(hi - diff * (float)(1.0 - t)) : (double)(lo + diff * (float)t);
+}
+
+int hw_ink_limit(const uint8_t *strip, int rows, int width, int top, int bottom, int c0, int c1, double level,
+                 double contrast, float *limit)
+{
+    uint32_t hist[256] = {0};
+    const size_t n = (size_t)rows * width;
+    for (size_t i = 0; i < n; i++)
+        hist[strip[i]]++;
+    const double background = hist_percentile(hist, n, 90);
+    top = top < 0 ? 0 : top > rows ? rows : top;
+    bottom = bottom < top ? top : bottom > rows ? rows : bottom;
+    c0 = c0 < 0 ? 0 : c0 > width ? width : c0;
+    c1 = c1 < c0 ? c0 : c1 > width ? width : c1;
+    const size_t inside = (size_t)(bottom - top) * (c1 - c0);
+    double ink = background;
+    if (inside) {
+        memset(hist, 0, sizeof hist);
+        for (int y = top; y < bottom; y++)
+            for (int x = c0; x < c1; x++)
+                hist[strip[(size_t)y * width + x]]++;
+        ink = hist_percentile(hist, inside, 3);
+    }
+    if (background - ink < contrast)
+        return 0;
+    *limit = (float)(background - level * (background - ink));
+    return 1;
+}
+
+void hw_ink_column_dark(const uint8_t *strip, int rows, int width, float limit, double dark, uint8_t *column_dark)
+{
+    for (int x = 0; x < width; x++) {
+        int32_t c = 0;
+        for (int y = 0; y < rows; y++)
+            c += (float)strip[(size_t)y * width + x] < limit;
+        column_dark[x] = (double)c / rows >= dark;
+    }
+}
+
+size_t hw_ink_rows_work_size(int width)
+{
+    return 5 * (size_t)width + 16;
+}
+
+/* the runs row y (strokes below the limit, long runs removed) into out */
+static void runs_row(const uint8_t *strip, int width, float limit, int rule, int y, uint8_t *tmp, uint8_t *out)
+{
+    const uint8_t *p = strip + (size_t)y * width;
+    for (int x = 0; x < width; x++)
+        tmp[x] = (float)p[x] < limit;
+    hw_remove_long_runs(tmp, 1, width, rule, out);
+}
+
+void hw_ink_clean_rows(const uint8_t *strip, int rows, int width, float limit, int rule, void *work,
+                       void (*fn)(void *, int, const uint8_t *), void *user)
+{
+    uint8_t *ring = work, *tmp = ring + 3 * (size_t)width, *out = tmp + width;
+    runs_row(strip, width, limit, rule, 0, tmp, ring);
+    if (rows > 1)
+        runs_row(strip, width, limit, rule, 1, tmp, ring + width);
+    for (int y = 0; y < rows; y++) {
+        if (y >= 1 && y + 1 < rows)
+            runs_row(strip, width, limit, rule, y + 1, tmp, ring + (size_t)((y + 1) % 3) * width);
+        const uint8_t *up = ring + (size_t)((y > 0 ? y - 1 : 0) % 3) * width, *mid = ring + (size_t)(y % 3) * width;
+        const uint8_t *down = ring + (size_t)((y + 1 < rows ? y + 1 : rows - 1) % 3) * width;
+        for (int x = 0; x < width; x++) {
+            if (!mid[x]) {
+                out[x] = 0;
+                continue;
+            }
+            const int l = x > 0 ? x - 1 : 0, r = x + 1 < width ? x + 1 : width - 1;
+            const int k = up[l] + up[x] + up[r] + mid[l] + mid[x] + mid[r] + down[l] + down[x] + down[r];
+            out[x] = k >= 3;   /* the 3 x 3 box mean (float32) at least 2.5 / 9 */
+        }
+        fn(user, y, out);
+    }
+}
+
+#ifdef HW_LEAN_INK
+typedef struct {
+    int top, bottom, width;
+    int32_t *band, *counts, *weighted;
+} ink_sums;
+
+static void ink_row(void *user, int y, const uint8_t *row)
+{
+    ink_sums *u = user;
+    const int in_band = y >= u->top && y < u->bottom;
+    for (int x = 0; x < u->width; x++) {
+        const int m = row[x];
+        u->band[x] += in_band ? m : 0;
+        u->counts[x] += m;
+        u->weighted[x] += m * y;
+    }
+}
+#endif
 
 int hw_ink_columns(const uint8_t *strip, int rows, int width, int top, int bottom, int c0, int c1,
                    const hw_ink_settings *s, void *work, size_t work_size, uint8_t *inked, uint8_t *dark,
@@ -1166,6 +1295,41 @@ int hw_ink_columns(const uint8_t *strip, int rows, int width, int top, int botto
 {
     if (rows < 1 || width < 1)
         return -1;
+#ifdef HW_LEAN_INK
+    {
+        /* the same columns without arrays of the size of the strip (hw_ink_limit, hw_ink_clean_rows) */
+        hw_arena ar = hw_arena_of(work, work_size);
+        int32_t *band = hw_take(&ar, (size_t)width * sizeof(int32_t)), *counts = hw_take(&ar, (size_t)width * sizeof(int32_t));
+        int32_t *weighted = hw_take(&ar, (size_t)width * sizeof(int32_t));
+        uint8_t *column_dark = hw_take(&ar, (size_t)width * sizeof(int32_t)), *rw = hw_take(&ar, hw_ink_rows_work_size(width));
+        if (ar.failed)
+            return -1;
+        float limit;
+        if (!hw_ink_limit(strip, rows, width, top, bottom, c0, c1, s->level, s->contrast, &limit))
+            return 0;
+        top = top < 0 ? 0 : top > rows ? rows : top;
+        bottom = bottom < top ? top : bottom > rows ? rows : bottom;
+        hw_ink_column_dark(strip, rows, width, limit, s->dark, column_dark);
+        const int rule = (int)(s->rule * rows / 2);
+        memset(band, 0, (size_t)width * sizeof(int32_t));
+        memset(counts, 0, (size_t)width * sizeof(int32_t));
+        memset(weighted, 0, (size_t)width * sizeof(int32_t));
+        ink_sums u = {top, bottom, width, band, counts, weighted};
+        hw_ink_clean_rows(strip, rows, width, limit, rule > 3 ? rule : 3, rw, ink_row, &u);
+        const double t = s->thick * rows / 2, thick = t > 2 ? t : 2.0;
+        const int e = (int)(s->edge * rows / 2), near = e > 1 ? e : 1;
+        for (int x = 0; x < width; x++) {
+            int any = 0;
+            for (int j = x - near; j <= x + near && !any; j++)
+                any = j >= 0 && j < width && column_dark[j];
+            dark[x] = (uint8_t)any;
+            inked[x] = (double)band[x] >= thick && !any;
+            const double half = rows / 2.0;
+            middle[x] = counts[x] > 0 ? ((double)weighted[x] / (double)counts[x] - half) / half : __builtin_nan("");
+        }
+        return 1;
+    }
+#endif
     const size_t n = (size_t)rows * width;
     hw_arena ar = hw_arena_of(work, work_size);
     float *a = hw_take(&ar, n * sizeof(float)), *scratch = hw_take(&ar, n * sizeof(float)), *box = hw_take(&ar, n * sizeof(float));

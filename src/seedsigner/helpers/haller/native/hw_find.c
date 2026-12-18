@@ -107,6 +107,119 @@ static long long py_ceil(double v)
     return (double)t < v ? t + 1 : t;
 }
 
+#ifdef HW_LEAN_INK
+/* the cleaned mask of a strip as bits, dark columns cleared (hw_ink_clean_rows callback) */
+typedef struct {
+    uint8_t *bits;
+    int width;
+    const uint8_t *dark;
+} fit_bits;
+
+static void fit_row(void *user, int y, const uint8_t *row)
+{
+    fit_bits *u = user;
+    const size_t at = (size_t)y * u->width;
+    for (int x = 0; x < u->width; x++)
+        if (row[x] && !u->dark[x])
+            u->bits[(at + x) >> 3] |= (uint8_t)(1u << ((at + x) & 7));
+}
+
+/* the strokes of columns [i0, i1) within `band` rows of the line cc + slope_k (x - centre_x), in raster order, as a
+   stream of values: x, y, (x - xm)^2 or (x - xm)(y - ym) */
+enum { STROKE_X, STROKE_Y, STROKE_XX, STROKE_XY };
+typedef struct {
+    const uint8_t *bits;
+    int rows, width, i0, i1, band;
+    double cc, slope_k, centre_x;
+    int kind;
+    double xm, ym;
+    int r, c;   /* the next pixel to look at */
+} stroke_stream;
+
+/* the next stroke near the line: 1 and (x, y), or 0 at the end */
+static int stroke_next(stroke_stream *s, int *x, int *y)
+{
+    for (; s->r < s->rows; s->r++, s->c = s->i0)
+        for (; s->c < s->i1; s->c++) {
+            const size_t at = (size_t)s->r * s->width + s->c;
+            if (!((s->bits[at >> 3] >> (at & 7)) & 1))
+                continue;
+            const double dv = s->r - (s->cc + s->slope_k * (s->c - s->centre_x));
+            if ((dv < 0 ? -dv : dv) <= s->band) {
+                *x = s->c++;
+                *y = s->r;
+                return 1;
+            }
+        }
+    return 0;
+}
+
+static size_t stroke_count(stroke_stream *s)
+{
+    size_t n = 0;
+    int x, y;
+    s->r = 0;
+    s->c = s->i0;
+    while (stroke_next(s, &x, &y))
+        n++;
+    return n;
+}
+
+static double stroke_value(stroke_stream *s)
+{
+    int x, y;
+    stroke_next(s, &x, &y);
+    const double xd = x, yd = y;
+    switch (s->kind) {
+    case STROKE_X:
+        return xd;
+    case STROKE_Y:
+        return yd;
+    case STROKE_XX:
+        return (xd - s->xm) * (xd - s->xm);
+    default:
+        return (xd - s->xm) * (yd - s->ym);
+    }
+}
+
+/* hw_pairwise over the next n values of the stream (the same additions in the same order) */
+static double stroke_pairwise(stroke_stream *s, size_t n)
+{
+    if (n < 8) {
+        double res = 0.0;
+        for (size_t i = 0; i < n; i++)
+            res += stroke_value(s);
+        return res;
+    }
+    if (n <= 128) {
+        double r[8];
+        size_t i;
+        for (int j = 0; j < 8; j++)
+            r[j] = stroke_value(s);
+        for (i = 8; i < n - (n % 8); i += 8)
+            for (int j = 0; j < 8; j++)
+                r[j] += stroke_value(s);
+        double res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; i++)
+            res += stroke_value(s);
+        return res;
+    }
+    size_t n2 = n / 2;
+    n2 -= n2 % 8;
+    const double left = stroke_pairwise(s, n2);
+    return left + stroke_pairwise(s, n - n2);
+}
+
+/* hw_sum_np of the n values of the given kind */
+static double stroke_sum(stroke_stream *s, int kind, size_t n)
+{
+    s->kind = kind;
+    s->r = 0;
+    s->c = s->i0;
+    return 0.0 + stroke_pairwise(s, n);
+}
+#endif
+
 /* the box fitted to the ink of its row between before and after: a slanted copy with the slope and ends of its
    strokes, or `box` itself when its ink allows no fit or the fit changes nothing; < 0 on error */
 static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double after)
@@ -139,6 +252,71 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
     const int i1 = e1 < width ? (int)e1 : width;
     const double mid = rows / 2.0;
     const int band = (int)py_ceil(s->fp_fit_band * h * per_c);
+#ifdef HW_LEAN_INK
+    /* the same fit without arrays of the size of the strip: levels from histograms (hw_ink_limit), the cleaned mask
+       as bits, row after row (hw_ink_clean_rows), the means over the strokes as streams in numpy's pairwise order */
+    hw_arena a = hw_scratch(ctx);
+    const size_t n = (size_t)rows * width;
+    uint8_t *dark = hw_take(&a, (size_t)width), *dcol = hw_take(&a, (size_t)width), *inked = hw_take(&a, (size_t)width);
+    uint8_t *bits = hw_take(&a, (n + 7) / 8), *rw = hw_take(&a, hw_ink_rows_work_size(width));
+    int result = HW_FAIL;
+    if (a.failed)
+        goto done;
+    {
+        long long r0 = (long long)(mid - s->ink_band * h * per_c), r1 = py_ceil(mid + s->ink_band * h * per_c);
+        if (r0 < 0)
+            r0 = 0;
+        if (r1 > rows)
+            r1 = rows;
+        const int c0 = i0 < width ? i0 : width, c1 = i1;
+        float level;
+        result = box;
+        if (!hw_ink_limit(strip, rows, width, (int)r0, (int)(r1 > r0 ? r1 : r0), c0, c1 > c0 ? c1 : c0, s->ink_level,
+                          s->ink_contrast, &level))
+            goto done;
+        long long near = (long long)(s->ink_edge * h * per_a);
+        if (near < 1)
+            near = 1;
+        hw_ink_column_dark(strip, rows, width, level, s->ink_dark, dcol);
+        for (int c = 0; c < width; c++) {
+            dark[c] = 0;
+            for (long long j = c - near; j <= c + near; j++)
+                if (j >= 0 && j < width && dcol[j])
+                    dark[c] = 1;
+        }
+        long long rule = (long long)(s->ink_rule * h * per_a);
+        if (rule < 3)
+            rule = 3;
+        fit_bits fb = {bits, width, dark};
+        memset(bits, 0, (n + 7) / 8);
+        hw_ink_clean_rows(strip, rows, width, level, (int)rule, rw, fit_row, &fb);
+    }
+    /* slope: least squares on the strokes near the center line, then near the fitted line */
+    double slope_k = 0.0, cc = mid;
+    const double centre_x = (i0 + i1) / 2.0;
+    for (int it = 0; it < 2; it++) {
+        stroke_stream st = {bits, rows, width, i0, i1, band, cc, slope_k, centre_x, 0, 0.0, 0.0, 0, 0};
+        const size_t c = stroke_count(&st);
+        result = box;
+        if (c < 8)
+            goto done;
+        const double xm = stroke_sum(&st, STROKE_X, c) / (double)c;
+        st.xm = xm;
+        const double vx = stroke_sum(&st, STROKE_XX, c) / (double)c;
+        if (vx <= 0)
+            goto done;
+        const double ym = stroke_sum(&st, STROKE_Y, c) / (double)c;
+        st.ym = ym;
+        slope_k = stroke_sum(&st, STROKE_XY, c) / (double)c / vx;
+        cc = ym + slope_k * (centre_x - xm);
+    }
+    result = 0;
+done:
+    hw_give_back(&ctx->search, strip, n + 1);   /* read until here: its space goes back to the arena */
+    if (result)
+        return result;
+#define MASK_AT(r, c) ((bits[((size_t)(r) * width + (c)) >> 3] >> (((size_t)(r) * width + (c)) & 7)) & 1)
+#else
     hw_arena a = hw_scratch(ctx);
     const size_t n = (size_t)rows * width;
     float *f = hw_take(&a, n * sizeof(float)), *work = hw_take(&a, n * sizeof(float));
@@ -240,6 +418,8 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
         slope_k = hw_mean_np(t, c) / vx;
         cc = ym + slope_k * (centre_x - xm);
     }
+#define MASK_AT(r, c) mask[(size_t)(r) * width + (c)]
+#endif
     double slope = slope_k * per_a / per_c;
     const double as = slope < 0 ? -slope : slope;
     if (as < s->fp_fit_min_slope || as > s->fp_fit_max_slope) {
@@ -257,7 +437,7 @@ static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double afte
         int on = 0;
         for (int r = 0; r < rows; r++) {
             const double dv = r - centre;
-            on += mask[(size_t)r * width + c] && (dv < 0 ? -dv : dv) <= band_c;
+            on += MASK_AT(r, c) && (dv < 0 ? -dv : dv) <= band_c;
         }
         inked[c] = on >= least;
     }

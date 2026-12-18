@@ -123,6 +123,23 @@ typedef struct {
 } hw_ink_settings;
 
 size_t hw_ink_work_size(int rows, int width);
+
+/*
+ * The steps of hw_ink_columns without any array of the size of the strip (the same values, read again from the strip
+ * when needed). hw_ink_limit: the gray level below which a pixel is a stroke, from the 90th percentile of the strip
+ * and the 3rd percentile of rows [top, bottom) x columns [c0, c1) (bounds clipped; an empty part: the ink is the
+ * background), each as np.percentile on its float32 values, computed from a histogram of the bytes; 1 and *limit, or
+ * 0 if the contrast is below `contrast`. hw_ink_column_dark: column_dark[x] = share of the column below the limit
+ * >= dark. hw_ink_clean_rows: the cleaned mask (below the limit, horizontal runs of at least `rule` pixels removed,
+ * then pixels whose 3 x 3 box of run pixels, edges replicated, holds fewer than 3 removed) given row after row to
+ * fn(user, y, row); work: hw_ink_rows_work_size bytes.
+ */
+int hw_ink_limit(const uint8_t *strip, int rows, int width, int top, int bottom, int c0, int c1, double level,
+                 double contrast, float *limit);
+void hw_ink_column_dark(const uint8_t *strip, int rows, int width, float limit, double dark, uint8_t *column_dark);
+size_t hw_ink_rows_work_size(int width);
+void hw_ink_clean_rows(const uint8_t *strip, int rows, int width, float limit, int rule, void *work,
+                       void (*fn)(void *, int, const uint8_t *), void *user);
 int hw_ink_columns(const uint8_t *strip, int rows, int width, int top, int bottom, int c0, int c1,
                    const hw_ink_settings *s, void *work, size_t work_size, uint8_t *inked, uint8_t *dark,
                    double *middle);

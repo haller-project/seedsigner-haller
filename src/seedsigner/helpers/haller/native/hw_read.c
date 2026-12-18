@@ -3,6 +3,11 @@
  * reading of a photo, and the reading of a line as a fingerprint or a Word Check Code.
  */
 #include "hw_read.h"
+#if defined(HW_DETECTOR_ORIENT) && defined(HW8_BENCH)
+#include <stdlib.h>
+
+#include "int8/hw8_bench.h"
+#endif
 #ifdef HW_MEMORY_STATS
 #include <stdio.h>
 #endif
@@ -250,10 +255,23 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         memcpy(m.ink, ink, (size_t)e->word.input_height * width);
         /* the log-probabilities of the reader */
         hw_arena b = hw_scratch(ctx);
+#if defined(HW_DETECTOR_ORIENT) && defined(HW8_BENCH)
+        /* board bench build: the scratch part holds the work of the int8 reader, as on the board; the reader of the
+           bench (int8 or int16) runs in its own buffer */
+        void *nwork = hw_take(&b, hw8_bench_reader_work(width) + 8);
+        void *own = malloc(hw_network_work_size(e->net, width) + 8);
+        if (!nwork || !own) {
+            free(own);
+            return -1;
+        }
+        m.frames = hw_network_logits(e->net, m.ink, width, own, m.log_probs);
+        free(own);
+#else
         void *nwork = hw_take(&b, hw_network_work_size(e->net, width) + 8);
         if (!nwork)
             return -1;
         m.frames = hw_network_logits(e->net, m.ink, width, nwork, m.log_probs);
+#endif
         if (m.frames != frames)
             return -1;
         if (e->classes == HW_NUM_CLASSES)

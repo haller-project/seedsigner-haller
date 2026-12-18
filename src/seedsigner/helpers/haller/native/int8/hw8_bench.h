@@ -10,4 +10,6 @@ int hw8_bench_height_mul(float *maps, int channel, size_t n);
 /* bytes of work of the int8 detector (or student) for this input; 0 when off */
 size_t hw8_bench_detector_work(int height, int width);
 int hw8_bench_reader_logits(const uint8_t *img, int width, float *out);   /* returns the frames */
+/* work of the int8 reader on a strip of `width` columns (0 without an int8 blob) */
+size_t hw8_bench_reader_work(int width);
 #endif

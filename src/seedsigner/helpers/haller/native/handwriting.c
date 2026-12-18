@@ -2489,6 +2489,62 @@ static void rs_hrow(const uint8_t *row, int ow, int kh, const int *bh, const int
     }
 }
 
+#ifdef HW_LEAN_RESAMPLE
+size_t hw_resample_stream_size(int w, int h, int ow, int oh, int filter)
+{
+    const size_t kh = (size_t)rs_ksize(w, ow, filter), kv = (size_t)rs_ksize(h, oh, filter);
+    return (kh * ow + kv * oh) * (sizeof(double) + sizeof(int32_t)) + 2 * (size_t)(ow + oh) * sizeof(int)
+           + (size_t)ow * kv + 16;
+}
+
+int hw_resample_stream_init(hw_resample_stream *st, const uint8_t *in, int w, int h, int stride, int ow, int oh,
+                            int filter, void *work)
+{
+    if (w < 1 || h < 1 || ow < 1 || oh < 1 || stride < w || (filter != 0 && filter != 1) || !work)
+        return -1;
+    const int kh = rs_ksize(w, ow, filter), kv = rs_ksize(h, oh, filter);
+    double *kkh = work, *kkv = kkh + (size_t)kh * ow;
+    int32_t *ikh = (int32_t *)(kkv + (size_t)kv * oh), *ikv = ikh + (size_t)kh * ow;
+    int *bh = (int *)(ikv + (size_t)kv * oh), *bv = bh + 2 * ow;
+    rs_coeffs(w, ow, filter, kh, kkh, ikh, bh);
+    rs_coeffs(h, oh, filter, kv, kkv, ikv, bv);
+    st->in = in;
+    st->w = w, st->h = h, st->stride = stride, st->ow = ow, st->oh = oh, st->kh = kh, st->kv = kv;
+    st->ikh = ikh, st->ikv = ikv, st->bh = bh, st->bv = bv;
+    st->ring = (uint8_t *)(bv + 2 * oh);
+    st->next = st->done = 0;
+    return 0;
+}
+
+/* A pass of the same size is an identity in Pillow's arithmetic (one tap of weight 1 << RS_PRECISION_BITS, rounded
+   off by the shift): both passes always run, with the bytes of hw_resample_l in every case. */
+int hw_resample_stream_row(hw_resample_stream *st, int yy, uint8_t *out)
+{
+    if (yy < 0 || yy >= st->oh)
+        return -1;
+    if (yy < st->next)
+        st->next = st->done = 0;
+    const int kv = st->kv, ow = st->ow;
+    for (; st->next <= yy; st->next++) {
+        const int y0 = st->bv[st->next * 2], n = st->bv[st->next * 2 + 1];
+        if (n > kv || y0 < st->done - kv)
+            return -1;
+        for (; st->done < y0 + n; st->done++)
+            rs_hrow(st->in + (size_t)st->done * st->stride, ow, st->kh, st->bh, st->ikh,
+                    st->ring + (size_t)(st->done % kv) * ow);
+    }
+    const int ymin = st->bv[yy * 2], ymax = st->bv[yy * 2 + 1];
+    const int32_t *k = &st->ikv[(size_t)yy * kv];
+    for (int xx = 0; xx < ow; xx++) {
+        int32_t s = 1 << (RS_PRECISION_BITS - 1);
+        for (int y = 0; y < ymax; y++)
+            s += st->ring[(size_t)((y + ymin) % kv) * ow + xx] * k[y];
+        out[xx] = rs_clip8(s);
+    }
+    return 0;
+}
+#endif
+
 int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out)
 {
     if (w < 1 || h < 1 || ow < 1 || oh < 1 || (filter != 0 && filter != 1))

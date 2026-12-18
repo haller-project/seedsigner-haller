@@ -291,4 +291,25 @@ int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void 
 size_t hw_resample_work_size(int w, int h, int ow, int oh, int filter);
 int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out);
 
+#ifdef HW_LEAN_RESAMPLE
+/*
+ * The same resampling, one output row at a time (board: the detector input made from the photo as the network asks
+ * for its rows). The input is read in place with a row pitch (`stride` bytes from one row to the next). Rows are
+ * computed in order; asking for a row before the last one given starts again from the top (the detector reads its
+ * input once per pass). Same bytes as hw_resample_l, row for row. work: hw_resample_stream_size bytes, 8-aligned.
+ */
+typedef struct {
+    const uint8_t *in;
+    int w, h, stride, ow, oh, kh, kv, next, done;
+    const int32_t *ikh, *ikv;
+    const int *bh, *bv;
+    uint8_t *ring;
+} hw_resample_stream;
+size_t hw_resample_stream_size(int w, int h, int ow, int oh, int filter);
+int hw_resample_stream_init(hw_resample_stream *st, const uint8_t *in, int w, int h, int stride, int ow, int oh,
+                            int filter, void *work);
+/* output row yy (ow bytes) into out; 0, or -1 on error */
+int hw_resample_stream_row(hw_resample_stream *st, int yy, uint8_t *out);
+#endif
+
 #endif

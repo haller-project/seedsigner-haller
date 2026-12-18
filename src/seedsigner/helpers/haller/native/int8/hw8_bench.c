@@ -197,6 +197,45 @@ int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *ou
     return 1;
 }
 
+/* the same run with the rows of the picture given by a callback (board: the detector input made from the photo row
+   by row); no second-capture shift on this path */
+typedef struct {
+    bench_ctx c;   /* first: bench_maps reads it */
+    hw8_rows_fn rows;
+    void *rows_ctx;
+} rows_ctx;
+
+static int forward_rows(void *ctx, int pass, int y, int n, uint8_t *dst)
+{
+    const rows_ctx *r = ctx;
+    return r->rows(r->rows_ctx, pass, y, n, dst);
+}
+
+int hw8_bench_detector_maps_rows(hw8_rows_fn rows, void *ctx, int height, int width, float *out)
+{
+    load();
+    if (use_student || !use_det)
+        return 0;
+    if (shift_x || shift_y || shift_rand) {
+        fprintf(stderr, "hw8_bench: no second-capture shift with rows from a callback\n");
+        exit(2);
+    }
+    const size_t n = hw8_detector_work_size(&det, height, width, NULL);
+    if (!n)
+        return 0;
+    if (n > det_work_size) {
+        free(det_work);
+        det_work = malloc(n);
+        det_work_size = det_work ? n : 0;
+    }
+    rows_ctx r = {{NULL, width, height, width / 2, height / 2, out}, rows, ctx};
+    if (!det_work || hw8_detector_run(&det, height, width, forward_rows, bench_maps, &r, det_work, det_work_size)) {
+        fprintf(stderr, "hw8_bench: detector failed\n");
+        exit(2);
+    }
+    return 1;
+}
+
 size_t hw8_bench_reader_work(int width)
 {
     load();

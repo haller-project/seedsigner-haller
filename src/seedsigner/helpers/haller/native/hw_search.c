@@ -268,11 +268,21 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
 /* ---------- detection on the photo or a region of it ---------- */
 
 /* median of n bytes truncated to an int (the middle value, or the mean of the two middle ones), by a histogram */
+static int median_of_counts(const size_t *count, size_t n);
+
+#ifndef HW_STREAM_INPUT
 static int median_byte(const uint8_t *a, size_t n)
 {
     size_t count[256] = {0};
     for (size_t i = 0; i < n; i++)
         count[a[i]]++;
+    return median_of_counts(count, n);
+}
+#endif
+
+/* the median of n bytes from their counts (numpy's median: the mean of the two middle values for an even n) */
+static int median_of_counts(const size_t *count, size_t n)
+{
     const size_t k = (n - 1) / 2;
     int lo = -1, hi = -1;
     size_t seen = 0;
@@ -290,6 +300,31 @@ static int median_byte(const uint8_t *a, size_t n)
     return (int)(((double)lo + (double)hi) / 2.0);
 }
 
+#ifdef HW_STREAM_INPUT
+#if !defined(HW_LEAN_RESAMPLE) || !defined(HW_DETECTOR_ORIENT)
+#error "HW_STREAM_INPUT needs HW_LEAN_RESAMPLE and HW_DETECTOR_ORIENT"
+#endif
+/* the rows of the detector input: the resampled photo at (ox, oy) on its median gray */
+typedef struct {
+    hw_resample_stream rs;
+    int w, h, ox, oy, width, fill;
+} input_rows;
+
+static int input_row(void *ctx, int pass, int y, int n, uint8_t *dst)
+{
+    (void)pass;
+    input_rows *r = ctx;
+    for (int k = 0; k < n; k++) {
+        uint8_t *row = dst + (size_t)k * r->width;
+        const int yy = y + k - r->oy;
+        memset(row, r->fill, (size_t)r->width);
+        if (yy >= 0 && yy < r->h && hw_resample_stream_row(&r->rs, yy, row + r->ox))
+            return -1;
+    }
+    return 0;
+}
+#endif
+
 int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 {
     const hw_engine *e = ctx->e;
@@ -301,6 +336,11 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         return HW_FAIL;
     memset(d, 0, sizeof *d);
     hw_arena a = hw_scratch(ctx);
+#ifdef HW_STREAM_INPUT
+    /* board: the input of the detector made row by row from the photo as the network asks for it (the region read in
+       place, no copy, no resampled picture, no canvas) */
+    const uint8_t *part = ctx->photo + (size_t)y0 * ctx->pw + x0;
+#else
     /* the photo itself, or a copy of its region (in the objects of the photo: it may be larger than the scratch) */
     const uint8_t *part = ctx->photo;
     if (region) {
@@ -311,6 +351,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
             memcpy(copy + (size_t)y * pw, ctx->photo + (size_t)(y0 + y) * ctx->pw + x0, (size_t)pw);
         part = copy;
     }
+#endif
     /* the photo fitted into the input of the detector, aspect kept, padded with its median gray */
 #ifdef HW_DETECTOR_ORIENT
     /* board build (int8 detector of the bench build, any input size): the input turned to the orientation that
@@ -330,6 +371,26 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         w = 1;
     if (h < 1)
         h = 1;
+#ifdef HW_STREAM_INPUT
+    input_rows src;
+    void *rs_work = hw_take(&a, hw_resample_stream_size(pw, ph, (int)w, (int)h, 0) + 8);
+    if (a.failed || hw_resample_stream_init(&src.rs, part, pw, ph, ctx->pw, (int)w, (int)h, 0, rs_work))
+        return HW_FAIL;
+    uint8_t *line = hw_take(&a, (size_t)w);
+    if (!line)
+        return HW_FAIL;
+    /* the median gray of the resampled picture from a first pass over its rows */
+    size_t count[256] = {0};
+    for (int y = 0; y < h; y++) {
+        if (hw_resample_stream_row(&src.rs, y, line))
+            return HW_FAIL;
+        for (int x = 0; x < w; x++)
+            count[line[x]]++;
+    }
+    const int fill = median_of_counts(count, (size_t)w * h);
+    const int ox = (width - (int)w) / 2, oy = (height - (int)h) / 2;
+    src.w = (int)w, src.h = (int)h, src.ox = ox, src.oy = oy, src.width = width, src.fill = fill;
+#else
     uint8_t *small = hw_take(&a, (size_t)w * h);
     void *work = hw_take(&a, hw_resample_work_size(pw, ph, (int)w, (int)h, 0) + 8);
     if (a.failed || hw_resample_l(part, pw, ph, (int)w, (int)h, 0, work, small))
@@ -344,6 +405,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     const int ox = (width - (int)w) / 2, oy = (height - (int)h) / 2;
     for (int y = 0; y < h; y++)
         memcpy(canvas + (size_t)(oy + y) * width + ox, small + (size_t)y * w, (size_t)w);
+#endif
     /* sides of the region that are sides of the photo, where the photo ends in the output maps */
     const int on[4] = {y0 <= 0, y1 >= ctx->ph, x0 <= 0, x1 >= ctx->pw};
     const double at[4] = {-oy / 2.0, (oy + h) / 2.0, -ox / 2.0, (ox + w) / 2.0};
@@ -378,12 +440,22 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #ifndef HW8_BENCH
 #error "HW_DETECTOR_ORIENT needs the int8 detector of the bench build (HW8_BENCH)"
 #endif
+#ifdef HW_STREAM_INPUT
+    /* the work of the int8 detector after the resampler's, both live during the run */
+    void *nwork = hw_take(&a, hw8_bench_detector_work(height, width) + 8);
+    (void)b;
+    if (!maps || !nwork)
+        return HW_FAIL;
+    if (!hw8_bench_detector_maps_rows(input_row, &src, height, width, maps))
+        return HW_FAIL;
+#else
     /* the work of the int8 detector taken in the scratch part, as on the board (the bench runs it in its own buffer) */
     void *nwork = hw_take(&b, hw8_bench_detector_work(height, width) + 8);
     if (!maps || !nwork)
         return HW_FAIL;
     if (!hw8_bench_detector_maps(canvas, height, width, maps))
         return HW_FAIL;
+#endif
 #else
     void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
     if (!maps || !nwork)

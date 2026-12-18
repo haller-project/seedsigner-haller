@@ -297,22 +297,26 @@ static inline uint32_t ld32(const uint8_t *p)
     * (int16_t)((w) & 0xffff) + (int32_t)(int16_t)((a) >> 16) * (int16_t)((w) >> 16))))
 #endif
 
-/* sums of one group of outputs for two pixels: taps t = 0 .. taps - 1, each with qa quads of channels at pa[2t] (pixel
- * A) and pa[2t + 1] (pixel B), then qb quads at pb[2t], pb[2t + 1] (qb = 0: none); w: the group's widened weights.
- * Result: s[k] pixel A, s[HW8_GROUP + k] pixel B. */
-static void wide_2xg(const uint8_t *const *pa, const uint8_t *const *pb, int taps, int qa, int qb, const uint32_t *w,
-                     int32_t *s)
+/* A segment: q quads of channels read from x (pixel A) and y (pixel B), against the next 4 x q x HW8_GROUP words of
+ * weights. The weights of a widened layer follow the order in which the segments are built: for each kernel row, the
+ * taps of input a (left to right), then those of input b; for an interior pixel pair without dilation, the three taps
+ * of input a on a row are contiguous in the activations and form one segment. */
+typedef struct {
+    const uint8_t *x, *y;
+    int q;
+} seg;
+
+/* sums of one group of outputs for two pixels over n segments; w: the group's widened weights. Result: s[k] pixel A,
+ * s[HW8_GROUP + k] pixel B. */
+static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
 {
     int32_t a0 = 0, b0 = 0, a1 = 0, b1 = 0;
 #if HW8_GROUP == 4
     int32_t a2 = 0, b2 = 0, a3 = 0, b3 = 0;
 #endif
-    for (int t = 0; t < 2 * taps; t++) {
-        const int q = t & 1 ? qb : qa;
-        if (!q)
-            continue;
-        const uint8_t *const *pp = t & 1 ? pb : pa;
-        const uint8_t *x = pp[t & ~1], *y = pp[(t & ~1) + 1];
+    for (const seg *end = sg + n; sg < end; sg++) {
+        const uint8_t *x = sg->x, *y = sg->y;
+        const int q = sg->q;
 #if HW8_GROUP == 2 && !defined(HW_GENERIC) && defined(__ARM_FEATURE_DSP) && defined(__thumb2__)
         /* per four channels: 2 activation loads, 2 weight pair loads, 4 widenings, 8 SMLAD, no spilled register */
         const uint32_t *wend = w + 4 * q;
@@ -341,8 +345,7 @@ static void wide_2xg(const uint8_t *const *pa, const uint8_t *const *pb, int tap
               [xl] "=&r"(xl), [xh] "=&r"(xh), [l0] "=&r"(l0), [h0] "=&r"(h0), [l1] "=&r"(l1), [h1] "=&r"(h1)
             : [e] "r"(wend)
             : "cc", "memory");
-        continue;
-#endif
+#else
         for (int i = 0; i < q; i++, x += 4, y += 4) {
             const uint32_t vx = ld32(x), vy = ld32(y);
             const uint32_t xl = WIDE_LO(vx), xh = WIDE_HI(vx), yl = WIDE_LO(vy), yh = WIDE_HI(vy);
@@ -358,11 +361,40 @@ static void wide_2xg(const uint8_t *const *pa, const uint8_t *const *pb, int tap
 #endif
             w += 2 * HW8_GROUP;
         }
+#endif
     }
     s[0] = a0, s[1] = a1, s[HW8_GROUP] = b0, s[HW8_GROUP + 1] = b1;
 #if HW8_GROUP == 4
     s[2] = a2, s[3] = a3, s[6] = b2, s[7] = b3;
 #endif
+}
+
+/* segments of a 3x3 kernel for the conv pixels c0, c1 of a row, input rows rowa[0..2] (ca channels, win columns) and
+ * rowb[0..2] (cb channels at half resolution; cb = 0: none); NULL rows and columns outside read zeros. Returns n. */
+static int segments3x3(const uint8_t *const *rowa, const uint8_t *const *rowb, int ca, int cb, int win, int dil,
+                       int c0, int c1, seg *sg)
+{
+    const uint8_t *z = (const uint8_t *)ZEROS;
+    int n = 0;
+    for (int ky = 0; ky < 3; ky++) {
+        const uint8_t *ra = rowa[ky], *rb = cb ? rowb[ky] : NULL;
+        if (ra && dil == 1 && c0 >= 1 && c1 + 1 < win) {
+            sg[n++] = (seg){ra + (size_t)(c0 - 1) * ca, ra + (size_t)(c1 - 1) * ca, 3 * ca / 4};
+        } else {
+            for (int kx = 0; kx < 3; kx++) {
+                const int x0 = c0 + (kx - 1) * dil, x1 = c1 + (kx - 1) * dil;
+                sg[n++] = (seg){ra && x0 >= 0 && x0 < win ? ra + (size_t)x0 * ca : z,
+                                ra && x1 >= 0 && x1 < win ? ra + (size_t)x1 * ca : z, ca / 4};
+            }
+        }
+        if (cb)
+            for (int kx = 0; kx < 3; kx++) {
+                const int x0 = c0 + (kx - 1) * dil, x1 = c1 + (kx - 1) * dil;
+                sg[n++] = (seg){rb && x0 >= 0 && x0 < win ? rb + (size_t)(x0 / 2) * cb : z,
+                                rb && x1 >= 0 && x1 < win ? rb + (size_t)(x1 / 2) * cb : z, cb / 4};
+            }
+    }
+    return n;
 }
 
 /* conv_pool_row with the widened weights (L->ww, ca and cb multiples of 4). Conv pixels are taken two by two: the two
@@ -375,51 +407,40 @@ static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int 
     int blk = HW8_WEIGHT_BLOCK / (9 * C * 2);
     blk = blk < G ? G : blk - blk % G;
     blk = blk > O ? O : blk;
-    int32_t *bA = best, *bB = best + O, s[2 * HW8_GROUP];
-    const uint8_t *pa[18], *pb[18];
+    (void)best;
+    int32_t s[2 * HW8_GROUP];
+    seg sg[2][18];
+    int n[2];
     for (int o0 = 0; o0 < O; o0 += blk) {
         const int o1 = o0 + blk < O ? o0 + blk : O;
         for (int x = 0; x < wout; x += pw == 2 ? 1 : 2) {
             const int c0 = pw == 2 ? 2 * x : x, c1 = pw == 2 ? 2 * x + 1 : (x + 1 < win ? x + 1 : x);
-            for (int o = o0; o < o1; o++)
-                bA[o] = bB[o] = INT32_MIN;
-            for (int dy = 0; dy < ph; dy++) {
-                for (int ky = 0; ky < 3; ky++) {
-                    const uint8_t *rowa = ra[dy + ky], *rowb = cb ? rb[dy + ky] : NULL;
-                    for (int kx = 0; kx < 3; kx++) {
-                        const int t = 2 * (ky * 3 + kx);
-                        const int x0 = c0 + (kx - 1) * dil, x1 = c1 + (kx - 1) * dil;
-                        const int v0 = rowa && x0 >= 0 && x0 < win, v1 = rowa && x1 >= 0 && x1 < win;
-                        pa[t] = v0 ? rowa + (size_t)x0 * ca : (const uint8_t *)ZEROS;
-                        pa[t + 1] = v1 ? rowa + (size_t)x1 * ca : (const uint8_t *)ZEROS;
-                        if (cb) {
-                            pb[t] = v0 ? rowb + (size_t)(x0 / 2) * cb : (const uint8_t *)ZEROS;
-                            pb[t + 1] = v1 ? rowb + (size_t)(x1 / 2) * cb : (const uint8_t *)ZEROS;
-                        }
-                    }
-                }
-                for (int o = o0; o < o1; o += G) {
-                    wide_2xg(pa, pb, 9, ca / 4, cb / 4, L->ww + (size_t)(o / G) * gw, s);
+            for (int dy = 0; dy < ph; dy++)
+                n[dy] = segments3x3(ra + dy, cb ? rb + dy : NULL, ca, cb, win, dil, c0, c1, sg[dy]);
+            uint8_t *q = out + (size_t)x * O;
+            for (int o = o0; o < o1; o += G) {
+                const uint32_t *w = L->ww + (size_t)(o / G) * gw;
+                int32_t mA[HW8_GROUP], mB[HW8_GROUP];
+                wide_2xg(sg[0], n[0], w, s);
+                for (int k = 0; k < G; k++)
+                    mA[k] = engine_acc(L->b[o + k], s[k]), mB[k] = engine_acc(L->b[o + k], s[G + k]);
+                for (int dy = 1; dy < ph; dy++) {
+                    wide_2xg(sg[dy], n[dy], w, s);
                     for (int k = 0; k < G; k++) {
                         const int32_t u = engine_acc(L->b[o + k], s[k]), v = engine_acc(L->b[o + k], s[G + k]);
-                        if (u > bA[o + k])
-                            bA[o + k] = u;
-                        if (v > bB[o + k])
-                            bB[o + k] = v;
+                        mA[k] = u > mA[k] ? u : mA[k], mB[k] = v > mB[k] ? v : mB[k];
                     }
                 }
-            }
-            if (pw == 2) {
-                uint8_t *q = out + (size_t)x * O;
-                for (int o = o0; o < o1; o++)
-                    q[o] = requant8(bA[o] > bB[o] ? bA[o] : bB[o], L->m[o]);
-            } else {
-                uint8_t *q = out + (size_t)x * O;
-                for (int o = o0; o < o1; o++)
-                    q[o] = requant8(bA[o], L->m[o]);
-                if (x + 1 < wout)
-                    for (int o = o0; o < o1; o++)
-                        q[O + o] = requant8(bB[o], L->m[o]);
+                if (pw == 2) {
+                    for (int k = 0; k < G; k++)
+                        q[o + k] = requant8(mA[k] > mB[k] ? mA[k] : mB[k], L->m[o + k]);
+                } else {
+                    for (int k = 0; k < G; k++)
+                        q[o + k] = requant8(mA[k], L->m[o + k]);
+                    if (x + 1 < wout)
+                        for (int k = 0; k < G; k++)
+                            q[O + o + k] = requant8(mB[k], L->m[o + k]);
+                }
             }
         }
     }
@@ -446,48 +467,39 @@ static inline uint32_t row_word(const uint8_t *row, int x, int win)
 static void conv_pool_row_c1(const hw8_layer *L, int win, int ph, int pw, const uint8_t *const *ra, uint8_t *out,
                              int32_t *best)
 {
+    (void)best;
     const int O = L->O, wout = win / pw;
-    int32_t *bA = best, *bB = best + O;
     for (int x = 0; x < wout; x += pw == 2 ? 1 : 2) {
         const int c0 = pw == 2 ? 2 * x : x;
-        for (int o = 0; o < O; o++)
-            bA[o] = bB[o] = INT32_MIN;
-        for (int dy = 0; dy < ph; dy++) {
-            uint32_t lo[3], hi[3];
-            int rows = 0;
-            const uint32_t *wrow[3];
-            for (int ky = 0; ky < 3; ky++) {
-                const uint8_t *row = ra[dy + ky];
-                if (!row)
-                    continue;
-                const uint32_t v = row_word(row, c0, win);
-                lo[rows] = WIDE_LO(v), hi[rows] = WIDE_HI(v);
-                wrow[rows++] = L->wp + 3 * ky;
-            }
-            for (int o = 0; o < O; o += 2) {
-                int32_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
-                const size_t w0 = (size_t)o * 9, w1 = w0 + 9;
-                for (int k = 0; k < rows; k++) {
-                    const uint32_t *p = wrow[k] + w0, *q = wrow[k] + w1;
-                    MAC2(a0, lo[k], p[0]), MAC2(a0, hi[k], p[1]), MAC2(b0, lo[k], p[2]), MAC2(b0, hi[k], p[0]);
-                    MAC2(a1, lo[k], q[0]), MAC2(a1, hi[k], q[1]), MAC2(b1, lo[k], q[2]), MAC2(b1, hi[k], q[0]);
-                }
-                int32_t u = engine_acc(L->b[o], a0), v = engine_acc(L->b[o], b0);
-                bA[o] = u > bA[o] ? u : bA[o], bB[o] = v > bB[o] ? v : bB[o];
-                u = engine_acc(L->b[o + 1], a1), v = engine_acc(L->b[o + 1], b1);
-                bA[o + 1] = u > bA[o + 1] ? u : bA[o + 1], bB[o + 1] = v > bB[o + 1] ? v : bB[o + 1];
-            }
+        uint32_t lo[4], hi[4];   /* input rows ra[0 .. ph + 1], zero when outside */
+        for (int k = 0; k < ph + 2; k++) {
+            const uint32_t v = ra[k] ? row_word(ra[k], c0, win) : 0;
+            lo[k] = WIDE_LO(v), hi[k] = WIDE_HI(v);
         }
         uint8_t *q = out + (size_t)x * O;
-        if (pw == 2) {
-            for (int o = 0; o < O; o++)
-                q[o] = requant8(bA[o] > bB[o] ? bA[o] : bB[o], L->m[o]);
-        } else {
-            for (int o = 0; o < O; o++)
-                q[o] = requant8(bA[o], L->m[o]);
-            if (x + 1 < wout)
-                for (int o = 0; o < O; o++)
-                    q[O + o] = requant8(bB[o], L->m[o]);
+        for (int o = 0; o < O; o += 2) {
+            const uint32_t *p = L->wp + (size_t)o * 9, *r = p + 9;
+            int32_t mA0 = INT32_MIN, mB0 = INT32_MIN, mA1 = INT32_MIN, mB1 = INT32_MIN;
+            for (int dy = 0; dy < ph; dy++) {
+                int32_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+                for (int ky = 0; ky < 3; ky++) {
+                    const uint32_t l = lo[dy + ky], h = hi[dy + ky], *pk = p + 3 * ky, *rk = r + 3 * ky;
+                    MAC2(a0, l, pk[0]), MAC2(a0, h, pk[1]), MAC2(b0, l, pk[2]), MAC2(b0, h, pk[0]);
+                    MAC2(a1, l, rk[0]), MAC2(a1, h, rk[1]), MAC2(b1, l, rk[2]), MAC2(b1, h, rk[0]);
+                }
+                int32_t u = engine_acc(L->b[o], a0), v = engine_acc(L->b[o], b0);
+                mA0 = u > mA0 ? u : mA0, mB0 = v > mB0 ? v : mB0;
+                u = engine_acc(L->b[o + 1], a1), v = engine_acc(L->b[o + 1], b1);
+                mA1 = u > mA1 ? u : mA1, mB1 = v > mB1 ? v : mB1;
+            }
+            if (pw == 2) {
+                q[o] = requant8(mA0 > mB0 ? mA0 : mB0, L->m[o]);
+                q[o + 1] = requant8(mA1 > mB1 ? mA1 : mB1, L->m[o + 1]);
+            } else {
+                q[o] = requant8(mA0, L->m[o]), q[o + 1] = requant8(mA1, L->m[o + 1]);
+                if (x + 1 < wout)
+                    q[O + o] = requant8(mB0, L->m[o]), q[O + o + 1] = requant8(mB1, L->m[o + 1]);
+            }
         }
     }
 }
@@ -501,11 +513,11 @@ static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, i
                           const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int32_t *sum,
                           int32_t *best)
 {
-    if (L->wp && ca == 1 && cb == 0 && dil == 1 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
+    if (L->wp && ca == 1 && cb == 0 && dil == 1 && ph <= 2 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
         conv_pool_row_c1(L, win, ph, pw, ra, out, sum);
         return;
     }
-    if (L->ww && ca % 4 == 0 && cb % 4 == 0 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
+    if (L->ww && ca % 4 == 0 && cb % 4 == 0 && ph <= 2 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
         conv_pool_row_wide(L, ca, cb, win, ph, pw, dil, ra, rb, out, sum);
         return;
     }
@@ -691,18 +703,12 @@ static void head_row(run *R, int r, float *values, hw8_maps_fn maps, void *ctx)
     if (d->wwo) {   /* widened: HW8_GROUP maps at a time, pixels two by two; values holds HW8_GROUP rows */
         const int G = HW8_GROUP;
         const size_t gw = (size_t)G * 9 * C / 2;
-        const uint8_t *pa[18];
+        seg sg[9];
         int32_t s[2 * HW8_GROUP];
         for (int o = 0; o < HEAD_PADDED; o += G) {
             for (int x = 0; x < W; x += 2) {
-                const int x1 = x + 1 < W ? x + 1 : x;
-                for (int ky = 0; ky < 3; ky++)
-                    for (int kx = 0; kx < 3; kx++) {
-                        const int t = 2 * (ky * 3 + kx), u0 = x + kx - 1, u1 = x1 + kx - 1;
-                        pa[t] = ra[ky] && u0 >= 0 && u0 < W ? ra[ky] + (size_t)u0 * C : (const uint8_t *)ZEROS;
-                        pa[t + 1] = ra[ky] && u1 >= 0 && u1 < W ? ra[ky] + (size_t)u1 * C : (const uint8_t *)ZEROS;
-                    }
-                wide_2xg(pa, NULL, 9, C / 4, 0, d->wwo + (size_t)(o / G) * gw, s);
+                const int n = segments3x3(ra, NULL, C, 0, W, 1, x, x + 1 < W ? x + 1 : x, sg);
+                wide_2xg(sg, n, d->wwo + (size_t)(o / G) * gw, s);
                 for (int k = 0; k < G && o + k < HW8_DETECTOR_OUTPUTS; k++) {
                     float *v = values + (size_t)k * W;
                     v[x] = (float)engine_acc(0, s[k]) * d->so[o + k] + d->bo[o + k];
@@ -1122,19 +1128,24 @@ static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil,
         int blk = HW8_WEIGHT_BLOCK / (3 * C * 2);
         blk = blk < G ? G : blk - blk % G;
         blk = blk > O ? O : blk;
-        const uint8_t *pa[6];
+        seg sg[3];
         int32_t s[2 * HW8_GROUP];
         for (int o0 = 0; o0 < O; o0 += blk) {
             const int o1 = o0 + blk < O ? o0 + blk : O;
             for (int t = 0; t < T; t += 2) {
                 const int t1 = t + 1 < T ? t + 1 : t;
-                for (int j = 0; j < 3; j++) {
-                    const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
-                    pa[2 * j] = u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS;
-                    pa[2 * j + 1] = u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS;
+                int n = 0;
+                if (dil == 1 && t >= 1 && t1 + 1 < T) {
+                    sg[n++] = (seg){in + (size_t)(t - 1) * C, in + (size_t)(t1 - 1) * C, 3 * C / 4};
+                } else {
+                    for (int j = 0; j < 3; j++) {
+                        const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
+                        sg[n++] = (seg){u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS,
+                                        u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS, C / 4};
+                    }
                 }
                 for (int o = o0; o < o1; o += G) {
-                    wide_2xg(pa, NULL, 3, C / 4, 0, L->ww + (size_t)(o / G) * gw, s);
+                    wide_2xg(sg, n, L->ww + (size_t)(o / G) * gw, s);
                     for (int k = 0; k < G; k++) {
                         out[(size_t)t * O + o + k] = requant8(engine_acc(L->b[o + k], s[k]), L->m[o + k]);
                         if (t + 1 < T)

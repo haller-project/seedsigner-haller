@@ -118,6 +118,25 @@ def cmd_pack_student(a):
     print(f"{a.out}: {len(blob)} bytes, {len(layers)} layers")
 
 
+DET_INPUTS = [(-1, -1), (0, -1), (1, -1), (2, -1), (3, -1), (4, -1), (5, -1), (6, -1), (5, 7), (2, 8), (1, 9), (0, 10)]
+
+
+def widened(w, G, ca):
+    """weights [O][taps][C] (C = ca + cb) as the widened kernels read them: by groups of G outputs, for each kernel row
+    the taps of the first input (ca channels) then those of the second (cb), each as quads of channels; per quad and
+    output, the int16 weights of channels c, c + 2, c + 1, c + 3"""
+    O, taps, C = w.shape
+    rows = taps // 3
+    w = w.reshape(O // G, G, rows, 3, C)
+    parts = [w[..., :ca]] + ([w[..., ca:]] if ca < C else [])
+    blocks = []
+    for part in parts:   # [g][G][row][kx][c] -> [g][row][kx][quad][G][4]
+        q = part.shape[-1] // 4
+        blocks.append(part.reshape(O // G, G, rows, 3, q, 4).transpose(0, 2, 3, 4, 1, 5)[..., [0, 2, 1, 3]]
+                      .reshape(O // G, rows, -1))
+    return np.ascontiguousarray(np.concatenate(blocks, -1)).astype("<i2").tobytes()
+
+
 def cmd_widen(a):
     """adds to an int8 blob the widened weights of every hidden layer whose input channels are a multiple of 4 (at most
     256) and whose output channels are a multiple of the group: entry <layer>.wide<G>, [O / G][taps][C / 4][G][4] int16
@@ -125,7 +144,16 @@ def cmd_widen(a):
     with open(a.source, "rb") as f:
         items = unpack(f.read())
     entries = dict(items)
-    G, out = a.group, [x for x in items if ".wide" not in x[0]]
+    G, out = a.group, [x for x in items if ".wide" not in x[0] and not x[0].endswith(".pair")]
+    split = {}   # layers with a second input (upsampled, after the first): channels of the first input
+    for i, (n, (ia, ib)) in enumerate(zip(DET_NAMES, DET_INPUTS) if "D8.e1.bias" in entries else []):
+        if ib >= 0:
+            split[f"D8.{n}"] = len(entries[f"D8.{DET_NAMES[ia]}.bias"]) // 4
+    if "S8.layout" in entries:
+        lay = np.frombuffer(entries["S8.layout"], "<i4").reshape(-1, 4)
+        for i, (ia, ib, _, _) in enumerate(lay):
+            if ib >= 0:
+                split[f"S8.l{i}"] = len(entries[f"S8.l{ia}.bias"]) // 4 if ia >= 0 else 1
     added = 0
     for name, value in items:
         if not name.endswith(".weight") or name[:-7] + ".mul" not in entries:
@@ -144,16 +172,14 @@ def cmd_widen(a):
             continue
         if C * O * taps != len(w) or C % 4 or C > 256 or O % G:
             continue
-        w = w.reshape(O // G, G, taps, C // 4, 4).transpose(0, 2, 3, 1, 4)[..., [0, 2, 1, 3]]
-        out.append((f"{base}.wide{G}", np.ascontiguousarray(w).astype("<i2").tobytes()))
+        out.append((f"{base}.wide{G}", widened(w.reshape(O, taps, C), G, split.get(base, C))))
         added += 1
     if "D8.head.weight" in entries:   # detector output layer: 11 outputs padded to 12
         c = len(entries["D8.d1.bias"]) // 4
         w = np.frombuffer(entries["D8.head.weight"], np.int8).reshape(11, 9, c)
         if c % 4 == 0 and c <= 256:
             w = np.concatenate([w, np.zeros((1, 9, c), np.int8)])
-            w = w.reshape(12 // G, G, 9, c // 4, 4).transpose(0, 2, 3, 1, 4)[..., [0, 2, 1, 3]]
-            out.append((f"D8.head.wide{G}", np.ascontiguousarray(w).astype("<i2").tobytes()))
+            out.append((f"D8.head.wide{G}", widened(w, G, c)))
             added += 1
     blob = pack(out)
     with open(a.out, "wb") as f:

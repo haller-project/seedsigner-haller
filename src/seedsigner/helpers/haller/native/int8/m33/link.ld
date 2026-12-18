@@ -1,6 +1,6 @@
 /* Cortex-M33 test programs under QEMU (machine mps2-an505), with the memory of an RP2350:
  * FLASH  code, constants and the weights (read in place), at the secure alias of the first SSRAM (where the AN505
- *        starts: initial vector table at 0x10000000); 4 MB, more than the board's 16 MB flash is not needed;
+ *        starts: initial vector table at 0x10000000); 4 MB (the flash of a Pico 2);
  * RAM    520 KB, the RP2350's SRAM: data, bss, a heap capped at HEAP_SIZE, the main stack at the top.
  * Overflowing RAM is a link error; the heap is checked at run time (sbrk in m33_start.c). */
 HEAP_SIZE = DEFINED(HEAP_SIZE) ? HEAP_SIZE : 120K;

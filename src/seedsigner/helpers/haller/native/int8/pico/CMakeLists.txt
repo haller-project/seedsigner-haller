@@ -1,5 +1,6 @@
-# RP2350 (Cortex-M33) build of the int8 networks: a test program that reads a picture and ink strips stored in flash
-# with the weights, prints the hashes of hw8_selftest and the time of each step over USB serial. Build only:
+# RP2350 (Cortex-M33) build of the int8 networks: a test program that generates a picture and ink strips as
+# hw8_selftest does, with the weights in flash, and prints the hashes of hw8_selftest and the time of each step over
+# USB serial. Build only:
 #   cmake -B build -G Ninja -DPICO_SDK_PATH=... -DHW8_WEIGHTS=/path/haller-2-int8.bin && ninja -C build
 # (the weights blob is written by ../hw8_ref.py pack, then widen --group 2; the picture is generated on the board, as hw8_selftest does).
 cmake_minimum_required(VERSION 3.13)

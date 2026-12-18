@@ -5,7 +5,7 @@
  * profiles of the two passes and gives the shift (dx, dy) of the second capture against the first that minimizes the
  * mean absolute difference of the profiles over their overlap (integers only). A caller that finds a shift larger
  * than the detector tolerates (2 picture pixels on the benches) takes a new second capture.
- * Memory: (height + width) x 2 x 4 bytes (4.1 KB at 288 x 224). */
+ * Memory: 2 x 2 x HW8_MOTION_MAX_SIDE x 4 bytes (8 KB), whatever the picture size. */
 #ifndef HW8_MOTION_H
 #define HW8_MOTION_H
 #include <stdint.h>

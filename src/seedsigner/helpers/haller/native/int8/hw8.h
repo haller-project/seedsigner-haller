@@ -22,7 +22,7 @@
  * Each layer output keeps only the rows its consumers still need (a ring of rows). The picture is never stored: the
  * caller supplies its rows on request, once per pass (on a board, from two camera captures taken in bands).
  *
- * Reader: one ink strip (HW_INPUT_HEIGHT rows), layer after layer in two int8 buffers, convolution and pooling fused
+ * Reader: one ink strip (HW8_STRIP_HEIGHT rows), layer after layer in two int8 buffers, convolution and pooling fused
  * (no int32 accumulator arrays).
  *
  * No dynamic allocation: the caller gives a work area of the size returned by the *_work_size functions.
@@ -78,7 +78,7 @@ typedef struct {
 } hw8_reader;
 
 /* Points the networks at their arrays in a weights blob (format HWB1, entries D8.* and R8.*, written by
- * hw8_pack.py); the arrays are read in place. det or rdr may be NULL. */
+ * hw8_ref.py pack, then widen); the arrays are read in place. det or rdr may be NULL. */
 int hw8_open(const void *blob, size_t size, hw8_detector *det, hw8_reader *rdr);
 
 /* ---------- detector ---------- */

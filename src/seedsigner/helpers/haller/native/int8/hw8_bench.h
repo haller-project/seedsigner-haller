@@ -1,0 +1,8 @@
+/* Bench build only: the engine's networks replaced by the int8 networks (hw8_bench.c). Each function returns 0 when
+ * the replacement is off (the engine then runs its own network). */
+#ifndef HW8_BENCH_H
+#define HW8_BENCH_H
+#include <stdint.h>
+int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *out);
+int hw8_bench_reader_logits(const uint8_t *img, int width, float *out);   /* returns the frames */
+#endif

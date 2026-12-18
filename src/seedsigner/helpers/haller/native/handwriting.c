@@ -6,6 +6,9 @@
  */
 #include "handwriting.h"
 #include "hw_math.h"
+#if defined(HW8_BENCH)
+#include "int8/hw8_bench.h"   /* bench build only: the int8 networks in place of these (int8/hw8_bench.c) */
+#endif
 
 #include <math.h>
 #include <string.h>
@@ -1072,6 +1075,13 @@ int hw_network_classes(const hw_network *net)
 
 int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void *work, float *out)
 {
+#if defined(HW8_BENCH)
+    {
+        const int frames = hw8_bench_reader_logits(img, width, out);
+        if (frames > 0)
+            return frames;
+    }
+#endif
     const int classes = hw_network_classes(net);
     const int W = padded_width(width), W2 = W / 2, W4 = W / 4, T = hw_frames(width);
     const int c1 = net->c1, c2 = net->c2, c3 = net->c3, d = net->hidden;
@@ -1777,6 +1787,10 @@ void hw_detector_pack(hw_detector *net, void *buf)
 
 void hw_detector_maps(const hw_detector *net, const uint8_t *img, void *work, float *out)
 {
+#if defined(HW8_BENCH)
+    if (hw8_bench_detector_maps(img, HW_DETECTOR_HEIGHT, HW_DETECTOR_WIDTH, out))
+        return;
+#endif
     det_layout l;
     detector_layout(net, &l);
     int32_t *acc = work;

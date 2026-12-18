@@ -163,8 +163,13 @@ void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, i
  * channels[i] outputs (multiples of 4, even sums of concatenated channels);
  * the output layer has int16 weights wo and float scales so and biases bo.
  */
+/* input size of the detector (multiples of 32); a build for another camera picture may set its own */
+#ifndef HW_DETECTOR_WIDTH
 #define HW_DETECTOR_WIDTH 288
+#endif
+#ifndef HW_DETECTOR_HEIGHT
 #define HW_DETECTOR_HEIGHT 384
+#endif
 #define HW_DETECTOR_LAYERS 12
 #define HW_DETECTOR_OUTPUTS 11
 

@@ -9,7 +9,7 @@ CFLAGS = -O3 -funroll-loops -ffp-contract=off -std=c99 -Wall -Wextra -fPIC $(CFL
 
 MATH_SOURCES = hw_math.c hw_exp.c hw_log.c hw_hypot.c hw_atan2.c hw_sin.c hw_cos.c
 SOURCES = haller.c handwriting.c harness.c hw_read.c hw_search.c hw_layout.c hw_numbers.c hw_find.c hw_words.c \
-	hw_reading.c hw_bip39.c hw_verify.c hw_seed.c hw_settings_default.c $(MATH_SOURCES)
+	hw_reading.c hw_bip39.c hw_verify.c hw_seed.c hw_settings_default.c $(MATH_SOURCES) $(EXTRA_SOURCES)
 HEADERS = haller.h haller_internal.h handwriting.h harness.h hw_base.h hw_read.h hw_settings.h hw_math.h hw_u128.h \
 	hw_tint.h
 TOOLS = tools/haller_tools.c
@@ -22,6 +22,8 @@ tools: libhaller_tools.so
 libhaller_tools.so: $(SOURCES) $(HEADERS) $(TOOLS)
 	$(CC) $(CFLAGS) -shared -o $@ $(SOURCES) $(TOOLS) -lm
 
+# bench build with the int8 networks (int8/hw8.h) in place of the engine's (tests only, never shipped):
+#   make tools CFLAGS_ARCH=-DHW8_BENCH EXTRA_SOURCES="int8/hw8.c int8/hw8_bench.c"
 # a variant of the tools library with other sizes of the parts of the memory of a reading (tests):
 #   make variant NAME=small_memo SIZES="-DMEMO_BYTES=655360"  -> libhaller_tools_small_memo.so
 .PHONY: variant

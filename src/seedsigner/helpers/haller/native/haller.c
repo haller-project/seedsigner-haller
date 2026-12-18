@@ -50,8 +50,11 @@
    PHOTO_COPY=0; the parts are set from the measured peaks (MEMO_BYTES a cache: time only; SCRATCH_BYTES the detection;
    SEARCH_BYTES the objects of the photo and the box table at its end). */
 /* the analysis of the candidates kept (haller_confirm, haller_choices): the state of an analysis of 24 words of 30
-   candidates, 409 KB with the default settings, and the 24 readings it is made of (16 KB) */
+   candidates, 409 KB with the default settings, and the 24 readings it is made of (16 KB); a board build with a
+   smaller beam sets it (beam 64: 66 KB + 16 KB) */
+#ifndef REVIEW_BYTES
 #define REVIEW_BYTES ((size_t)512 << 10)
+#endif
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
 
 size_t haller_review_memory_size(void)

@@ -6,6 +6,9 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime: the pace of the progress, display only */
 #endif
 #include "haller.h"
+#ifdef HW_MEMORY_STATS
+#include <stdio.h>
+#endif
 #include "haller_internal.h"
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "the weights blob is read in place: little-endian targets only"
@@ -344,6 +347,13 @@ void haller_wipe(haller_ctx *ctx)
     /* the parts written since haller_init, up to their marks, by wide stores (memset); the barrier keeps the compiler
      * from leaving out the stores to memory that is not read afterwards. The rest of the block holds nothing of a
      * reading: clearing it all took 0.3 s for 70 MB on a Pi Zero. */
+#ifdef HW_MEMORY_STATS
+    /* bench builds: the highest bytes used in each part by the reading (memo, scratch, search with the photo copy) */
+    if (ctx->marks.memo || ctx->marks.scratch || ctx->marks.search)
+        fprintf(stderr, "MEMPEAK %ld %ld %ld\n", ctx->marks.memo ? (long)(ctx->marks.memo - ctx->memory) : 0L,
+                ctx->marks.scratch ? (long)(ctx->marks.scratch - (ctx->memory + SCRATCH_AT)) : 0L,
+                ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L);
+#endif
     clear_part(ctx, 0, ctx->marks.memo);
     clear_part(ctx, SCRATCH_AT, ctx->marks.scratch);
     clear_part(ctx, PHOTO_AT, ctx->marks.search);

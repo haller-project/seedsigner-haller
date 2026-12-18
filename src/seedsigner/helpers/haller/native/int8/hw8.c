@@ -50,6 +50,11 @@ static size_t length_of(const uint8_t *blob, size_t size, const char *name)
     return 0;
 }
 
+/* placement of the hot kernels (on the RP2350: in SRAM, see pico/CMakeLists.txt) */
+#ifndef HW8_HOT
+#define HW8_HOT
+#endif
+
 #define HEAD_PADDED 12   /* outputs of the widened output layer (11 maps and a zero one) */
 
 /* widened weights: outputs by groups of HW8_GROUP (4 or 2) */
@@ -308,7 +313,7 @@ typedef struct {
 
 /* sums of one group of outputs for two pixels over n segments; w: the group's widened weights. Result: s[k] pixel A,
  * s[HW8_GROUP + k] pixel B. */
-static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
+HW8_HOT static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
 {
     int32_t a0 = 0, b0 = 0, a1 = 0, b1 = 0;
 #if HW8_GROUP == 4
@@ -371,7 +376,7 @@ static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
 
 /* segments of a 3x3 kernel for the conv pixels c0, c1 of a row, input rows rowa[0..2] (ca channels, win columns) and
  * rowb[0..2] (cb channels at half resolution; cb = 0: none); NULL rows and columns outside read zeros. Returns n. */
-static int segments3x3(const uint8_t *const *rowa, const uint8_t *const *rowb, int ca, int cb, int win, int dil,
+HW8_HOT static int segments3x3(const uint8_t *const *rowa, const uint8_t *const *rowb, int ca, int cb, int win, int dil,
                        int c0, int c1, seg *sg)
 {
     const uint8_t *z = (const uint8_t *)ZEROS;
@@ -399,7 +404,7 @@ static int segments3x3(const uint8_t *const *rowa, const uint8_t *const *rowb, i
 
 /* conv_pool_row with the widened weights (L->ww, ca and cb multiples of 4). Conv pixels are taken two by two: the two
  * columns of a 2 x 2 pooling window, or two neighbouring output pixels without pooling (pw = 1). best: 2 x L->O sums. */
-static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
+HW8_HOT static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
                                const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int xb, int xe)
 {
     const int O = L->O, C = ca + cb, wout = win / pw, G = HW8_GROUP;
@@ -463,7 +468,7 @@ static inline uint32_t row_word(const uint8_t *row, int x, int win)
     return v;
 }
 
-static void conv_pool_row_c1(const hw8_layer *L, int win, int ph, int pw, const uint8_t *const *ra, uint8_t *out,
+HW8_HOT static void conv_pool_row_c1(const hw8_layer *L, int win, int ph, int pw, const uint8_t *const *ra, uint8_t *out,
                              int xb, int xe)
 {
     const int O = L->O, wout = win / pw;
@@ -737,7 +742,7 @@ typedef struct {
     int xb, xe;
 } head_job;
 
-static void job_head(void *p)
+HW8_HOT static void job_head(void *p)
 {
     const head_job *j = p;
     const int G = HW8_GROUP, C = j->C, W = j->W, o = j->o;
@@ -1192,7 +1197,7 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
 
 /* kernel 3 along the frames, dilation dil, zero padding; weights [O][3][C] */
 /* conv1d with the widened weights, frames [tb, te) (tb even), two at a time */
-static void conv1d_wide(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out, int tb, int te)
+HW8_HOT static void conv1d_wide(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out, int tb, int te)
 {
     const int O = L->O, G = HW8_GROUP;
     const size_t gw = (size_t)G * 3 * C / 2;

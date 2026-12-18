@@ -2,12 +2,14 @@
  * RP2350 test program of the int8 networks (hw8.h): the detector on a 480 x 384 picture generated as hw8_selftest
  * does (two captures, the second moved by one pixel), then 20 ink strips; prints the same hashes as hw8_selftest on a
  * host, the work sizes and the time of each step. The picture is generated row by row when the detector asks for it:
- * nothing but the detector's own work area is held, as with a camera delivering rows.
+ * nothing but the detector's own work area is held, as with a camera delivering rows. The test runs on one core, then
+ * on both (hw8_set_parallel with the multicore FIFO): same hashes, two times.
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "hw8.h"
+#include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "pico/time.h"
 
@@ -65,16 +67,52 @@ static void maps(void *ctx, int row, int channel, const float *v)
     mix(v, sizeof(float) * PW / 2);
 }
 
+/* core 1: runs the jobs given through the FIFO (function, argument), answers when each is done */
+static void core1_main(void)
+{
+    for (;;) {
+        void (*job)(void *) = (void (*)(void *))multicore_fifo_pop_blocking();
+        void *arg = (void *)multicore_fifo_pop_blocking();
+        job(arg);
+        multicore_fifo_push_blocking(1);
+    }
+}
+
+static void two_cores(void *ctx, void (*job)(void *), void *arg0, void *arg1)
+{
+    (void)ctx;
+    multicore_fifo_push_blocking((uint32_t)job);
+    multicore_fifo_push_blocking((uint32_t)arg1);
+    job(arg0);
+    (void)multicore_fifo_pop_blocking();
+}
+
+static hw8_detector det;
+static hw8_reader rdr;
+static int test(const char *label);
+
 int main(void)
 {
     stdio_init_all();
     sleep_ms(2000);
-    hw8_detector det;
-    hw8_reader rdr;
     if (hw8_open(hw8_weights, (size_t)(hw8_weights_end - hw8_weights), &det, &rdr)) {
         printf("weights: invalid blob\n");
         return 1;
     }
+    multicore_launch_core1(core1_main);
+    if (test("one core"))
+        return 1;
+    hw8_set_parallel(two_cores, NULL);
+    if (test("two cores"))
+        return 1;
+    for (;;)
+        sleep_ms(1000);
+}
+
+static int test(const char *label)
+{
+    hash = 1469598103934665603ull;
+    printf("%s\n", label);
     /* generator states at the start of each row, as hw8_selftest draws the whole picture in order */
     state = 12345;
     for (int y = 0; y < PH; y++) {
@@ -119,6 +157,5 @@ int main(void)
     }
     printf("detector+reader hash %016llx reader time %lld ms (20 strips)\n", (unsigned long long)hash,
            (long long)(rdr_us / 1000));
-    for (;;)
-        sleep_ms(1000);
+    return 0;
 }

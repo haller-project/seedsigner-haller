@@ -3,6 +3,12 @@
  * the whole photo, then on the region of the document), the crops of the photo and the ink statistics of the boxes.
  */
 #include "hw_read.h"
+#if defined(HW8_BENCH)
+#include "int8/hw8_bench.h"   /* bench build only (int8/hw8_bench.c) */
+#endif
+#ifdef HW_MAP_STATS
+#include <stdio.h>
+#endif
 
 /* ---------- boxes ---------- */
 
@@ -88,37 +94,13 @@ typedef struct {
     int32_t *ends;   /* cumulated, without a leading 0 */
 } hw_kernels;
 
-static int kernels_of(hw_ctx *ctx, const float *map, int h, int w, int least, hw_kernels *out)
+static int kernels_of(hw_ctx *ctx, const hw_maps *m, int k, int least, hw_kernels *out)
 {
     hw_arena a = hw_scratch(ctx);
-    const size_t n = (size_t)h * w;
-    uint8_t *mask = hw_take(&a, n);
-    int32_t *labels = hw_take(&a, n * sizeof(int32_t)), *work = hw_take(&a, (n + 1) * sizeof(int32_t));
-    intptr_t *pixels = hw_take(&a, 2 * n * sizeof(intptr_t));
-    int32_t *ends = hw_take(&a, (n + 2) * sizeof(int32_t));
-    if (a.failed)
+    const int kept = hw_maps_components(m, k, least, &a, &ctx->search, &out->pixels, &out->ends);
+    if (kept < 0)
         return HW_FAIL;
-    for (size_t i = 0; i < n; i++)
-        mask[i] = map[i] > 0;
-    const int count = hw_component_pixels(mask, h, w, labels, work, pixels, ends);
-    int kept = 0, total = 0;
-    for (int k = 0; k < count; k++)
-        if (ends[k + 1] - ends[k] >= least)
-            kept++, total += ends[k + 1] - ends[k];
     out->count = kept;
-    out->pixels = hw_take(&ctx->search, (size_t)(2 * total + 2) * sizeof(intptr_t));
-    out->ends = hw_take(&ctx->search, (size_t)(kept + 1) * sizeof(int32_t));
-    if (!out->pixels || !out->ends)
-        return HW_FAIL;
-    int at = 0, j = 0;
-    for (int k = 0; k < count; k++) {
-        const int len = ends[k + 1] - ends[k];
-        if (len < least)
-            continue;
-        memcpy(out->pixels + 2 * (size_t)at, pixels + 2 * (size_t)ends[k], 2 * (size_t)len * sizeof(intptr_t));
-        at += len;
-        out->ends[j++] = at;
-    }
     return 0;
 }
 
@@ -179,38 +161,30 @@ static int text_angle(hw_ctx *ctx, const hw_kernels *k, double *out)
     return 0;
 }
 
-/* sigmoid of a map (float32) into the search arena */
-static float *sigmoid_map(hw_ctx *ctx, const float *map, size_t n)
-{
-    float *out = hw_take(&ctx->search, n * sizeof(float));
-    if (out)
-        hw_sigmoid_f(map, n, out);
-    return out;
-}
-
-/* boxes of the kernels (hw_box_init on the probability and height maps), listed in `out`; probability: the sigmoid
-   of `map`, on top of the objects of the photo while the boxes are made, then given back */
-static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *map, const float *height, int mh, int mw,
-                    double ux, double uy, hw_ids *out)
+/* boxes of the kernels (hw_box_init on the probabilities of value list v and the height map), listed in `out` */
+static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, double ux, double uy, hw_ids *out)
 {
     *out = hw_ids_take(ctx, k->count);
     if (out->n < 0)
-        return HW_FAIL;
-    const float *probability = sigmoid_map(ctx, map, (size_t)mh * mw);
-    if (!probability)
         return HW_FAIL;
     for (int i = 0; i < k->count; i++) {
         const int b = i ? k->ends[i - 1] : 0, len = k->ends[i] - b;
         hw_arena a = hw_scratch(ctx);
         int64_t *p = hw_take(&a, 2 * (size_t)len * sizeof(int64_t));
+        float *prob = hw_take(&a, (size_t)len * sizeof(float)), *height = hw_take(&a, (size_t)len * sizeof(float));
         const size_t size = hw_box_work_size(len);
         void *work = hw_take(&a, size);
         if (a.failed)
             return HW_FAIL;
-        for (int j = 0; j < 2 * len; j++)
-            p[j] = (int64_t)k->pixels[2 * (size_t)b + j];
+        for (int j = 0; j < len; j++) {
+            const int y = (int)k->pixels[2 * (size_t)(b + j)], x = (int)k->pixels[2 * (size_t)(b + j) + 1];
+            p[2 * j] = y;
+            p[2 * j + 1] = x;
+            prob[j] = hw_maps_value(m, v, y, x);
+            height[j] = hw_maps_value(m, HW_MV_HEIGHT, y, x);
+        }
         double f[5];
-        if (hw_box_init(p, len, probability, 0, height, 0, mh, mw, ux, uy, ctx->s->height_scale, work, size, f))
+        if (hw_box_init_f(p, len, prob, height, ux, uy, ctx->s->height_scale, work, size, f))
             return HW_FAIL;
         const int id = hw_box_new(ctx);
         if (id < 0)
@@ -226,7 +200,6 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const float *map, const fl
         box->pixels = len;
         out->id[out->n++] = id;
     }
-    hw_give_back(&ctx->search, (void *)probability, (size_t)mh * mw * sizeof(float));
     return 0;
 }
 
@@ -234,40 +207,27 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
 {
     const hw_settings *s = ctx->s;
     const int *ch = ctx->e->channels;
-    const int mh = d->mh, mw = d->mw;
-    const size_t n = (size_t)mh * mw;
-    const float *word_map = d->maps + (size_t)ch[HW_CH_WORD] * n, *number_map = d->maps + (size_t)ch[HW_CH_NUMBER] * n;
-    const float *height = d->maps + (size_t)ch[HW_CH_HEIGHT] * n;
+    const hw_maps *m = d->maps;
     d->reassigned = ch[HW_CH_FINGERPRINT] >= 0;
     hw_kernels wk, nk, ck;
-    if (kernels_of(ctx, word_map, mh, mw, s->min_kernel_pixels, &wk)
-        || kernels_of(ctx, number_map, mh, mw, s->min_kernel_pixels, &nk))
+    if (kernels_of(ctx, m, HW_MS_WORD, s->min_kernel_pixels, &wk)
+        || kernels_of(ctx, m, HW_MS_NUMBER, s->min_kernel_pixels, &nk))
         return HW_FAIL;
     double angle = 0;
     if (text_angle(ctx, &wk, &angle))
         return HW_FAIL;
     const double ux = hw_cos(angle), uy = hw_sin(angle);
-    if (boxes_of(ctx, &wk, word_map, height, mh, mw, ux, uy, &d->words)
-        || boxes_of(ctx, &nk, number_map, height, mh, mw, ux, uy, &d->numbers))
+    if (boxes_of(ctx, &wk, m, HW_MV_WORD, ux, uy, &d->words) || boxes_of(ctx, &nk, m, HW_MV_NUMBER, ux, uy, &d->numbers))
         return HW_FAIL;
-    if (kernels_of(ctx, d->maps + (size_t)ch[HW_CH_CARD_KERNEL] * n, mh, mw, s->min_card_kernel, &ck))
+    if (kernels_of(ctx, m, HW_MS_CARD_KERNEL, s->min_card_kernel, &ck))
         return HW_FAIL;
     d->cards = ck.count;
     d->card_pixels = ck.pixels;
     d->card_ends = ck.ends;
-    d->labels = hw_take(&ctx->search, n * sizeof(int32_t));
-    d->card_area = hw_take(&ctx->search, n);
     d->card_centers = hw_take(&ctx->search, (size_t)(2 * ck.count + 1) * sizeof(double));
-    if (!d->labels || !d->card_area || !d->card_centers)
+    if (!d->card_centers)
         return HW_FAIL;
-    memset(d->labels, 0, n * sizeof(int32_t));
-    for (int k = 0; k < ck.count; k++)
-        for (int i = k ? ck.ends[k - 1] : 0; i < ck.ends[k]; i++)
-            d->labels[(size_t)ck.pixels[2 * (size_t)i] * mw + ck.pixels[2 * (size_t)i + 1]] = k + 1;
     hw_card_centers(ck.pixels, ck.ends, ck.count, d->card_centers);
-    const float *area = d->maps + (size_t)ch[HW_CH_CARD] * n;
-    for (size_t i = 0; i < n; i++)
-        d->card_area[i] = area[i] > 0;
     d->set_aside = hw_ids_take(ctx, 0);
     for (int r = 0; r < HW_LINE_ROLES; r++)
         d->lines[r] = hw_ids_take(ctx, 0);
@@ -275,25 +235,20 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
         return HW_FAIL;
     if (d->reassigned) {
         for (int r = 0; r < HW_LINE_ROLES; r++) {
-            const int k = ch[HW_CH_FINGERPRINT + r];
-            if (k < 0)
+            if (ch[HW_CH_FINGERPRINT + r] < 0)
                 continue;
-            const float *map = d->maps + (size_t)k * n;
             hw_kernels lk;
-            if (kernels_of(ctx, map, mh, mw, s->line_kernel_pixels, &lk)
-                || boxes_of(ctx, &lk, map, height, mh, mw, ux, uy, &d->lines[r]))
+            if (kernels_of(ctx, m, HW_MS_LINE + r, s->line_kernel_pixels, &lk)
+                || boxes_of(ctx, &lk, m, HW_MV_LINE + r, ux, uy, &d->lines[r]))
                 return HW_FAIL;
-            /* share of each word kernel on the channel, kept in cover[r] of its box */
-            hw_arena a = hw_scratch(ctx);
-            uint8_t *mask = hw_take(&a, n);
-            double *share = hw_take(&a, (size_t)(wk.count + 1) * sizeof(double));
-            if (a.failed)
-                return HW_FAIL;
-            for (size_t i = 0; i < n; i++)
-                mask[i] = map[i] > 0;
-            hw_kernel_cover(wk.pixels, wk.ends, wk.count, mask, mw, share);
-            for (int i = 0; i < wk.count; i++)
-                ctx->boxes[d->words.id[i]].cover[r] = share[i];
+            /* share of each word kernel on the channel, kept in cover[r] of its box (an exact count over n) */
+            for (int i = 0; i < wk.count; i++) {
+                const int32_t b = i ? wk.ends[i - 1] : 0, e = wk.ends[i];
+                int64_t on = 0;
+                for (int32_t j = b; j < e; j++)
+                    on += hw_maps_bit(m, HW_MS_LINE + r, (int)wk.pixels[2 * (size_t)j], (int)wk.pixels[2 * (size_t)j + 1]);
+                ctx->boxes[d->words.id[i]].cover[r] = (double)on / (double)(e - b);
+            }
         }
     }
     return 0;
@@ -378,12 +333,19 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     /* the network */
     d->mh = height / 2;
     d->mw = width / 2;
-    float *maps = hw_take(&ctx->search, (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float));
+    /* the store of the maps the decoding reads, then the float maps of the network on top of it, given back once
+       their rows are in the store */
+    hw_maps *store = hw_maps_new(&ctx->search, ctx, d->mh, d->mw, HW_MAPS_CAPACITY(d->mh, d->mw));
+    const size_t maps_size = (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float);
+    float *maps = store ? hw_take(&ctx->search, maps_size) : NULL;
     hw_arena b = hw_scratch(ctx);
     void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
     if (!maps || !nwork)
         return HW_FAIL;
     hw_detector_maps(e->detector, canvas, nwork, maps);
+#if defined(HW8_BENCH)
+    hw8_bench_height_mul(maps, e->channels[HW_CH_HEIGHT], (size_t)d->mh * d->mw);
+#endif
     if (e->height_factor > 0 && e->height_factor != 1.0) {
         /* the height map brought to the scale of the reference: product in float32, the factor rounded
            to float32 */
@@ -392,7 +354,16 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         for (int i = 0; i < d->mh * d->mw; i++)
             hm[i] = hm[i] * f;
     }
-    d->maps = maps;
+    for (int y = 0; y < d->mh; y++)
+        for (int c = 0; c < HW_DETECTOR_OUTPUTS; c++)
+            hw_maps_row(store, y, c, maps + ((size_t)c * d->mh + y) * d->mw);
+    hw_give_back(&ctx->search, maps, maps_size);
+#ifdef HW_MAP_STATS
+    fprintf(stderr, "MAPSTORE %d %d %d\n", d->mh, d->mw, store->used);
+#endif
+    if (store->overflow)
+        return HW_FAIL;
+    d->maps = store;
     d->s = s;
     d->ox = ox;
     d->oy = oy;
@@ -775,10 +746,9 @@ void hw_fill_polygon(const double *quad, int count, int w, int h, uint8_t *m)
     }
 }
 
-/* highest probability of a logit map (h x w) on the central band of the box (0.3 heights each side of its center
-   line); 0 if the band covers no pixel */
-int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double *out)
+int hw_band_written(hw_ctx *ctx, const hw_det *d, int box)
 {
+    const int w = d->mw, h = d->mh;
     hw_arena a = hw_scratch(ctx);
     uint8_t *m = hw_take(&a, (size_t)w * h);
     if (!m)
@@ -787,18 +757,11 @@ int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double 
     double q[8];
     hw_box_quad(&ctx->boxes[box], band, q);
     hw_fill_polygon(q, 4, w, h, m);
-    int any = 0;
-    float best = 0;
-    for (size_t i = 0; i < (size_t)w * h; i++)
-        if (m[i] && (!any || logits[i] > best))
-            best = logits[i], any = 1;
-    if (!any) {
-        *out = 0.0;
-        return 0;
-    }
-    float p;
-    hw_sigmoid_f(&best, 1, &p);   /* the sigmoid is monotonic: its highest value is that of the highest logit */
-    *out = (double)p;
+    /* the sigmoid is monotonic: the highest probability of the band reaches `written` if one of its pixels does */
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (m[(size_t)y * w + x] && hw_maps_bit(d->maps, HW_MS_WRITTEN, y, x))
+                return 1;
     return 0;
 }
 

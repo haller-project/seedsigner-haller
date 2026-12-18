@@ -8,7 +8,7 @@
 CFLAGS = -O3 -funroll-loops -ffp-contract=off -std=c99 -Wall -Wextra -fPIC $(CFLAGS_ARCH)
 
 MATH_SOURCES = hw_math.c hw_exp.c hw_log.c hw_hypot.c hw_atan2.c hw_sin.c hw_cos.c
-SOURCES = haller.c handwriting.c harness.c hw_read.c hw_search.c hw_layout.c hw_numbers.c hw_find.c hw_words.c \
+SOURCES = haller.c handwriting.c harness.c hw_read.c hw_search.c hw_maps.c hw_layout.c hw_numbers.c hw_find.c hw_words.c \
 	hw_reading.c hw_bip39.c hw_verify.c hw_seed.c hw_settings_default.c $(MATH_SOURCES) $(EXTRA_SOURCES)
 HEADERS = haller.h haller_internal.h handwriting.h harness.h hw_base.h hw_read.h hw_settings.h hw_math.h hw_u128.h \
 	hw_tint.h

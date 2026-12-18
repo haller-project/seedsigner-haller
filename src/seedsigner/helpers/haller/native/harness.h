@@ -194,6 +194,9 @@ int hw_analysis_options(void *state, int k, int count, int32_t *ids, double *pro
  * an invalid argument (no pixel, pixel outside the maps, too small a work). work: hw_box_work_size(n) bytes.
  */
 size_t hw_box_work_size(int n);
+/* hw_box_init on the values of the float32 maps at the n pixels, gathered in pixel order (the same results) */
+int hw_box_init_f(const int64_t *pixels, int n, const float *probability, const float *height, double ux, double uy,
+                  double height_scale, void *work, size_t work_size, double *out);
 int hw_box_init(const int64_t *pixels, int n, const void *probability, int probability_double, const void *height,
                 int height_double, int map_h, int map_w, double ux, double uy, double height_scale,
                 void *work, size_t work_size, double *out);
@@ -320,7 +323,28 @@ void hw_kernel_cover(const intptr_t *pixels, const int32_t *ends, int count, con
 void hw_card_centers(const intptr_t *pixels, const int32_t *ends, int count, double *out);
 int hw_card_of(double x, double y, int count, const double *centers, const int32_t *labels, const uint8_t *card_area,
                int h, int w, double shrink);
-double hw_link_score(const float *link, int h, int w, double ax, double ay, double bx, double by,
+/* the link map as stored by the detection: float32, or with HW_LINK_Q 8-bit codes of step 1 / HW_LINK_Q */
+#ifdef HW_LINK_Q
+typedef int8_t hw_link_t;
+static inline hw_link_t hw_link_store(float v)
+{
+    const float q = v * (float)HW_LINK_Q;
+    const float r = q < -128.0f ? -128.0f : q > 127.0f ? 127.0f : q;
+    const float f = (float)(int)r, d = r - f;   /* half to even, toward zero first */
+    int k = (int)f;
+    if (d > 0.5f || (d == 0.5f && (k & 1)))
+        k++;
+    else if (d < -0.5f || (d == -0.5f && (k & 1)))
+        k--;
+    return (hw_link_t)k;
+}
+static inline float hw_link_load(hw_link_t q) { return (float)q / (float)HW_LINK_Q; }
+#else
+typedef float hw_link_t;
+static inline hw_link_t hw_link_store(float v) { return v; }
+static inline float hw_link_load(hw_link_t q) { return q; }
+#endif
+double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, double bx, double by,
                      void *work);
 
 /*
@@ -334,7 +358,7 @@ double hw_link_score(const float *link, int h, int w, double ax, double ay, doub
  *   tmp: nn values.
  */
 int hw_numbers_before(const double *lines, int nl, const double *numbers, int nn, double same_line);
-int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const float *link, int h, int w,
+int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_t *link, int h, int w,
                     int link_channel, double link_threshold, double number_gap, double same_line,
                     int32_t *out, void *work, size_t work_size);
 int hw_split_at_numbers(const double *words, const int64_t *pixels, int nw, const double *numbers, int nn,

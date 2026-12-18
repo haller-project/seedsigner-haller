@@ -7,15 +7,14 @@
 #include "hw_inject.h"
 
 /* The detection of the photo of the context made from `maps` (HW_DETECTOR_OUTPUTS x 192 x 144, copied), as if the
- * network had computed them on the whole photo. Returns 0, or HW_FAIL. */
+ * network had computed them on the whole photo (kept in a store of the maps, hw_maps.c). Returns 0, or HW_FAIL. */
 int hw_inject_maps(hw_ctx *ctx, const float *maps)
 {
     hw_det *d = hw_take(&ctx->search, sizeof(hw_det));
     const int mh = HW_DETECTOR_HEIGHT / 2, mw = HW_DETECTOR_WIDTH / 2;
-    float *copy = hw_take(&ctx->search, (size_t)HW_DETECTOR_OUTPUTS * mh * mw * sizeof(float));
-    if (!d || !copy || ctx->pw <= 0 || ctx->ph <= 0)
+    hw_maps *store = d ? hw_maps_new(&ctx->search, ctx, mh, mw, HW_MAPS_CAPACITY(mh, mw)) : NULL;
+    if (!d || !store || ctx->pw <= 0 || ctx->ph <= 0)
         return HW_FAIL;
-    memcpy(copy, maps, (size_t)HW_DETECTOR_OUTPUTS * mh * mw * sizeof(float));
     memset(d, 0, sizeof *d);
     const double sw = (double)HW_DETECTOR_WIDTH / ctx->pw, sh = (double)HW_DETECTOR_HEIGHT / ctx->ph;
     const double s = sw < sh ? sw : sh;
@@ -32,7 +31,12 @@ int hw_inject_maps(hw_ctx *ctx, const float *maps)
     }
     d->mh = mh;
     d->mw = mw;
-    d->maps = copy;
+    for (int y = 0; y < mh; y++)
+        for (int c = 0; c < HW_DETECTOR_OUTPUTS; c++)
+            hw_maps_row(store, y, c, maps + ((size_t)c * mh + y) * mw);
+    if (store->overflow)
+        return HW_FAIL;
+    d->maps = store;
     d->s = s;
     d->ox = ox;
     d->oy = oy;

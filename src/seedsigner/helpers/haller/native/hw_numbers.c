@@ -39,8 +39,7 @@ int hw_link_numbers_boxes(hw_ctx *ctx, const hw_det *d, const hw_ids *lines, con
     int32_t *out = hw_take(&ctx->search, (size_t)2 * ((size_t)lines->n * numbers->n + 1) * sizeof(int32_t));
     if (!l || !n || !work || !out)
         return HW_FAIL;
-    const size_t m = (size_t)d->mh * d->mw;
-    const int count = hw_link_numbers(l, lines->n, n, numbers->n, d->maps + (size_t)ctx->e->channels[HW_CH_LINK] * m,
+    const int count = hw_link_numbers(l, lines->n, n, numbers->n, d->maps->link,
                                       d->mh, d->mw, s->link_channel, s->link_threshold, s->number_gap, s->same_line, out, work, size);
     if (count < 0)
         return HW_FAIL;
@@ -628,8 +627,6 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
     slot *slots = hw_take(A, (size_t)(nn + 1) * sizeof(slot));
     if (!slots)
         return HW_FAIL;
-    const size_t msize = (size_t)d->mh * d->mw;
-    const float *word_map = d->maps + (size_t)ctx->e->channels[HW_CH_WORD] * msize;
     int count = 0;
     for (int j = 0; j < nn; j++) {
         const hw_obox *n = &ctx->boxes[flat[j]];
@@ -658,11 +655,11 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
             const double end = fol[j] - 0.5 * n->h, len = b->a0 + s->slot_length * n->h;
             b->a1 = len < end ? len : end;
             b->h = 1.2 * n->h;
-            double p;
-            if (hw_band_max(ctx, word_map, d->mh, d->mw, box, &p))
+            const int written = hw_band_written(ctx, d, box);
+            if (written < 0)
                 return HW_FAIL;
             sl->box = box;
-            sl->filled = p >= s->written;
+            sl->filled = written;
         }
         count += sl->filled;
     }

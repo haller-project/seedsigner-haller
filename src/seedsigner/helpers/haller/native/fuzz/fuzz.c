@@ -382,6 +382,35 @@ static void run(input *in)
     int32_t *ends = malloc(sizeof(int32_t) * (n + 2));
     intptr_t *pixels = malloc(sizeof(intptr_t) * 2 * n);
     const int count = hw_component_pixels(mask, h, w, labels, work, pixels, ends);
+    /* the components of the store of the maps (runs) are those of hw_component_pixels, pixel for pixel */
+    {
+        hw_maps m;
+        memset(&m, 0, sizeof m);
+        m.mh = h;
+        m.mw = w;
+        m.wpr = (w + 31) / 32;
+        m.mask = calloc((size_t)HW_MS_MASKS * h * m.wpr, sizeof(uint32_t));
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (mask[(size_t)y * w + x])
+                    m.mask[(size_t)y * m.wpr + (x >> 5)] |= 1u << (x & 31);
+        const size_t size = 64 * n + 4096;
+        void *buffer = malloc(size);
+        hw_arena a = hw_arena_of(buffer, size);
+        intptr_t *px;
+        int32_t *en;
+        const int c2 = hw_maps_components(&m, 0, 1, &a, &a, &px, &en);
+        if (c2 != count)
+            abort();
+        for (int k = 0; k < count; k++)
+            if (en[k] != ends[k + 1])
+                abort();
+        for (int i = 0; count && i < 2 * ends[count]; i++)
+            if (px[i] != pixels[i])
+                abort();
+        free(buffer);
+        free(m.mask);
+    }
     double *mwork = malloc(sizeof(double) * 3 * (n + 1)), moments[3];
     for (int k = 1; k <= count; k++)
         hw_principal_moments(pixels + 2 * (size_t)ends[k - 1], ends[k] - ends[k - 1], mwork,

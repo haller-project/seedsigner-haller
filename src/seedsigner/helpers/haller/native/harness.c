@@ -1712,6 +1712,39 @@ int hw_box_init(const int64_t *pixels, int n, const void *probability, int proba
 }
 
 
+int hw_box_init_f(const int64_t *pixels, int n, const float *probability, const float *height, double ux, double uy,
+                  double height_scale, void *work, size_t work_size, double *out)
+{
+    if (n < 1 || work_size < hw_box_work_size(n))
+        return -1;
+    double *across = work, *buffer = across + n;
+    double lo = 0.0, hi = 0.0;
+    for (int i = 0; i < n; i++) {
+        const double y = (double)pixels[2 * i] + 0.5, x = (double)pixels[2 * i + 1] + 0.5;
+        const double along = x * ux + y * uy;
+        across[i] = -x * uy + y * ux;
+        if (i == 0 || along < lo || along != along)
+            lo = lo != lo ? lo : along;
+        if (i == 0 || along > hi || along != along)
+            hi = hi != hi ? hi : along;
+    }
+    float *f = (float *)buffer, m;
+    for (int i = 0; i < n; i++)
+        f[i] = height[i];
+    const double median = hw_median_f_np(f, n, f + n, &m) ? 0.0 / 0.0 : (double)m;
+    const double scaled = median * height_scale, h = scaled > 1.0 ? scaled : 1.0;
+    for (int i = 0; i < n; i++)
+        f[i] = probability[i];
+    const double score = (double)(float)((double)hw_sum_f_np(f, n) / (double)n);
+    out[0] = h;
+    out[1] = lo - 0.5 - 0.25 * h;
+    out[2] = hi + 0.5 + 0.25 * h;
+    out[3] = hw_mean_np(across, n);
+    out[4] = score;
+    return 0;
+}
+
+
 /* ---------- connected components and sigmoid ---------- */
 
 int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work, intptr_t *pixels,
@@ -2429,7 +2462,7 @@ int hw_card_of(double x, double y, int count, const double *centers, const int32
     return -1;
 }
 
-double hw_link_score(const float *link, int h, int w, double ax, double ay, double bx, double by,
+double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, double bx, double by,
                      void *work)
 {
     int ok;
@@ -2447,7 +2480,7 @@ double hw_link_score(const float *link, int h, int w, double ax, double ay, doub
         int okx, oky, ix = py_int(px, &okx), iy = py_int(py, &oky);
         ix = !okx ? (px < 0 ? 0 : w - 1) : ix < 0 ? 0 : ix > w - 1 ? w - 1 : ix;
         iy = !oky ? (py < 0 ? 0 : h - 1) : iy < 0 ? 0 : iy > h - 1 ? h - 1 : iy;
-        values[i] = link[(size_t)iy * w + ix];
+        values[i] = hw_link_load(link[(size_t)iy * w + ix]);
     }
     hw_sigmoid_f(values, (size_t)n, values);
     return (double)(float)((double)hw_sum_f_np(values, (size_t)n) / (double)n);
@@ -2502,7 +2535,7 @@ static int nb_cmp_pair(const void *pa, const void *pb, const void *context)
     return a->j < b->j ? -1 : a->j > b->j;
 }
 
-int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const float *link, int h, int w,
+int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_t *link, int h, int w,
                     int link_channel, double link_threshold, double number_gap, double same_line,
                     int32_t *out, void *work, size_t work_size)
 {

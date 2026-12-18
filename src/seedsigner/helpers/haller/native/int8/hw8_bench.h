@@ -2,7 +2,10 @@
  * the replacement is off (the engine then runs its own network). */
 #ifndef HW8_BENCH_H
 #define HW8_BENCH_H
+#include <stddef.h>
 #include <stdint.h>
 int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *out);
+/* the student's height map (map `channel` of n values) times HW8_HEIGHT_MUL; 0 when off */
+int hw8_bench_height_mul(float *maps, int channel, size_t n);
 int hw8_bench_reader_logits(const uint8_t *img, int width, float *out);   /* returns the frames */
 #endif

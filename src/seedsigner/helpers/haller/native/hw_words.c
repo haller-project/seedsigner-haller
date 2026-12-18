@@ -83,7 +83,7 @@ static hw_ids found_words(hw_ctx *ctx, const hw_det *d)
 
 static int card_of(const hw_ctx *ctx, const hw_det *d, double x, double y)
 {
-    return hw_card_of(x, y, d->cards, d->card_centers, d->labels, d->card_area, d->mh, d->mw, ctx->s->kernel_shrink);
+    return hw_det_card_of(d, x, y, ctx->s->kernel_shrink);
 }
 
 static hw_ids flatten(hw_ctx *ctx, const hw_cols *c)
@@ -101,21 +101,23 @@ static hw_ids flatten(hw_ctx *ctx, const hw_cols *c)
 static int too_small(hw_ctx *ctx, const hw_det *d)
 {
     const hw_settings *s = ctx->s;
-    const size_t n = (size_t)d->mh * d->mw;
-    const float *word = d->maps + (size_t)ctx->e->channels[HW_CH_WORD] * n;
-    const float *height = d->maps + (size_t)ctx->e->channels[HW_CH_HEIGHT] * n;
-    hw_arena a = hw_scratch(ctx);
-    float *p = hw_take(&a, n * sizeof(float)), *h = hw_take(&a, n * sizeof(float)), *work = hw_take(&a, n * sizeof(float));
-    if (a.failed)
-        return HW_FAIL;
-    hw_sigmoid_f(word, n, p);
-    const float least = (float)s->small_word_probability;
+    const hw_maps *mp = d->maps;
     size_t m = 0;
-    for (size_t i = 0; i < n; i++)
-        if (p[i] >= least)
-            h[m++] = height[i];
+    for (int y = 0; y < d->mh; y++)
+        for (int x = 0; x < d->mw; x++)
+            m += (size_t)hw_maps_bit(mp, HW_MS_SMALL, y, x);
     if ((double)m < s->small_pixels)
         return 0;
+    /* the heights where the word probability reaches small_word_probability */
+    hw_arena a = hw_scratch(ctx);
+    float *h = hw_take(&a, (m + 1) * sizeof(float)), *work = hw_take(&a, (m + 1) * sizeof(float));
+    if (a.failed)
+        return HW_FAIL;
+    size_t k = 0;
+    for (int y = 0; y < d->mh; y++)
+        for (int x = 0; x < d->mw; x++)
+            if (hw_maps_bit(mp, HW_MS_SMALL, y, x))
+                h[k++] = hw_maps_value(mp, HW_MV_HEIGHT, y, x);
     float median;
     if (hw_median_f_np(h, m, work, &median))
         return 0;
@@ -125,7 +127,6 @@ static int too_small(hw_ctx *ctx, const hw_det *d)
 /* the sides of the photo (indices of frame) touched by the card; returns their count */
 static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
 {
-    const size_t n = (size_t)d->mh * d->mw;
     const intptr_t *p = d->card_pixels + 2 * (size_t)(card ? d->card_ends[card - 1] : 0);
     const int np = d->card_ends[card] - (card ? d->card_ends[card - 1] : 0);
     intptr_t ymin = p[0], ymax = p[0], xmin = p[1], xmax = p[1];
@@ -137,23 +138,23 @@ static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
     }
     /* the component of the card area holding this card kernel and no other */
     hw_arena a = hw_scratch(ctx);
-    int32_t *labels = hw_take(&a, n * sizeof(int32_t)), *work = hw_take(&a, (n + 1) * sizeof(int32_t));
-    intptr_t *px = hw_take(&a, 2 * n * sizeof(intptr_t));
-    int32_t *ends = hw_take(&a, (n + 2) * sizeof(int32_t));
-    if (a.failed)
+    intptr_t *px;
+    int32_t *ends;
+    const int count = hw_maps_components(d->maps, HW_MS_CARD, 1, &a, &a, &px, &ends);
+    if (count < 0)
         return HW_FAIL;
-    const int count = hw_component_pixels(d->card_area, d->mh, d->mw, labels, work, px, ends);
     for (int k = 0; k < count; k++) {
         int only = 1, any = 0;
-        for (int i = ends[k]; i < ends[k + 1] && only; i++) {
-            const int l = d->labels[(size_t)px[2 * (size_t)i] * d->mw + px[2 * (size_t)i + 1]];
+        const int b = k ? ends[k - 1] : 0;
+        for (int i = b; i < ends[k] && only; i++) {
+            const int l = hw_card_label(d, (int)px[2 * (size_t)i], (int)px[2 * (size_t)i + 1]);
             if (l && l != card + 1)
                 only = 0;
             if (l == card + 1)
                 any = 1;
         }
         if (only && any) {
-            for (int i = ends[k]; i < ends[k + 1]; i++) {
+            for (int i = b; i < ends[k]; i++) {
                 const intptr_t y = px[2 * (size_t)i], x = px[2 * (size_t)i + 1];
                 if (y < ymin) ymin = y;
                 if (y > ymax) ymax = y;
@@ -176,7 +177,7 @@ static int on_card(const hw_ctx *ctx, const hw_det *d, double x, double y, int c
     if (card_of(ctx, d, x, y) == card)
         return 1;
     const int xi = (int)x, yi = (int)y;
-    return 0 <= yi && yi < d->mh && 0 <= xi && xi < d->mw && d->card_area[(size_t)yi * d->mw + xi]
+    return 0 <= yi && yi < d->mh && 0 <= xi && xi < d->mw && hw_maps_bit(d->maps, HW_MS_CARD, yi, xi)
            && (card_of(ctx, d, x, y) == card || card_of(ctx, d, x, y) == -1);
 }
 
@@ -1330,8 +1331,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
             return HW_FAIL;
         for (int k = 0; k < count; k++)
             values[k] = 0;
-        const size_t msize = (size_t)d->mh * d->mw;
-        const float *link = d->maps + (size_t)ctx->e->channels[HW_CH_LINK] * msize;
+        const hw_link_t *link = d->maps->link;
         for (int i = 0; i < nr.nread; i++) {
             const int k = nr.order_read[i];
             const double *p = nr.read[k];

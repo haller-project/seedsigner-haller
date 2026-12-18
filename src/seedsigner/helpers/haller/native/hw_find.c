@@ -697,8 +697,7 @@ int hw_in_document(const hw_ctx *ctx, const hw_det *d, double x, double y, int g
 {
     if (g == ctx->s->all)
         return 1;
-    const int card = hw_card_of(x, y, d->cards, d->card_centers, d->labels, d->card_area, d->mh, d->mw,
-                                ctx->s->kernel_shrink);
+    const int card = hw_det_card_of(d, x, y, ctx->s->kernel_shrink);
     return card == g || card == -1;
 }
 

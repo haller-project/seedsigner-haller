@@ -6,6 +6,10 @@
  *   HW8_NETS    "det", "rdr" or "det,rdr" (default): the networks replaced
  *   HW8_SHIFT   "dx,dy": the second capture of the detector moved by (dx, dy) pixels against the first, borders
  *               repeated (simulates a page that moved between the two captures); default "0,0"
+ *   HW8_STUDENT path of an int8 student detector blob (hw8_ref.py pack-student, or widened): the detector replaced
+ *               by the student, its quarter-resolution maps upsampled by 2 (hw8_upsample2)
+ *   HW8_HEIGHT_MUL  factor of the student's height map (float32 product), applied before the engine's own height
+ *               factor; default 1
  */
 #include "hw8.h"
 #include "hw8_bench.h"
@@ -14,7 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int loaded, use_det, use_rdr, shift_x, shift_y;
+static int loaded, use_det, use_rdr, shift_x, shift_y, use_student;
+static hw8_student student;
+static float height_mul = 1.0f;
 static hw8_detector det;
 static hw8_reader rdr;
 static void *det_work;
@@ -25,6 +31,29 @@ static void load(void)
     if (loaded)
         return;
     loaded = 1;
+    const char *sp = getenv("HW8_STUDENT");
+    if (sp && *sp) {
+        FILE *g = fopen(sp, "rb");
+        long m = 0;
+        void *sb = NULL;
+        if (g) {
+            fseek(g, 0, SEEK_END);
+            m = ftell(g);
+            fseek(g, 0, SEEK_SET);
+            sb = malloc((size_t)m);
+            if (sb && fread(sb, 1, (size_t)m, g) != (size_t)m)
+                sb = NULL;
+            fclose(g);
+        }
+        if (!sb || hw8_open_student(sb, (size_t)m, &student)) {
+            fprintf(stderr, "hw8_bench: %s is not a student blob\n", sp);
+            exit(2);
+        }
+        use_student = 1;
+        const char *hm = getenv("HW8_HEIGHT_MUL");
+        if (hm && *hm)
+            height_mul = (float)atof(hm);
+    }
     const char *path = getenv("HW8_MODEL");
     if (!path || !*path)
         return;
@@ -83,9 +112,39 @@ static void bench_maps(void *ctx, int row, int channel, const float *values)
     memcpy(c->out + ((size_t)channel * c->mh + row) * c->mw, values, sizeof(float) * (size_t)c->mw);
 }
 
+/* the student's maps at a quarter of the input, upsampled into the engine's maps at half of it */
+static int student_maps(const uint8_t *img, int height, int width, float *out)
+{
+    const size_t n = hw8_student_work_size(&student, height, width, NULL);
+    const int qh = height / 4, qw = width / 4;
+    float *quarter = malloc((size_t)HW8_DETECTOR_OUTPUTS * qh * qw * sizeof(float));
+    void *work = malloc(n ? n : 1);
+    bench_ctx c = {img, width, height, qw, qh, quarter};
+    if (!n || !quarter || !work || hw8_student_run(&student, height, width, bench_rows, bench_maps, &c, work, n)) {
+        fprintf(stderr, "hw8_bench: student failed\n");
+        exit(2);
+    }
+    for (int o = 0; o < HW8_DETECTOR_OUTPUTS; o++)
+        hw8_upsample2(quarter + (size_t)o * qh * qw, qh, qw, out + (size_t)o * (height / 2) * (width / 2));
+    free(quarter);
+    free(work);
+    return 1;
+}
+
+int hw8_bench_height_mul(float *maps, int channel, size_t n)
+{
+    if (!use_student || height_mul == 1.0f)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        maps[(size_t)channel * n + i] = maps[(size_t)channel * n + i] * height_mul;
+    return 1;
+}
+
 int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *out)
 {
     load();
+    if (use_student)
+        return student_maps(img, height, width, out);
     if (!use_det)
         return 0;
     const size_t n = hw8_detector_work_size(&det, height, width, NULL);

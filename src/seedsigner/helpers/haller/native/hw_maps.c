@@ -1,0 +1,327 @@
+/* The output maps of the detector kept in the form the decoding reads, filled row by row (hw_maps_row) as the
+ * detector produces them: bit masks, the probabilities and heights at the pixels the decoding reads, the link map.
+ * The decoding gives the same results as on the whole float maps (same values, same order). */
+#include "hw_read.h"
+
+static int words_per_row(int mw) { return (mw + 31) / 32; }
+
+size_t hw_maps_size(int mh, int mw, int capacity)
+{
+    const size_t wpr = (size_t)words_per_row(mw);
+    size_t n = 0;
+    n += (sizeof(hw_maps) + 7) & ~(size_t)7;
+    n += ((size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t) + 7) & ~(size_t)7;
+    n += ((size_t)HW_MV_LISTS * mh * sizeof(int32_t) + 7) & ~(size_t)7;
+    n += ((size_t)capacity * sizeof(float) + 7) & ~(size_t)7;
+    n += ((size_t)mh * mw * sizeof(hw_link_t) + 7) & ~(size_t)7;
+    n += ((size_t)HW_DETECTOR_OUTPUTS * mw * sizeof(float) + 7) & ~(size_t)7;
+    return n;
+}
+
+hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacity)
+{
+    const int wpr = words_per_row(mw);
+    hw_maps *m = hw_take(a, sizeof(hw_maps));
+    if (!m)
+        return NULL;
+    memset(m, 0, sizeof *m);
+    m->mh = mh;
+    m->mw = mw;
+    m->wpr = wpr;
+    for (int i = 0; i < 9; i++)
+        m->channels[i] = ctx->e->channels[i];
+    m->written = (float)ctx->s->written;
+    m->small = (float)ctx->s->small_word_probability;
+    m->mask = hw_take(a, (size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t));
+    m->start = hw_take(a, (size_t)HW_MV_LISTS * mh * sizeof(int32_t));
+    m->values = hw_take(a, (size_t)capacity * sizeof(float));
+    m->link = hw_take(a, (size_t)mh * mw * sizeof(hw_link_t));
+    m->row = hw_take(a, (size_t)HW_DETECTOR_OUTPUTS * mw * sizeof(float));
+    if (a->failed)
+        return NULL;
+    memset(m->mask, 0, (size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t));
+    m->capacity = capacity;
+    return m;
+}
+
+static inline uint32_t *mask_row(const hw_maps *m, int k, int y)
+{
+    return m->mask + ((size_t)k * m->mh + y) * m->wpr;
+}
+
+int hw_maps_bit(const hw_maps *m, int k, int y, int x)
+{
+    return (int)((mask_row(m, k, y)[x >> 5] >> (x & 31)) & 1u);
+}
+
+/* number of set bits of row y of mask k before column x */
+static int bits_before(const hw_maps *m, int k, int y, int x)
+{
+    const uint32_t *r = mask_row(m, k, y);
+    int n = 0;
+    for (int i = 0; i < (x >> 5); i++)
+        n += __builtin_popcount(r[i]);
+    if (x & 31)
+        n += __builtin_popcount(r[x >> 5] & ((1u << (x & 31)) - 1u));
+    return n;
+}
+
+/* the mask of each value list */
+static int mask_of_list(int v)
+{
+    if (v == HW_MV_WORD) return HW_MS_WORD;
+    if (v == HW_MV_NUMBER) return HW_MS_NUMBER;
+    if (v == HW_MV_HEIGHT) return HW_MS_KEEP;
+    return HW_MS_LINE + (v - HW_MV_LINE);
+}
+
+float hw_maps_value(const hw_maps *m, int v, int y, int x)
+{
+    return m->values[m->start[(size_t)v * m->mh + y] + bits_before(m, mask_of_list(v), y, x)];
+}
+
+/* the map of each value list of probabilities (-1: none) */
+static int channel_of_list(const hw_maps *m, int v)
+{
+    if (v == HW_MV_WORD) return m->channels[HW_CH_WORD];
+    if (v == HW_MV_NUMBER) return m->channels[HW_CH_NUMBER];
+    return m->channels[HW_CH_FINGERPRINT + (v - HW_MV_LINE)];
+}
+
+/* the row y of all the maps is complete in m->row: masks, values, link */
+static void finish_row(hw_maps *m, int y)
+{
+    const int w = m->mw;
+    const int *ch = m->channels;
+    float *r = m->row;
+    /* masks of the maps > 0 */
+    static const int mask_roles[4] = {HW_CH_WORD, HW_CH_NUMBER, HW_CH_CARD, HW_CH_CARD_KERNEL};
+    for (int k = 0; k < 4 + HW_LINE_ROLES; k++) {
+        const int c = k < 4 ? ch[mask_roles[k]] : ch[HW_CH_FINGERPRINT + (k - 4)];
+        if (c < 0)
+            continue;
+        const float *v = r + (size_t)c * w;
+        uint32_t *bits = mask_row(m, k < 4 ? k : HW_MS_LINE + (k - 4), y);
+        for (int x = 0; x < w; x++)
+            if (v[x] > 0)
+                bits[x >> 5] |= 1u << (x & 31);
+    }
+    /* the link map */
+    const float *link = r + (size_t)ch[HW_CH_LINK] * w;
+    hw_link_t *lr = m->link + (size_t)y * w;
+    for (int x = 0; x < w; x++)
+        lr[x] = hw_link_store(link[x]);
+    /* probabilities (the logits replaced by their sigmoid, as the decoding computes it on the whole map) */
+    for (int v = HW_MV_WORD; v < HW_MV_HEIGHT; v++) {
+        const int c = channel_of_list(m, v);
+        if (c >= 0)
+            hw_sigmoid_f(r + (size_t)c * w, (size_t)w, r + (size_t)c * w);
+    }
+    /* pixels whose word probability reaches `written` and `small_word_probability`; pixels whose height is kept */
+    const float *pw = r + (size_t)ch[HW_CH_WORD] * w;
+    uint32_t *written = mask_row(m, HW_MS_WRITTEN, y), *small = mask_row(m, HW_MS_SMALL, y);
+    uint32_t *keep = mask_row(m, HW_MS_KEEP, y);
+    for (int x = 0; x < w; x++) {
+        const uint32_t bit = 1u << (x & 31);
+        if (pw[x] >= m->written)
+            written[x >> 5] |= bit;
+        if (pw[x] >= m->small)
+            small[x >> 5] |= bit;
+    }
+    for (int i = 0; i < m->wpr; i++) {
+        uint32_t k = small[i] | mask_row(m, HW_MS_WORD, y)[i] | mask_row(m, HW_MS_NUMBER, y)[i];
+        for (int l = 0; l < HW_LINE_ROLES; l++)
+            k |= mask_row(m, HW_MS_LINE + l, y)[i];
+        keep[i] = k;
+    }
+    /* the value lists of the row */
+    for (int v = 0; v < HW_MV_LISTS; v++) {
+        m->start[(size_t)v * m->mh + y] = m->used;
+        const int k = mask_of_list(v);
+        const int c = v == HW_MV_HEIGHT ? ch[HW_CH_HEIGHT] : channel_of_list(m, v);
+        if (c < 0)
+            continue;
+        const float *src = r + (size_t)c * w;
+        const uint32_t *bits = mask_row(m, k, y);
+        for (int x = 0; x < w; x++)
+            if ((bits[x >> 5] >> (x & 31)) & 1u) {
+                if (m->used < m->capacity)
+                    m->values[m->used] = src[x];
+                else
+                    m->overflow = 1;
+                m->used++;
+            }
+    }
+    if (m->used > m->peak)
+        m->peak = m->used;
+}
+
+void hw_maps_row(void *maps, int row, int channel, const float *values)
+{
+    hw_maps *m = maps;
+    if (row < 0 || row >= m->mh || channel < 0 || channel >= HW_DETECTOR_OUTPUTS)
+        return;
+    memcpy(m->row + (size_t)channel * m->mw, values, (size_t)m->mw * sizeof(float));
+    if (channel == HW_DETECTOR_OUTPUTS - 1) {
+        finish_row(m, row);
+        m->rows = row + 1;
+    }
+}
+
+/* ---------- connected components of a mask (8 neighbours), from its runs ---------- */
+
+typedef struct {
+    int32_t y, x0, x1;   /* row, first and last column */
+} run;
+
+static int32_t find(int32_t *parent, int32_t i)
+{
+    while (parent[i] != i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    return i;
+}
+
+int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
+                       intptr_t **pixels, int32_t **ends)
+{
+    const int h = m->mh, w = m->mw;
+    /* runs in raster order */
+    int nr = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (hw_maps_bit(m, k, y, x) && (x == 0 || !hw_maps_bit(m, k, y, x - 1)))
+                nr++;
+    run *runs = hw_take(scratch, (size_t)(nr + 1) * sizeof(run));
+    int32_t *parent = hw_take(scratch, (size_t)(nr + 1) * sizeof(int32_t));
+    int32_t *row_first = hw_take(scratch, (size_t)(h + 1) * sizeof(int32_t));
+    if (!runs || !parent || !row_first)
+        return -1;
+    nr = 0;
+    for (int y = 0; y < h; y++) {
+        row_first[y] = nr;
+        for (int x = 0; x < w; x++)
+            if (hw_maps_bit(m, k, y, x) && (x == 0 || !hw_maps_bit(m, k, y, x - 1))) {
+                int e = x;
+                while (e + 1 < w && hw_maps_bit(m, k, y, e + 1))
+                    e++;
+                runs[nr].y = y, runs[nr].x0 = x, runs[nr].x1 = e;
+                parent[nr] = nr;
+                nr++;
+            }
+    }
+    row_first[h] = nr;
+    /* union of the runs touching a run of the row above (8 neighbours: columns overlapping within one) */
+    for (int y = 1; y < h; y++) {
+        int q = row_first[y - 1];
+        for (int i = row_first[y]; i < row_first[y + 1]; i++) {
+            while (q < row_first[y] && runs[q].x1 < runs[i].x0 - 1)
+                q++;
+            for (int j = q; j < row_first[y] && runs[j].x0 <= runs[i].x1 + 1; j++) {
+                const int32_t a = find(parent, i), b = find(parent, j);
+                if (a != b)
+                    parent[a > b ? a : b] = a < b ? a : b;
+            }
+        }
+    }
+    /* components numbered by their first run in raster order (the order of their first pixel); sizes */
+    int32_t *label = hw_take(scratch, (size_t)(nr + 1) * sizeof(int32_t));
+    int32_t *size = hw_take(scratch, (size_t)(nr + 1) * sizeof(int32_t));
+    if (!label || !size)
+        return -1;
+    int count = 0;
+    for (int i = 0; i < nr; i++) {
+        const int32_t r = find(parent, i);
+        if (r == i)
+            label[i] = count, size[count++] = 0;
+        label[i] = label[r];
+        size[label[i]] += runs[i].x1 - runs[i].x0 + 1;
+    }
+    /* kept components (at least `least` pixels), renumbered; their pixels one after the other in raster order */
+    int32_t *kept = hw_take(scratch, (size_t)(count + 1) * sizeof(int32_t));
+    int32_t *at = hw_take(scratch, (size_t)(count + 1) * sizeof(int32_t));
+    if (!kept || !at)
+        return -1;
+    int nk = 0, total = 0;
+    for (int c = 0; c < count; c++) {
+        kept[c] = size[c] >= least ? nk++ : -1;
+        if (kept[c] >= 0)
+            at[c] = total, total += size[c];
+    }
+    intptr_t *px = hw_take(out_arena, (size_t)(2 * total + 2) * sizeof(intptr_t));
+    int32_t *en = hw_take(out_arena, (size_t)(nk + 1) * sizeof(int32_t));
+    if (!px || !en)
+        return -1;
+    for (int c = 0; c < count; c++)
+        if (kept[c] >= 0)
+            en[kept[c]] = at[c] + size[c];
+    for (int i = 0; i < nr; i++) {
+        const int c = label[i];
+        if (kept[c] < 0)
+            continue;
+        for (int x = runs[i].x0; x <= runs[i].x1; x++) {
+            px[2 * (size_t)at[c]] = runs[i].y;
+            px[2 * (size_t)at[c] + 1] = x;
+            at[c]++;
+        }
+    }
+    *pixels = px;
+    *ends = en;
+    return nk;
+}
+
+/* ---------- the card kernels of a detection ---------- */
+
+int hw_card_label(const hw_det *d, int y, int x)
+{
+    const intptr_t key = (intptr_t)y * d->mw + x;
+    for (int k = 0; k < d->cards; k++) {
+        int lo = k ? d->card_ends[k - 1] : 0, hi = d->card_ends[k] - 1;   /* pixels in raster order */
+        while (lo <= hi) {
+            const int mid = lo + (hi - lo) / 2;
+            const intptr_t v = d->card_pixels[2 * (size_t)mid] * d->mw + d->card_pixels[2 * (size_t)mid + 1];
+            if (v == key)
+                return k + 1;
+            if (v < key)
+                lo = mid + 1;
+            else
+                hi = mid - 1;
+        }
+    }
+    return 0;
+}
+
+/* a finite double within the range of int32 truncated toward zero; 0 with *ok = 0 beyond (or for a NaN) */
+static int py_int(double v, int *ok)
+{
+    *ok = v > -2147483648.0 && v < 2147483648.0;
+    return *ok ? (int)v : 0;
+}
+
+int hw_det_card_of(const hw_det *d, double x, double y, double shrink)
+{
+    const int h = d->mh, w = d->mw, count = d->cards;
+    const double *centers = d->card_centers;
+    for (int i = 0; i < count; i++) {
+        const double cx = centers[2 * i] + 0.5, cy = centers[2 * i + 1] + 0.5;
+        const double u = cx + shrink * (x - cx), v = cy + shrink * (y - cy);
+        int ou, ov;
+        const int iu = py_int(u, &ou), iv = py_int(v, &ov);
+        if (ou && ov && 0 <= iv && iv < h && 0 <= iu && iu < w && hw_card_label(d, iv, iu) == i + 1)
+            return i;
+    }
+    int ox, oy;
+    const int ix = py_int(x, &ox), iy = py_int(y, &oy);
+    if (count && ox && oy && 0 <= iy && iy < h && 0 <= ix && ix < w && hw_maps_bit(d->maps, HW_MS_CARD, iy, ix)) {
+        int best = 0;
+        double best_d = 0.0;
+        for (int i = 0; i < count; i++) {
+            const double dd = hw_hypot(x - centers[2 * i] - 0.5, y - centers[2 * i + 1] - 0.5);
+            if (i == 0 || dd < best_d)
+                best = i, best_d = dd;
+        }
+        return best;
+    }
+    return -1;
+}

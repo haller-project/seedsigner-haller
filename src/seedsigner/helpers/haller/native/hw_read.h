@@ -55,8 +55,29 @@ typedef struct {
     int n;
 } hw_ids;
 
+/* The output maps of a detection in the form the decoding reads them (hw_maps.c), filled row by row:
+   masks (mh x wpr 32-bit words each): maps > 0 (word, number, card, card kernel, each line channel), word probability
+   >= written, >= small_word_probability, pixels whose height is kept (any of these but the card ones); value lists
+   (row after row, in the pool `values`): the probabilities of the word, number and line maps where their mask is set,
+   the height map where KEEP is set; the link map whole (hw_link_t). */
+enum { HW_MS_WORD, HW_MS_NUMBER, HW_MS_CARD, HW_MS_CARD_KERNEL, HW_MS_LINE,
+       HW_MS_WRITTEN = HW_MS_LINE + HW_LINE_ROLES, HW_MS_SMALL, HW_MS_KEEP, HW_MS_MASKS };
+enum { HW_MV_WORD, HW_MV_NUMBER, HW_MV_LINE, HW_MV_HEIGHT = HW_MV_LINE + HW_LINE_ROLES, HW_MV_LISTS };
+typedef struct {
+    int mh, mw, wpr;
+    int channels[9];
+    float written, small;
+    uint32_t *mask;
+    int32_t *start;               /* HW_MV_LISTS x mh: first value of each list on each row */
+    float *values;
+    int capacity, used, peak, overflow;
+    hw_link_t *link;              /* mh x mw */
+    float *row;                   /* HW_DETECTOR_OUTPUTS x mw: the row being received */
+    int rows;                     /* rows complete */
+} hw_maps;
+
 typedef struct hw_det {
-    const float *maps;            /* HW_DETECTOR_OUTPUTS x mh x mw */
+    const hw_maps *maps;
     int mh, mw;
     double s;                     /* to_photo: ((2u - ox) / s + x0, (2v - oy) / s + y0) */
     int ox, oy, x0, y0;
@@ -69,8 +90,6 @@ typedef struct hw_det {
     intptr_t *card_pixels;
     int32_t *card_ends;
     double *card_centers;         /* hw_card_centers */
-    int32_t *labels;              /* mh x mw */
-    uint8_t *card_area;           /* mh x mw */
     int reassigned;
     struct hw_det *first;         /* detection on the whole photo when this one is on the document region */
 } hw_det;
@@ -489,7 +508,9 @@ double hw_median_height(hw_ctx *ctx, const hw_ids *boxes);
 int hw_touches_frame(const double *q, double w, double h, double margin);
 int hw_column_at_edge(hw_ctx *ctx, const hw_ids *lines, double w, double h);
 void hw_row_bounds(const hw_ctx *ctx, int b, const hw_ids *others, double following, double *before, double *after);
-int hw_band_max(hw_ctx *ctx, const float *logits, int h, int w, int box, double *out);
+/* 1 if a pixel of the central band of the box (0.3 heights each side of its center line) has a word probability
+   of at least `written`, else 0; < 0 on error */
+int hw_band_written(hw_ctx *ctx, const hw_det *d, int box);
 int hw_crop_reduced(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols);
 int hw_stats_background(hw_ctx *ctx, const hw_det *d, int box, double *out);
 int hw_off_sheet(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags);
@@ -553,6 +574,27 @@ void hw_fill_polygon(const double *quad, int count, int w, int h, uint8_t *m);
 
 /* The boxes and the cards of a detection from its maps (d->maps, d->mh, d->mw; the frame and the scale set). */
 int hw_det_decode(hw_ctx *ctx, hw_det *d);
+
+/* The maps of a detection (hw_maps.c). hw_maps_size: bytes of a store of mh x mw maps holding `capacity` values;
+   hw_maps_new: an empty store; hw_maps_row: row `row` of map `channel` (mw values; a row is complete when its last
+   map is given, maps given in any order before it), a hw8_maps_fn; hw_maps_bit: bit (y, x) of mask k;
+   hw_maps_value: the value of list v at (y, x) (its mask set there); hw_maps_components: the connected components
+   (8 neighbours) of mask k with at least `least` pixels, numbered by their first pixel in raster order, their (y, x)
+   pixels one after the other in raster order and their cumulated ends (without a leading 0) in out_arena, work in
+   scratch; their count or -1. hw_card_label: 1 + the card kernel of the detection holding pixel (y, x), else 0. */
+#ifndef HW_MAPS_CAPACITY   /* values a store holds: by default every value the lists can hold */
+#define HW_MAPS_CAPACITY(mh, mw) ((int)HW_MV_LISTS * (mh) * (mw))
+#endif
+size_t hw_maps_size(int mh, int mw, int capacity);
+hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacity);
+void hw_maps_row(void *maps, int row, int channel, const float *values);
+int hw_maps_bit(const hw_maps *m, int k, int y, int x);
+float hw_maps_value(const hw_maps *m, int v, int y, int x);
+int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
+                       intptr_t **pixels, int32_t **ends);
+int hw_card_label(const hw_det *d, int y, int x);
+/* hw_card_of on the cards of the detection */
+int hw_det_card_of(const hw_det *d, double x, double y, double shrink);
 
 /* The memo of the crops: the key of a crop (FNV-1a of its size and pixels), its entry if read already, else NULL.
    Also used by the fuzzing targets (tools/hw_inject.c). */

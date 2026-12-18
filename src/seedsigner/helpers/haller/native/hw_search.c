@@ -488,6 +488,9 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #endif
     if (store->overflow)
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    hw_maps_done(&ctx->search, store);
+#endif
     d->maps = store;
     d->s = s;
     d->ox = ox;

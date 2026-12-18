@@ -37,7 +37,18 @@
 #ifndef SEARCH_BYTES
 #define SEARCH_BYTES ((size_t)16 << 20)
 #endif
+#ifndef SEARCH_PER_PIXEL
 #define SEARCH_PER_PIXEL 4
+#endif
+/* the room counted by haller_memory_size for a copy of a photo whose rows are not contiguous (1); 0: the caller gives
+   contiguous rows (a photo with a stride then needs width x height more) */
+#ifndef PHOTO_COPY
+#define PHOTO_COPY 1
+#endif
+/* Board (RP2350, 480 x 360 camera rows given contiguous): with the board options (HW_LEAN_*, HW_RECUT_CROPS,
+   HW_STREAM_INPUT, HW_LEAN_GRID) no photo copy, reduction or region copy is made, so SEARCH_PER_PIXEL=0 and
+   PHOTO_COPY=0; the parts are set from the measured peaks (MEMO_BYTES a cache: time only; SCRATCH_BYTES the detection;
+   SEARCH_BYTES the objects of the photo and the box table at its end). */
 /* the analysis of the candidates kept (haller_confirm, haller_choices): the state of an analysis of 24 words of 30
    candidates, 409 KB with the default settings, and the 24 readings it is made of (16 KB) */
 #define REVIEW_BYTES ((size_t)512 << 10)
@@ -54,7 +65,7 @@ size_t haller_memory_size(int width, int height)
         return 0;
     const size_t pixels = (size_t)width * height;
     return ALIGN(sizeof(struct haller_ctx)) + MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * pixels
-           + ALIGN(pixels);
+           + (PHOTO_COPY ? ALIGN(pixels) : 0);
 }
 
 /* ---------- the weights blob ---------- */

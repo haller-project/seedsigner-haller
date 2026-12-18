@@ -478,6 +478,12 @@ typedef struct hw_fp_check {
 typedef struct {
     int n, w[HW_FP_READINGS], h[HW_FP_READINGS];
     const uint8_t *pixels[HW_FP_READINGS];
+#ifdef HW_RECUT_CROPS
+    /* a crop kept without its pixels (pixels NULL): its quad, fill and first row in the crop cut from them; the same
+       values cut the same bytes */
+    double quad[HW_FP_READINGS][8];
+    int fill[HW_FP_READINGS], top[HW_FP_READINGS];
+#endif
 } hw_line_key;
 
 /* a fingerprint check left pending, its candidates compared when the budget allows */
@@ -485,12 +491,6 @@ typedef struct {
     hw_fp_check *check;
     const hw_line_key *line;
     const hw_pool_entry *candidates[HW_POOL];
-#ifdef HW_RECUT_CROPS
-    /* a crop kept without its pixels (pixels NULL): its quad, fill and first row in the crop cut from them; the same
-       values cut the same bytes */
-    double quad[HW_FP_READINGS][8];
-    int fill[HW_FP_READINGS], top[HW_FP_READINGS];
-#endif
     int ncandidates;
     const int32_t *order;
     double min_seed_probability;
@@ -639,6 +639,11 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d);
 #endif
 size_t hw_maps_size(int mh, int mw, int capacity);
 hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacity);
+#ifdef HW_LEAN_SEARCH
+/* the store complete (every row received): its row buffer given back and its values not written, when they are the
+   last requests of the arena (nothing otherwise) */
+void hw_maps_done(hw_arena *a, hw_maps *m);
+#endif
 void hw_maps_row(void *maps, int row, int channel, const float *values);
 int hw_maps_bit(const hw_maps *m, int k, int y, int x);
 float hw_maps_value(const hw_maps *m, int v, int y, int x);

@@ -34,8 +34,14 @@ hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacit
     m->small = (float)ctx->s->small_word_probability;
     m->mask = hw_take(a, (size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t));
     m->start = hw_take(a, (size_t)HW_MV_LISTS * mh * sizeof(int32_t));
+#ifdef HW_LEAN_SEARCH
+    /* board: the values and the row last, so that hw_maps_done can give the row back and the values not written */
+    m->link = hw_take(a, (size_t)mh * mw * sizeof(hw_link_t));
+    m->values = hw_take(a, (size_t)capacity * sizeof(float));
+#else
     m->values = hw_take(a, (size_t)capacity * sizeof(float));
     m->link = hw_take(a, (size_t)mh * mw * sizeof(hw_link_t));
+#endif
     m->row = hw_take(a, (size_t)HW_DETECTOR_OUTPUTS * mw * sizeof(float));
     if (a->failed)
         return NULL;
@@ -43,6 +49,22 @@ hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacit
     m->capacity = capacity;
     return m;
 }
+
+#ifdef HW_LEAN_SEARCH
+void hw_maps_done(hw_arena *a, hw_maps *m)
+{
+    if (m->rows != m->mh || m->overflow)
+        return;
+    hw_give_back(a, m->row, (size_t)HW_DETECTOR_OUTPUTS * m->mw * sizeof(float));
+    if (a->next == (uint8_t *)m->row) {
+        m->row = NULL;
+        const size_t whole = ((size_t)m->capacity * sizeof(float) + 7) & ~(size_t)7;
+        hw_shrink(a, m->values, whole, (size_t)m->used * sizeof(float));
+        if (a->next == (uint8_t *)m->values + (((size_t)m->used * sizeof(float) + 7) & ~(size_t)7))
+            m->capacity = m->used;
+    }
+}
+#endif
 
 static inline uint32_t *mask_row(const hw_maps *m, int k, int y)
 {

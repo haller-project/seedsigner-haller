@@ -215,6 +215,25 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
             return HW_FAIL;
 #endif
         raw = word_raw(ctx, m);
+        if (raw == 1) {
+            /* the crop and the arrays do not fit the empty memo together: the entry without its pixels */
+            hw_ctx_clear(ctx);
+            ctx->memo_bare = 1;
+#ifdef HW_RECUT_CROPS
+            if (hw_recut(ctx, &out->image, &px)) {
+                ctx->memo_bare = 0;
+                return HW_FAIL;
+            }
+            const int again = hw_line_outputs(ctx, px, out->image.w, out->image.h, 0, &m);
+            hw_recut_done(ctx, &out->image, px);
+#else
+            const int again = hw_line_outputs(ctx, out->image.pixels, out->image.w, out->image.h, 0, &m);
+#endif
+            ctx->memo_bare = 0;
+            if (again <= 0)
+                return HW_FAIL;
+            raw = word_raw(ctx, m);
+        }
     }
     if (raw)
         return HW_FAIL;

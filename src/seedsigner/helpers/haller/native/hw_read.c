@@ -218,13 +218,15 @@ hw_line_memo *hw_memo_find(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uin
     const size_t n = (size_t)w * (size_t)h;
     for (int i = 0; i < ctx->memos; i++) {
         hw_line_memo *m = &ctx->memo[i];
-        if (m->hash == hash && m->w == w && m->h == h && !memcmp(m->pixels, pixels, n))
+        if (m->pixels && m->hash == hash && m->w == w && m->h == h && !memcmp(m->pixels, pixels, n))
             return m;
     }
     return NULL;
 }
 
-static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t hash, hw_line_memo **out)
+/* a new entry of the memo for the crop; copy 0: the pixels are not copied and the entry is never found again (an
+   entry too large for the empty memo: read without being kept, its outputs valid as those of any entry) */
+static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t hash, int copy, hw_line_memo **out)
 {
     const hw_engine *e = ctx->e;
     if (ctx->memos >= HW_LINE_MEMOS)
@@ -234,11 +236,13 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
     m.hash = hash;
     m.w = w;
     m.h = h;
-    uint8_t *copy = hw_take(&ctx->arena, (size_t)w * (size_t)h);
-    if (!copy)
-        return -1;
-    memcpy(copy, pixels, (size_t)w * (size_t)h);
-    m.pixels = copy;
+    if (copy) {
+        uint8_t *kept = hw_take(&ctx->arena, (size_t)w * (size_t)h);
+        if (!kept)
+            return -1;
+        memcpy(kept, pixels, (size_t)w * (size_t)h);
+        m.pixels = kept;
+    }
     /* the ink map of the word */
     hw_arena a = hw_scratch(ctx);
     const size_t wsize = hw_word_work_size(w, h, &e->word);
@@ -308,11 +312,15 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
         return -1;
     const uint64_t hash = hw_crop_hash(pixels, w, h);
     hw_line_memo *m = hw_memo_find(ctx, pixels, w, h, hash);
-    if (!m && new_memo(ctx, pixels, w, h, hash, &m)) {
-        /* the memo is a cache: emptied when the memory is exhausted, then the crop again */
+    if (!m && new_memo(ctx, pixels, w, h, hash, !ctx->memo_bare, &m)) {
+        /* the memo is a cache: emptied when the memory is exhausted, then the crop again; an entry larger than the
+           empty memo is read without its pixels kept (never found again) */
         hw_ctx_clear(ctx);
-        if (new_memo(ctx, pixels, w, h, hash, &m))
-            return -1;
+        if (new_memo(ctx, pixels, w, h, hash, 1, &m)) {
+            hw_ctx_clear(ctx);
+            if (new_memo(ctx, pixels, w, h, hash, 0, &m))
+                return -1;
+        }
     }
     *out = m;
     if (!m->ink_width)
@@ -320,14 +328,17 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
     if (scores && !m->scores) {
         float *sc = hw_take(&ctx->arena, (size_t)ctx->e->words * sizeof(float));
         if (!sc) {
-            /* memory exhausted: the memo emptied, the crop computed again with its scores */
-            hw_ctx_clear(ctx);
-            if (new_memo(ctx, pixels, w, h, hash, &m))
-                return -1;
-            *out = m;
-            if (!m->ink_width)
-                return 0;
-            sc = hw_take(&ctx->arena, (size_t)ctx->e->words * sizeof(float));
+            /* memory exhausted: the memo emptied, the crop computed again with its scores (without its pixels kept
+               if it does not fit otherwise) */
+            for (int copy = 1; copy >= 0 && !sc; copy--) {
+                hw_ctx_clear(ctx);
+                if (new_memo(ctx, pixels, w, h, hash, copy, &m))
+                    continue;
+                *out = m;
+                if (!m->ink_width)
+                    return 0;
+                sc = hw_take(&ctx->arena, (size_t)ctx->e->words * sizeof(float));
+            }
             if (!sc)
                 return -1;
         }

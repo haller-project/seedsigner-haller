@@ -353,7 +353,7 @@ void haller_wipe(haller_ctx *ctx)
         fprintf(stderr, "MEMPEAK %ld %ld %ld\n", ctx->marks.memo ? (long)(ctx->marks.memo - ctx->memory) : 0L,
                 ctx->marks.scratch ? (long)(ctx->marks.scratch - (ctx->memory + SCRATCH_AT)) : 0L,
                 ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L);
-    fprintf(stderr, "BOXES %d MEMOS %d\n", ctx->hw.nboxes, ctx->hw.memos);
+    fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
 #endif
     clear_part(ctx, 0, ctx->marks.memo);
     clear_part(ctx, SCRATCH_AT, ctx->marks.scratch);

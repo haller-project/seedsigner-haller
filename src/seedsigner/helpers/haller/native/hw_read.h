@@ -271,7 +271,9 @@ typedef struct hw_crop {
     double quad[8];
 } hw_crop;
 
+#ifndef HW_CROP_CAPACITY
 #define HW_CROP_CAPACITY 4096
+#endif
 
 /* the fingerprint line found among the lines (with a reassigned detector: one other line at most) */
 typedef struct {
@@ -585,6 +587,9 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d);
    (8 neighbours) of mask k with at least `least` pixels, numbered by their first pixel in raster order, their (y, x)
    pixels one after the other in raster order and their cumulated ends (without a leading 0) in out_arena, work in
    scratch; their count or -1. hw_card_label: 1 + the card kernel of the detection holding pixel (y, x), else 0. */
+#if !defined(HW_MAPS_CAPACITY) && defined(HW_MAPS_VALUES)   /* a board build: a fixed number of values */
+#define HW_MAPS_CAPACITY(mh, mw) ((void)(mh), (void)(mw), (int)(HW_MAPS_VALUES))
+#endif
 #ifndef HW_MAPS_CAPACITY   /* values a store holds: by default every value the lists can hold */
 #define HW_MAPS_CAPACITY(mh, mw) ((int)HW_MV_LISTS * (mh) * (mw))
 #endif

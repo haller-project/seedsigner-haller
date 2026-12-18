@@ -115,7 +115,7 @@ size_t hw_word_work_size(int w, int h, const hw_word_settings *s)
     const int r = rh / 4 > 4 ? rh / 4 : 4;
     const size_t box = (size_t)(rh + 2 * r + 2) * (rw + 2 * r + 2);
     return 16 * 8 + n                            /* reduced line */
-           + 4 * n * sizeof(float)               /* a, background, ink, scratch */
+           + 3 * n * sizeof(float)               /* a, background (then the scratch of the percentile), ink */
            + box * sizeof(double)                /* integral image of hw_box_mean */
            + 4 * n                               /* masks */
            + (size_t)(rh + 2) * sizeof(int32_t) + (size_t)(rw + 1) * sizeof(int32_t)
@@ -153,7 +153,6 @@ static int word_start(const uint8_t *gray, int w, int h, const hw_word_settings 
     st->a = hw_take(&ar, n * sizeof(float));
     st->bg = hw_take(&ar, n * sizeof(float));
     st->ink = hw_take(&ar, n * sizeof(float));
-    st->scratch = hw_take(&ar, n * sizeof(float));
     st->box = hw_take(&ar, (size_t)(rh + 2 * r + 2) * (rw + 2 * r + 2) * sizeof(double));
     st->m0 = hw_take(&ar, n);
     st->m1 = hw_take(&ar, n);
@@ -179,7 +178,8 @@ static int word_start(const uint8_t *gray, int w, int h, const hw_word_settings 
         const float d = (st->bg[i] - st->a[i]) / (half > 1.0f ? half : 1.0f);
         st->ink[i] = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
     }
-    /* strongest = percentile(ink, 99.5) */
+    /* strongest = percentile(ink, 99.5), its work in the background plane (not read again) */
+    st->scratch = st->bg;
     if (hw_percentile_np(st->ink, n, 99.5, st->scratch, &st->strongest))
         return -1;
     return 0;

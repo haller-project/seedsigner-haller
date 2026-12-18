@@ -3,6 +3,9 @@
  * reading of a photo, and the reading of a line as a fingerprint or a Word Check Code.
  */
 #include "hw_read.h"
+#ifdef HW_MEMORY_STATS
+#include <stdio.h>
+#endif
 
 /* ---------- tables of the CTC lattices of the fingerprint and of the Word Check Code ---------- */
 
@@ -224,6 +227,9 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
     /* the ink map of the word */
     hw_arena a = hw_scratch(ctx);
     const size_t wsize = hw_word_work_size(w, h, &e->word);
+#ifdef HW_MEMORY_STATS
+    fprintf(stderr, "WORDWORK %d %d %zu\n", w, h, wsize);
+#endif
     void *work = hw_take(&a, wsize);
     uint8_t *ink = hw_take(&a, (size_t)e->word.input_height * e->word.max_input_width);
     if (a.failed)

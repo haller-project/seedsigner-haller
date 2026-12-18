@@ -911,6 +911,11 @@ int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uin
     if (factor == 1) {
         done = hw_rectified_crop(ctx->photo, ctx->pw, ctx->ph, quad, fill, w * h, px, size);
     } else {
+#ifdef HW_LEAN_SEARCH
+        /* board: no cache of the reduced photo (no photo kept either: pixels cut from the camera's rows), each reduced
+           pixel computed when read, the same bytes */
+        done = hw_rectified_crop_reduced(ctx->photo, ctx->pw, ctx->ph, factor, quad, fill, w * h, px, size, NULL, NULL);
+#else
         int k = 0;
         while (k < ctx->nreduced && ctx->reduced[k].factor != factor)
             k++;
@@ -928,6 +933,7 @@ int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uin
         }
         done = hw_rectified_crop_reduced(ctx->photo, ctx->pw, ctx->ph, factor, quad, fill, w * h, px, size,
                                          ctx->reduced[k].cache, ctx->reduced[k].known);
+#endif
     }
     if (done == 1)
         return HW_SINGULAR;

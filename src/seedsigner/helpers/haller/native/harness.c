@@ -2246,6 +2246,8 @@ typedef struct lazy_reduced lazy_reduced;
 
 static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
 {
+    if (!s->cache)   /* no cache (board): the same pixel computed again */
+        return reduce_pixel(s->in, s->w, s->h, s->n, x, y);
     const size_t i = (size_t)y * s->rw + x;
     if (!s->known[i]) {
         s->cache[i] = reduce_pixel(s->in, s->w, s->h, s->n, x, y);

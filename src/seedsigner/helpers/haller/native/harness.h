@@ -262,7 +262,8 @@ int hw_rows_across(const double *c, const double *bh, int n, double h, double sa
 /*
  * hw_rectified_crop on the photo (w x h) reduced by factor, its pixels computed only where the crop reads them
  * (the arithmetic of hw_reduce_l), quad in reduced pixels. cache, known: (w - 1) / factor + 1 by (h - 1) / factor + 1
- * bytes kept between the crops of the same photo and factor, known zeroed at first (1 where cache holds the pixel).
+ * bytes kept between the crops of the same photo and factor, known zeroed at first (1 where cache holds the pixel);
+ * cache NULL: no cache, each reduced pixel computed when read (the same bytes).
  * Returns as hw_rectified_crop, or 3 for an invalid size or factor.
  */
 int hw_rectified_crop_reduced(const uint8_t *photo, int w, int h, int factor, const double *quad, int fill,

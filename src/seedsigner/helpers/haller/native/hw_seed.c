@@ -83,8 +83,17 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
             found[k] = 1;
         } else if (digits >= 1) {
             /* one digit after a letter: the crop read as a fingerprint against its best word (loose margin) */
+#ifdef HW_RECUT_CROPS
+            if (hw_recut(ctx, c, &px))
+                return HW_FAIL;
+            const int got = hw_line_outputs(ctx, px, c->w, c->h, 1, &m);
+            hw_recut_done(ctx, c, px);
+            if (got < 0)
+                return HW_FAIL;
+#else
             if (hw_line_outputs(ctx, c->pixels, c->w, c->h, 1, &m) < 0)
                 return HW_FAIL;
+#endif
             double margin, fit;
             if (hw_fp_margins(ctx, m, &margin, &fit))
                 return HW_FAIL;
@@ -333,7 +342,7 @@ static int below_last_word(hw_ctx *ctx, const hw_seed_reading *r, hw_crop *out)
  */
 static int widened(hw_ctx *ctx, const hw_crop *c, double before, double after, int fill, hw_crop *out)
 {
-    if (!c->framed)
+    if (c->framed != 1)   /* (2: a word crop kept as its quad, HW_RECUT_CROPS: not framed) */
         return 0;
     const double *q = c->quad;
     const double len = norm(q[2] - q[0], q[3] - q[1]);

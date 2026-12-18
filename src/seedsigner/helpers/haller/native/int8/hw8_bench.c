@@ -5,7 +5,9 @@
  *   HW8_MODEL   path of the int8 weights blob (hw8_ref.py pack); unset: the engine's own networks
  *   HW8_NETS    "det", "rdr" or "det,rdr" (default): the networks replaced
  *   HW8_SHIFT   "dx,dy": the second capture of the detector moved by (dx, dy) pixels against the first, borders
- *               repeated (simulates a page that moved between the two captures); default "0,0"
+ *               repeated (simulates a page that moved between the two captures); default "0,0"; "rand:M": a shift
+ *               drawn per picture (from its pixels) in [-M, M] on each axis; with any shift, the movement estimated
+ *               from the two captures (hw8_motion.c) is printed on stderr: "MOTION dx dy estimated_dx estimated_dy"
  *   HW8_STUDENT path of an int8 student detector blob (hw8_ref.py pack-student, or widened): the detector replaced
  *               by the student, its quarter-resolution maps upsampled by 2 (hw8_upsample2)
  *   HW8_HEIGHT_MUL  factor of the student's height map (float32 product), applied before the engine's own height
@@ -13,12 +15,14 @@
  */
 #include "hw8.h"
 #include "hw8_bench.h"
+#include "hw8_motion.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int loaded, use_det, use_rdr, shift_x, shift_y, use_student;
+static int loaded, use_det, use_rdr, shift_x, shift_y, shift_rand, use_student;
+static hw8_motion motion;
 static hw8_student student;
 static float height_mul = 1.0f;
 static hw8_detector det;
@@ -77,7 +81,9 @@ static void load(void)
     use_det = !nets || strstr(nets, "det") != NULL;
     use_rdr = !nets || strstr(nets, "rdr") != NULL;
     const char *s = getenv("HW8_SHIFT");
-    if (s && sscanf(s, "%d,%d", &shift_x, &shift_y) != 2)
+    if (s && sscanf(s, "rand:%d", &shift_rand) == 1)
+        shift_x = shift_y = 0;
+    else if (s && sscanf(s, "%d,%d", &shift_x, &shift_y) != 2)
         shift_x = shift_y = 0;
 }
 
@@ -103,6 +109,8 @@ static int bench_rows(void *ctx, int pass, int y, int n, uint8_t *dst)
             dst[(size_t)k * c->width + x] = c->img[(size_t)ys * c->width + xs];
         }
     }
+    if (shift_x || shift_y || shift_rand)
+        hw8_motion_add(&motion, pass, y, n, dst);
     return 0;
 }
 
@@ -156,10 +164,27 @@ int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *ou
         det_work_size = det_work ? n : 0;
     }
     bench_ctx c = {img, width, height, width / 2, height / 2, out};
+    const int sx = shift_x, sy = shift_y;
+    if (shift_rand) {   /* a shift drawn from the pixels of the picture (FNV-1a), in [-M, M] on each axis */
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < (size_t)width * height; i += 7)
+            h = (h ^ img[i]) * 16777619u;
+        shift_x = (int)(h % (uint32_t)(2 * shift_rand + 1)) - shift_rand;
+        shift_y = (int)((h / 977u) % (uint32_t)(2 * shift_rand + 1)) - shift_rand;
+    }
+    if (shift_x || shift_y || shift_rand)
+        hw8_motion_init(&motion, height, width);
     if (!det_work || hw8_detector_run(&det, height, width, bench_rows, bench_maps, &c, det_work, det_work_size)) {
         fprintf(stderr, "hw8_bench: detector failed\n");
         exit(2);
     }
+    if (shift_x || shift_y || shift_rand) {
+        int ex, ey;
+        hw8_motion_shift(&motion, 8, &ex, &ey);
+        fprintf(stderr, "MOTION %d %d %d %d\n", shift_x, shift_y, ex, ey);
+    }
+    if (shift_rand)
+        shift_x = sx, shift_y = sy;
     return 1;
 }
 

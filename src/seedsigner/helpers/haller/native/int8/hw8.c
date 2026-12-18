@@ -179,6 +179,43 @@ static inline int32_t dot8(const uint8_t *a, const int8_t *w, int n)
 }
 #endif
 
+/* four sums at once: the activations a[0..n) against the weights of four outputs (w + k * stride), added to s[k]; each
+ * activation word is loaded and widened once for the four outputs */
+#if !defined(HW_GENERIC) && defined(__ARM_FEATURE_DSP)
+static inline void dot8x4(const uint8_t *a, const int8_t *w, size_t stride, int n, int32_t *s)
+{
+    int32_t s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+    const int8_t *w0 = w, *w1 = w + stride, *w2 = w + 2 * stride, *w3 = w + 3 * stride;
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
+        uint32_t x, k;
+        memcpy(&x, a + i, 4);
+        const uint32_t xl = uxtb16(x), xh = uxtb16_8(x);
+        memcpy(&k, w0 + i, 4);
+        s0 = smlad(xh, sxtb16_8(k), smlad(xl, sxtb16(k), s0));
+        memcpy(&k, w1 + i, 4);
+        s1 = smlad(xh, sxtb16_8(k), smlad(xl, sxtb16(k), s1));
+        memcpy(&k, w2 + i, 4);
+        s2 = smlad(xh, sxtb16_8(k), smlad(xl, sxtb16(k), s2));
+        memcpy(&k, w3 + i, 4);
+        s3 = smlad(xh, sxtb16_8(k), smlad(xl, sxtb16(k), s3));
+    }
+    for (; i < n; i++) {
+        s0 += (int32_t)a[i] * w0[i];
+        s1 += (int32_t)a[i] * w1[i];
+        s2 += (int32_t)a[i] * w2[i];
+        s3 += (int32_t)a[i] * w3[i];
+    }
+    s[0] = s0, s[1] = s1, s[2] = s2, s[3] = s3;
+}
+#else
+static inline void dot8x4(const uint8_t *a, const int8_t *w, size_t stride, int n, int32_t *s)
+{
+    for (int k = 0; k < 4; k++)
+        s[k] += dot8(a, w + k * stride, n);
+}
+#endif
+
 /* accumulator of the int16 engine: bias + 16 w8 x 8 a8 summed, modulo 2^32 */
 static inline int32_t engine_acc(int32_t bias, int32_t sum)
 {
@@ -196,6 +233,21 @@ static inline uint8_t requant8(int32_t acc, int32_t mul)
 
 #define MAX_O 256   /* output channels of a layer, at most */
 
+/* Output channels are computed by blocks whose weights take at most HW8_WEIGHT_BLOCK bytes: a block is used for every
+ * pixel of a row (or every frame of a strip) before the next one, so that on a board where the weights are read in
+ * place from flash, they stay in the flash cache (16 KB on the RP2350) instead of being read again for each pixel. The
+ * outputs are independent of the order. */
+#ifndef HW8_WEIGHT_BLOCK
+#define HW8_WEIGHT_BLOCK 8192
+#endif
+
+static int block_of(int per_output, int O)
+{
+    int b = HW8_WEIGHT_BLOCK / per_output;
+    b = b >= 4 ? b - b % 4 : b;   /* whole groups of four outputs (dot8x4) */
+    return b < 1 ? 1 : b > O ? O : b;
+}
+
 /* One output row of a 3x3 convolution (zero padding) followed by ph x pw max pooling and requantization.
  * Input: win columns, ca channels from rows ra[], and cb channels from rows rb[] at half the resolution (nearest
  * upsampling by 2, concatenated after the ca channels; cb = 0: none). ra[k] and rb[k] are the input rows
@@ -205,45 +257,55 @@ static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, i
                           const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int32_t *sum,
                           int32_t *best)
 {
-    const int O = L->O, C = ca + cb, wout = win / pw;
-    for (int x = 0; x < wout; x++) {
-        for (int o = 0; o < O; o++)
-            best[o] = INT32_MIN;
-        for (int dy = 0; dy < ph; dy++)
-            for (int dx = 0; dx < pw; dx++) {
-                const int cx = x * pw + dx;
-                for (int o = 0; o < O; o++)
-                    sum[o] = 0;
-                for (int ky = 0; ky < 3; ky++) {
-                    const uint8_t *rowa = ra[dy + ky];
-                    if (!rowa)
-                        continue;
-                    const uint8_t *rowb = cb ? rb[dy + ky] : NULL;
-                    for (int kx = 0; kx < 3; kx++) {
-                        const int xx = cx + (kx - 1) * dil;
-                        if (xx < 0 || xx >= win)
+    const int O = L->O, C = ca + cb, wout = win / pw, blk = block_of(9 * C, O);
+    for (int o0 = 0; o0 < O; o0 += blk) {
+        const int o1 = o0 + blk < O ? o0 + blk : O;
+        for (int x = 0; x < wout; x++) {
+            for (int o = o0; o < o1; o++)
+                best[o] = INT32_MIN;
+            for (int dy = 0; dy < ph; dy++)
+                for (int dx = 0; dx < pw; dx++) {
+                    const int cx = x * pw + dx;
+                    for (int o = o0; o < o1; o++)
+                        sum[o] = 0;
+                    for (int ky = 0; ky < 3; ky++) {
+                        const uint8_t *rowa = ra[dy + ky];
+                        if (!rowa)
                             continue;
-                        const uint8_t *pa = rowa + (size_t)xx * ca;
-                        const uint8_t *pb = cb ? rowb + (size_t)(xx / 2) * cb : NULL;
-                        const int8_t *wt = L->w + (size_t)(ky * 3 + kx) * C;
-                        for (int o = 0; o < O; o++) {
-                            const int8_t *wo = wt + (size_t)o * 9 * C;
-                            int32_t s = dot8(pa, wo, ca);
-                            if (cb)
-                                s += dot8(pb, wo + ca, cb);
-                            sum[o] += s;
+                        const uint8_t *rowb = cb ? rb[dy + ky] : NULL;
+                        for (int kx = 0; kx < 3; kx++) {
+                            const int xx = cx + (kx - 1) * dil;
+                            if (xx < 0 || xx >= win)
+                                continue;
+                            const uint8_t *pa = rowa + (size_t)xx * ca;
+                            const uint8_t *pb = cb ? rowb + (size_t)(xx / 2) * cb : NULL;
+                            const int8_t *wt = L->w + (size_t)(ky * 3 + kx) * C;
+                            int o = o0;
+                            for (; o + 4 <= o1; o += 4) {
+                                const int8_t *wo = wt + (size_t)o * 9 * C;
+                                dot8x4(pa, wo, (size_t)9 * C, ca, sum + o);
+                                if (cb)
+                                    dot8x4(pb, wo + ca, (size_t)9 * C, cb, sum + o);
+                            }
+                            for (; o < o1; o++) {
+                                const int8_t *wo = wt + (size_t)o * 9 * C;
+                                int32_t v = dot8(pa, wo, ca);
+                                if (cb)
+                                    v += dot8(pb, wo + ca, cb);
+                                sum[o] += v;
+                            }
                         }
                     }
+                    for (int o = o0; o < o1; o++) {
+                        const int32_t acc = engine_acc(L->b[o], sum[o]);
+                        if (acc > best[o])
+                            best[o] = acc;
+                    }
                 }
-                for (int o = 0; o < O; o++) {
-                    const int32_t acc = engine_acc(L->b[o], sum[o]);
-                    if (acc > best[o])
-                        best[o] = acc;
-                }
-            }
-        uint8_t *q = out + (size_t)x * O;
-        for (int o = 0; o < O; o++)
-            q[o] = requant8(best[o], L->m[o]);
+            uint8_t *q = out + (size_t)x * O;
+            for (int o = o0; o < o1; o++)
+                q[o] = requant8(best[o], L->m[o]);
+        }
     }
 }
 
@@ -775,17 +837,20 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
 /* kernel 3 along the frames, dilation dil, zero padding; weights [O][3][C] */
 static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out)
 {
-    const int O = L->O;
-    for (int t = 0; t < T; t++)
-        for (int o = 0; o < O; o++) {
-            int32_t s = 0;
-            for (int j = 0; j < 3; j++) {
-                const int tt = t + (j - 1) * dil;
-                if (tt >= 0 && tt < T)
-                    s += dot8(in + (size_t)tt * C, L->w + ((size_t)o * 3 + j) * C, C);
+    const int O = L->O, blk = block_of(3 * C, O);
+    for (int o0 = 0; o0 < O; o0 += blk) {
+        const int o1 = o0 + blk < O ? o0 + blk : O;
+        for (int t = 0; t < T; t++)
+            for (int o = o0; o < o1; o++) {
+                int32_t s = 0;
+                for (int j = 0; j < 3; j++) {
+                    const int tt = t + (j - 1) * dil;
+                    if (tt >= 0 && tt < T)
+                        s += dot8(in + (size_t)tt * C, L->w + ((size_t)o * 3 + j) * C, C);
+                }
+                out[(size_t)t * O + o] = requant8(engine_acc(L->b[o], s), L->m[o]);
             }
-            out[(size_t)t * O + o] = requant8(engine_acc(L->b[o], s), L->m[o]);
-        }
+    }
 }
 
 int hw8_reader_logits(const hw8_reader *r, const uint8_t *strip, int width, void *work, size_t work_size, float *out)

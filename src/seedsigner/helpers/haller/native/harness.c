@@ -107,23 +107,49 @@ static size_t resample_bound(int rw, int rh, const hw_word_settings *s)
 
 #ifdef HW_LEAN_WORD
 /*
- * HW_LEAN_WORD (board builds): the same word location with about 10 bytes of work per pixel of the reduced line
- * instead of about 33, and the same results bit for bit:
+ * HW_LEAN_WORD (board builds): the same word location with about 1.2 bytes of work per pixel of the reduced line
+ * (plus the reduced line itself when the crop is reduced) instead of about 33, and the same results bit for bit:
  * - the background is a box mean by rows (a running window over integer column sums of the bytes): the box totals are
  *   the integers of the integral image, the mean total / area is rounded as in the HW_FLOAT_BOX path; no float copy of
- *   the pixels, no integral image, no background plane (the ink is computed row by row);
- * - the 99.5th percentile of the ink comes from a radix selection on the bits of the floats (the same two order
- *   statistics), without a copy of the ink;
+ *   the pixels, no integral image, no background plane;
+ * - no ink plane: the ink is computed again row by row (the same operations) at each pass that reads it: the passes of
+ *   the 99.5th percentile (a radix selection on the bits of the floats: the same two order statistics), the masks and
+ *   the word box;
+ * - the masks as bits: the mask of the text without the long runs of faint ink (and the row above and below them)
+ *   kept as one bit per pixel, the long runs of a row as bits in a ring of three rows; the row profile computed with
+ *   the mask;
  * - the resampling work overlays the planes of the location, dead once the word is cut.
  */
 #define LEAN_ROUND(x) (((size_t)(x) + 7) & ~(size_t)7)
 
 static size_t lean_location_size(int f, int rw, int rh)
 {
-    const size_t n = (size_t)rw * rh;
-    return (f > 1 ? LEAN_ROUND(n) : 0) + LEAN_ROUND(n * sizeof(float)) + 4 * LEAN_ROUND(n)
+    const size_t n = (size_t)rw * rh, stride = ((size_t)rw + 7) / 8;
+    return (f > 1 ? LEAN_ROUND(n) : 0) + LEAN_ROUND(stride * rh) + 3 * LEAN_ROUND(stride)
            + LEAN_ROUND((size_t)(rh + 2) * sizeof(int32_t)) + LEAN_ROUND((size_t)(rw + 1) * sizeof(int32_t))
-           + LEAN_ROUND((size_t)rw * sizeof(uint32_t)) + LEAN_ROUND((size_t)rw * sizeof(float));
+           + LEAN_ROUND((size_t)rw * sizeof(uint32_t)) + 2 * LEAN_ROUND((size_t)rw * sizeof(float));
+}
+
+/* the ink of a line, row after row: background (box mean of radius r, edges repeated) and ink of each row */
+typedef struct {
+    const uint8_t *p;
+    int w, h, r, y;
+    uint32_t *col;
+    float *bg;
+} lean_ink;
+
+/* back to row 0: column sums of the rows -r..r around it */
+static void lean_ink_start(lean_ink *it)
+{
+    const uint8_t *p = it->p;
+    const int rw = it->w, rh = it->h, r = it->r;
+    for (int x = 0; x < rw; x++) {
+        uint32_t c = 0;
+        for (int i = -r; i <= r; i++)
+            c += p[(size_t)(i < 0 ? 0 : i >= rh ? rh - 1 : i) * rw + x];
+        it->col[x] = c;
+    }
+    it->y = 0;
 }
 
 /* the background row y: mean of the bytes of the box of radius r around each pixel (edges repeated) */
@@ -144,6 +170,29 @@ static void lean_background_row(int w, int r, const uint32_t *col, float *out)
     }
 }
 
+/* the ink of the next row: (background - a) / max(0.5 * background, 1), clipped to [0, 1], float32 throughout */
+static void lean_ink_row(lean_ink *it, float *ink)
+{
+    const int rw = it->w, rh = it->h, r = it->r, y = it->y;
+    const uint8_t *p = it->p, *row = p + (size_t)y * rw;
+    float *bg = it->bg;
+    lean_background_row(rw, r, it->col, bg);
+    for (int x = 0; x < rw; x++) {
+        const float a = (float)row[x];
+        const float half = 0.5f * bg[x];
+        const float d = (bg[x] - a) / (half > 1.0f ? half : 1.0f);
+        ink[x] = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
+    }
+    if (y + 1 < rh) {
+        const int in = y + r + 1, out = y - r;
+        const uint8_t *pin = p + (size_t)(in >= rh ? rh - 1 : in) * rw;
+        const uint8_t *pout = p + (size_t)(out < 0 ? 0 : out) * rw;
+        for (int x = 0; x < rw; x++)
+            it->col[x] += (uint32_t)pin[x] - (uint32_t)pout[x];
+    }
+    it->y = y + 1;
+}
+
 /* key of a float whose unsigned order is the order of the floats */
 static inline uint32_t lean_key(float v)
 {
@@ -160,21 +209,26 @@ static inline float lean_value(uint32_t key)
     return v;
 }
 
-/* the k-th smallest of x[0..n) and the one after it in sorted order (hw_order_pair), by radix selection; 1 on a NaN */
-static int lean_order_pair(const float *x, int n, int k, double *out)
+/* the k-th smallest ink value of the line and the one after it in sorted order (hw_order_pair), by radix selection
+   over passes of the ink rows (row: room for one row); 1 on a NaN */
+static int lean_order_pair(lean_ink *it, float *row, int k, double *out)
 {
-    for (int i = 0; i < n; i++)
-        if (x[i] != x[i])
-            return 1;
+    const int n = it->w * it->h;
     uint32_t prefix = 0, mask = 0;
     int rank = k;
     for (int shift = 24; shift >= 0; shift -= 8) {
         uint32_t hist[256];
         memset(hist, 0, sizeof hist);
-        for (int i = 0; i < n; i++) {
-            const uint32_t key = lean_key(x[i]);
-            if ((key & mask) == prefix)
-                hist[(key >> shift) & 255u]++;
+        lean_ink_start(it);
+        for (int y = 0; y < it->h; y++) {
+            lean_ink_row(it, row);
+            for (int x = 0; x < it->w; x++) {
+                if (shift == 24 && row[x] != row[x])
+                    return 1;
+                const uint32_t key = lean_key(row[x]);
+                if ((key & mask) == prefix)
+                    hist[(key >> shift) & 255u]++;
+            }
         }
         uint32_t b = 0;
         while ((uint32_t)rank >= hist[b]) {
@@ -191,10 +245,14 @@ static int lean_order_pair(const float *x, int n, int k, double *out)
                 out[1] = out[0];
             else {
                 uint32_t next = 0xffffffffu;
-                for (int i = 0; i < n; i++) {
-                    const uint32_t key = lean_key(x[i]);
-                    if (key > prefix && key <= next)
-                        next = key;
+                lean_ink_start(it);
+                for (int y = 0; y < it->h; y++) {
+                    lean_ink_row(it, row);
+                    for (int x = 0; x < it->w; x++) {
+                        const uint32_t key = lean_key(row[x]);
+                        if (key > prefix && key <= next)
+                            next = key;
+                    }
                 }
                 out[1] = (double)lean_value(next);
             }
@@ -204,8 +262,9 @@ static int lean_order_pair(const float *x, int n, int k, double *out)
 }
 
 /* hw_percentile_np with lean_order_pair */
-static int lean_percentile(const float *x, size_t n, double q, double *out)
+static int lean_percentile(lean_ink *it, float *row, double q, double *out)
 {
+    const size_t n = (size_t)it->w * it->h;
     const double virtual = (double)(n - 1) * (q / 100.0);
     int k;
     double t;
@@ -217,7 +276,7 @@ static int lean_percentile(const float *x, size_t n, double q, double *out)
         t = virtual - (double)k;
     }
     double pair[2];
-    if (lean_order_pair(x, (int)n, k, pair))
+    if (lean_order_pair(it, row, k, pair))
         return 1;
     const float lo = (float)pair[0], hi = (float)pair[1], diff = hi - lo;
     *out = t >= 0.5 ? (double)(hi - diff * (float)(1.0 - t)) : (double)(lo + diff * (float)t);
@@ -261,6 +320,7 @@ typedef struct {
     double strongest;
 } hw_word_state;
 
+#ifndef HW_LEAN_WORD
 /*
  * The line reduced (hw_reduce_l), its ink relative to the local paper
  * brightness and the 99.5th percentile of the ink (hw_percentile_np).
@@ -275,64 +335,6 @@ static int word_start(const uint8_t *gray, int w, int h, const hw_word_settings 
     const size_t n = (size_t)rw * rh;
     const int r = rh / 4 > 4 ? rh / 4 : 4;
     hw_arena ar = hw_arena_of(work, work_size);
-#ifdef HW_LEAN_WORD
-    {
-        st->word = hw_take(&ar, n);
-        const size_t loc = lean_location_size(f, rw, rh), rs = LEAN_ROUND(resample_bound(rw, rh, s));
-        uint8_t *u = hw_take(&ar, loc > rs ? loc : rs);
-        if (ar.failed)
-            return -1;
-        st->resample = u;
-        st->resample_size = rs;
-        hw_arena la = hw_arena_of(u, loc);
-        uint8_t *red = f > 1 ? hw_take(&la, n) : NULL;
-        st->ink = hw_take(&la, n * sizeof(float));
-        st->m0 = hw_take(&la, n);
-        st->m1 = hw_take(&la, n);
-        st->m2 = hw_take(&la, n);
-        st->m3 = hw_take(&la, n);
-        st->profile = hw_take(&la, (size_t)(rh + 2) * sizeof(int32_t));
-        st->columns = hw_take(&la, (size_t)(rw + 1) * sizeof(int32_t));
-        uint32_t *col = hw_take(&la, (size_t)rw * sizeof(uint32_t));
-        float *bg = hw_take(&la, (size_t)rw * sizeof(float));
-        if (la.failed)
-            return -1;
-        st->a = st->bg = st->scratch = NULL;
-        st->box = NULL;
-        if (f > 1)
-            hw_reduce_l(gray, w, h, f, red);
-        st->line = (hw_line){f, rw, rh, (int)n, f > 1 ? red : gray};
-        const uint8_t *p = st->line.pixels;
-        /* column sums of the rows -r..r around row 0 (edges repeated) */
-        for (int x = 0; x < rw; x++) {
-            uint32_t c = 0;
-            for (int i = -r; i <= r; i++)
-                c += p[(size_t)(i < 0 ? 0 : i >= rh ? rh - 1 : i) * rw + x];
-            col[x] = c;
-        }
-        for (int y = 0; y < rh; y++) {
-            lean_background_row(rw, r, col, bg);
-            const uint8_t *row = p + (size_t)y * rw;
-            float *ink = st->ink + (size_t)y * rw;
-            for (int x = 0; x < rw; x++) {
-                const float a = (float)row[x];
-                const float half = 0.5f * bg[x];
-                const float d = (bg[x] - a) / (half > 1.0f ? half : 1.0f);
-                ink[x] = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
-            }
-            if (y + 1 < rh) {
-                const int in = y + r + 1, out = y - r;
-                const uint8_t *pin = p + (size_t)(in >= rh ? rh - 1 : in) * rw;
-                const uint8_t *pout = p + (size_t)(out < 0 ? 0 : out) * rw;
-                for (int x = 0; x < rw; x++)
-                    col[x] += (uint32_t)pin[x] - (uint32_t)pout[x];
-            }
-        }
-        if (lean_percentile(st->ink, n, 99.5, &st->strongest))
-            return -1;
-        return 0;
-    }
-#endif
     uint8_t *red = f > 1 ? hw_take(&ar, n) : NULL;
     st->a = hw_take(&ar, n * sizeof(float));
     st->bg = hw_take(&ar, n * sizeof(float));
@@ -368,6 +370,7 @@ static int word_start(const uint8_t *gray, int w, int h, const hw_word_settings 
         return -1;
     return 0;
 }
+#endif
 
 /* strongest < 0.08, compared in float32 (the type of the ink) */
 static int too_faint(const hw_word_state *st)
@@ -382,6 +385,7 @@ static double scaled_max(const hw_word_state *st, double floor, double factor)
     return p > (float)floor ? (double)p : floor;
 }
 
+#ifndef HW_LEAN_WORD
 /* the pixels of `lines` in horizontal runs of at least min_length, then widened by one row up and down */
 static void long_runs(const uint8_t *lines, int h, int w, int min_length, uint8_t *runs, uint8_t *tmp)
 {
@@ -401,22 +405,18 @@ static void long_runs(const uint8_t *lines, int h, int w, int min_length, uint8_
             runs[i] |= runs[i + w];
         }
 }
+#endif
 
 /*
- * Rows [*y0, *y1) of the main line of text: blocks of rows above 8 % of the fullest row (at least 2 pixels), joined
+ * Rows [*y0, *y1) of the main line of text, from the inked pixels of each row (profile): blocks of rows above 8 % of the fullest row (at least 2 pixels), joined
  * across gaps of at most 2 rows; the block of largest ink (the first on a tie), extended to the inked rows around it.
  * 0 if none.
  */
-static int text_rows(const uint8_t *mask, int h, int w, int32_t *profile, int *y0, int *y1)
+static int profile_rows(const int32_t *profile, int h, int *y0, int *y1)
 {
     int32_t top = 0;
-    for (int y = 0; y < h; y++) {
-        int32_t c = 0;
-        for (int x = 0; x < w; x++)
-            c += mask[(size_t)y * w + x];
-        profile[y] = c;
-        top = c > top ? c : top;
-    }
+    for (int y = 0; y < h; y++)
+        top = profile[y] > top ? profile[y] : top;
     if (top == 0)
         return 0;
     const double p = 0.08 * (double)top, limit = p > 2 ? p : 2.0;
@@ -468,21 +468,30 @@ static int text_rows(const uint8_t *mask, int h, int w, int32_t *profile, int *y
     return 1;
 }
 
+#ifndef HW_LEAN_WORD
+/* profile_rows of the row sums of mask (h x w bytes) */
+static int text_rows(const uint8_t *mask, int h, int w, int32_t *profile, int *y0, int *y1)
+{
+    for (int y = 0; y < h; y++) {
+        int32_t c = 0;
+        for (int x = 0; x < w; x++)
+            c += mask[(size_t)y * w + x];
+        profile[y] = c;
+    }
+    return profile_rows(profile, h, y0, y1);
+}
+#endif
+
 /*
- * Inked columns of rows [y0, y1) of mask grouped where they are more than
+ * Inked columns (ink: the inked pixels of each column of the text rows) grouped where they are more than
  * `height` apart; first and last column of the groups holding at least 3 % of
  * the ink. 0 if no group is kept.
  */
-static int word_columns(const uint8_t *mask, int w, int y0, int y1, int height, int32_t *ink, int *first, int *last)
+static int column_groups(const int32_t *ink, int w, int height, int *first, int *last)
 {
     long long total = 0;
-    for (int x = 0; x < w; x++) {
-        int32_t c = 0;
-        for (int y = y0; y < y1; y++)
-            c += mask[(size_t)y * w + x];
-        ink[x] = c;
-        total += c;
-    }
+    for (int x = 0; x < w; x++)
+        total += ink[x];
     if (total == 0)
         return 0;
     const double limit = 0.03 * (double)total;
@@ -517,6 +526,158 @@ static int word_columns(const uint8_t *mask, int w, int y0, int y1, int height, 
     return found;
 }
 
+#ifndef HW_LEAN_WORD
+/* column_groups of the column sums of rows [y0, y1) of mask */
+static int word_columns(const uint8_t *mask, int w, int y0, int y1, int height, int32_t *ink, int *first, int *last)
+{
+    for (int x = 0; x < w; x++) {
+        int32_t c = 0;
+        for (int y = y0; y < y1; y++)
+            c += mask[(size_t)y * w + x];
+        ink[x] = c;
+    }
+    return column_groups(ink, w, height, first, last);
+}
+#endif
+
+#ifdef HW_LEAN_WORD
+/* the bits [x0, x1) of a row set */
+static void lean_set_bits(uint8_t *row, int x0, int x1)
+{
+    for (int x = x0; x < x1; x++)
+        row[x >> 3] |= (uint8_t)(1u << (x & 7));
+}
+
+static inline int lean_bit(const uint8_t *row, int x)
+{
+    return row[x >> 3] >> (x & 7) & 1;
+}
+
+int hw_locate_word(const uint8_t *gray, int w, int h, const hw_word_settings *s, void *work, size_t work_size,
+                   uint8_t *out, int *box)
+{
+    if (!out || !box || w < 1 || h < 1 || !gray || !work)
+        return -1;
+    int f, rw, rh;
+    reduced_size(w, h, s, &f, &rw, &rh);
+    const size_t n = (size_t)rw * rh, stride = ((size_t)rw + 7) / 8;
+    const int r = rh / 4 > 4 ? rh / 4 : 4;
+    hw_arena ar = hw_arena_of(work, work_size);
+    uint8_t *word = hw_take(&ar, n);
+    const size_t loc = lean_location_size(f, rw, rh), rs = LEAN_ROUND(resample_bound(rw, rh, s));
+    uint8_t *u = hw_take(&ar, loc > rs ? loc : rs);
+    if (ar.failed)
+        return -1;
+    hw_arena la = hw_arena_of(u, loc);
+    uint8_t *red = f > 1 ? hw_take(&la, n) : NULL;
+    uint8_t *mask = hw_take(&la, stride * rh);
+    uint8_t *ring = hw_take(&la, 3 * LEAN_ROUND(stride));
+    int32_t *profile = hw_take(&la, (size_t)(rh + 2) * sizeof(int32_t));
+    int32_t *columns = hw_take(&la, (size_t)(rw + 1) * sizeof(int32_t));
+    uint32_t *col = hw_take(&la, (size_t)rw * sizeof(uint32_t));
+    float *bg = hw_take(&la, (size_t)rw * sizeof(float));
+    float *row = hw_take(&la, (size_t)rw * sizeof(float));
+    if (la.failed)
+        return -1;
+    if (f > 1)
+        hw_reduce_l(gray, w, h, f, red);
+    lean_ink it = {f > 1 ? red : gray, rw, rh, r, 0, col, bg};
+    hw_word_state st;
+    if (lean_percentile(&it, row, 99.5, &st.strongest))
+        return -1;
+    if (too_faint(&st))
+        return 0;
+    const float threshold = (float)scaled_max(&st, 0.06, 0.35);
+    /* mask = ink > threshold; faint = ink > 0.5 * threshold (both compared in float32); the long runs of faint ink
+       (at least `rule` pixels), widened by one row up and down, are taken out of the mask */
+    const float half = 0.5f * threshold;
+    int rule;
+    if (s->rule_text_heights < 0)
+        rule = rw / 4;
+    else
+        rule = (int)(s->rule_text_heights * (double)rh / s->rule_crop_heights);
+    rule = rule > 24 ? rule : 24;
+    uint8_t *runs[3] = {ring, ring + LEAN_ROUND(stride), ring + 2 * LEAN_ROUND(stride)};
+    memset(mask, 0, stride * rh);
+    lean_ink_start(&it);
+    for (int y = 0; y <= rh; y++) {
+        if (y < rh) {
+            lean_ink_row(&it, row);
+            uint8_t *m = mask + (size_t)y * stride, *lr = runs[y % 3];
+            memset(lr, 0, stride);
+            int x = 0;
+            while (x < rw) {
+                if (!(row[x] > half)) {
+                    x++;
+                    continue;
+                }
+                int e = x;
+                while (e < rw && row[e] > half) {
+                    if (row[e] > threshold)
+                        m[e >> 3] |= (uint8_t)(1u << (e & 7));
+                    e++;
+                }
+                if (e - x >= rule)
+                    lean_set_bits(lr, x, e);
+                x = e;
+            }
+        }
+        if (y >= 1) {   /* row y - 1 is final: the runs of rows y - 2, y - 1 and y taken out */
+            const int k = y - 1;
+            uint8_t *m = mask + (size_t)k * stride;
+            const uint8_t *a = k >= 1 ? runs[(k - 1) % 3] : NULL, *b = runs[k % 3], *c = y < rh ? runs[y % 3] : NULL;
+            int32_t count = 0;
+            for (size_t i = 0; i < stride; i++) {
+                const uint8_t cut = (uint8_t)(b[i] | (a ? a[i] : 0) | (c ? c[i] : 0));
+                m[i] &= (uint8_t)~cut;
+                count += __builtin_popcount(m[i]);
+            }
+            profile[k] = count;
+        }
+    }
+    int y0, y1, c0 = 0, c1 = 0;
+    if (!profile_rows(profile, rh, &y0, &y1))
+        return 0;
+    const int height = y1 - y0;
+    for (int x = 0; x < rw; x++) {
+        int32_t c = 0;
+        for (int y = y0; y < y1; y++)
+            c += lean_bit(mask + (size_t)y * stride, x);
+        columns[x] = c;
+    }
+    if (!column_groups(columns, rw, height, &c0, &c1))
+        return 0;
+    const int my = (int)(0.15 * height), mx = (int)(0.2 * height);
+    y0 = y0 - my > 0 ? y0 - my : 0;
+    y1 = y1 + my + 1 < rh ? y1 + my + 1 : rh;
+    const int x0 = c0 - mx > 0 ? c0 - mx : 0, x1 = c1 + mx + 1 < rw ? c1 + mx + 1 : rw;
+    const int ww = x1 - x0, wh = y1 - y0;
+    /* the masked ink of the word box, times 255 in float32, truncated to a byte (the ink rows computed again) */
+    lean_ink_start(&it);
+    for (int y = 0; y < y1; y++) {
+        lean_ink_row(&it, row);
+        if (y < y0)
+            continue;
+        const uint8_t *m = mask + (size_t)y * stride;
+        for (int x = 0; x < ww; x++) {
+            const float v = row[x + x0] * (lean_bit(m, x + x0) ? 1.0f : 0.0f);
+            word[(size_t)(y - y0) * ww + x] = (uint8_t)(v * 255.0f);
+        }
+    }
+    long long width = hw_round_half_even((double)ww * s->input_height / wh);
+    width = width < 8 ? 8 : width;
+    width = width > s->max_input_width ? s->max_input_width : width;
+    if (hw_resample_work_size(ww, wh, (int)width, s->input_height, 1) > rs)
+        return -1;
+    if (hw_resample_l(word, ww, wh, (int)width, s->input_height, 1, u, out))
+        return -1;
+    box[0] = x0 * f;
+    box[1] = y0 * f;
+    box[2] = x1 * f;
+    box[3] = y1 * f;
+    return (int)width;
+}
+#else
 int hw_locate_word(const uint8_t *gray, int w, int h, const hw_word_settings *s, void *work, size_t work_size,
                    uint8_t *out, int *box)
 {
@@ -575,6 +736,7 @@ int hw_locate_word(const uint8_t *gray, int w, int h, const hw_word_settings *s,
     box[3] = y1 * f;
     return (int)width;
 }
+#endif
 
 /* ---------- decoding of the reader outputs: log-sums and fingerprint digits ---------- */
 

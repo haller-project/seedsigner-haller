@@ -1410,7 +1410,7 @@ static float prefix_logprob(const float *lp, int classes, int frames, int t)
 
 size_t hw_decoder_work_size(const hw_trie *trie)
 {
-    return 4 * (size_t)trie->nodes * sizeof(float);
+    return 2 * (size_t)trie->nodes * sizeof(float);
 }
 
 
@@ -1427,39 +1427,103 @@ void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam
 }
 
 
-/* one frame of hw_word_scores_classes for the nodes of one half (hw_halves): every node reads the arrays of the
- * frame before (L, B) and writes those of this frame (L2, B2); the largest value of each half, from -infinity */
+/* Levels of the trie (nodes of one length, in increasing order, a parent before its children, the prefixes sorted
+ * within a level: the parents of a level never decrease). The nodes are split in two parts by their first letter: a
+ * level's nodes whose first letter comes before the cut letter are the run [start, cut) of the level. A part reads
+ * and writes only its own nodes (and the root's state P, read only), so the states are updated in place, each part
+ * from its last node down: a node reads its own state and its parent's, which comes before it and is written later. */
+#define HW_TRIE_LEVELS 32
+
 typedef struct {
-    const int32_t *parent; const int16_t *letter; const float *lp; int frames, t, N;
-    float blank, P, floor; const float *L, *B; float *L2, *B2; float best[2];
+    int levels, start[HW_TRIE_LEVELS + 1], cut[HW_TRIE_LEVELS];
+} trie_split;
+
+/* the levels and the cut that best balances the two parts; 0, or -1 if the trie is not ordered as above */
+static int trie_halves(const hw_trie *trie, trie_split *s)
+{
+    const int N = trie->nodes;
+    const int32_t *parent = trie->parent;
+    int lv = 0;
+    s->start[0] = 1;
+    for (int n = 1; n < N; n++) {
+        /* a node whose parent lies in the current level starts the next level */
+        if (parent[n] >= s->start[lv]) {
+            if (++lv >= HW_TRIE_LEVELS)
+                return -1;
+            s->start[lv] = n;
+        }
+        const int prev = lv > 0 ? s->start[lv - 1] : 0;
+        if (parent[n] < prev || (n > s->start[lv] && parent[n] < parent[n - 1]))
+            return -1;
+    }
+    s->levels = N > 1 ? lv + 1 : 0;
+    s->start[s->levels] = N;
+    if (s->levels == 0)
+        return 0;
+    /* first-level node r (1 + r) as the cut: nodes of part 0 = the first letters before it; best balance */
+    const int roots = s->start[1] - 1;
+    int best_r = roots / 2, best_d = N;
+    for (int r = 0; r <= roots; r++) {
+        int c = 1 + r, size = r;
+        for (int k = 1; k < s->levels; k++) {
+            int m = s->start[k];
+            while (m < s->start[k + 1] && parent[m] < c)
+                m++;
+            size += m - s->start[k];
+            c = m;
+        }
+        const int d = 2 * size - (N - 1) < 0 ? (N - 1) - 2 * size : 2 * size - (N - 1);
+        if (d < best_d)
+            best_d = d, best_r = r;
+    }
+    int c = 1 + best_r;
+    s->cut[0] = c;
+    for (int k = 1; k < s->levels; k++) {
+        int m = s->start[k];
+        while (m < s->start[k + 1] && parent[m] < c)
+            m++;
+        s->cut[k] = c = m;
+    }
+    return 0;
+}
+
+
+/* one frame of hw_word_scores_classes for the nodes of one part (hw_halves), in place, last node first; the largest
+ * value of each part, from -infinity */
+typedef struct {
+    const int32_t *parent; const int16_t *letter; const float *lp; const trie_split *s; int frames, t;
+    float blank, P, floor; float *L, *B; float best[2];
 } decode_job;
 
 static void decode_part(void *ctx, int part)
 {
     decode_job *j = ctx;
-    const int mid = 1 + (j->N - 1) / 2, n0 = part ? mid : 1, n1 = part ? j->N : mid;
     const int32_t *parent = j->parent;
     const int16_t *letter = j->letter;
-    const float *L = j->L, *B = j->B, P = j->P, floor = j->floor, blank = j->blank;
-    float *L2 = j->L2, *B2 = j->B2, best = -INFINITY;
-    for (int n = n0; n < n1; n++) {
-        const int p = parent[n], l = letter[n];
-        if (L[n] < floor && B[n] < floor && (p == 0 ? P < floor : (L[p] < floor && B[p] < floor))) {
-            L2[n] = B2[n] = NEG;
-            continue;
+    const float P = j->P, floor = j->floor, blank = j->blank;
+    float *L = j->L, *B = j->B, best = -INFINITY;
+    for (int k = j->s->levels - 1; k >= 0; k--) {
+        const int n0 = part ? j->s->cut[k] : j->s->start[k], n1 = part ? j->s->start[k + 1] : j->s->cut[k];
+        for (int n = n1 - 1; n >= n0; n--) {
+            const int p = parent[n], l = letter[n];
+            const float Ln = L[n], Bn = B[n];
+            if (Ln < floor && Bn < floor && (p == 0 ? P < floor : (L[p] < floor && B[p] < floor))) {
+                L[n] = B[n] = NEG;
+                continue;
+            }
+            float v = Ln;
+            if (p == 0)
+                v = logadd(v, P);
+            else {
+                v = logadd(v, B[p]);
+                if (letter[p] != l)
+                    v = logadd(v, L[p]);
+            }
+            const float l2 = v + j->lp[(size_t)l * j->frames + j->t], b2 = logadd(Bn, Ln) + blank;
+            L[n] = l2, B[n] = b2;
+            best = l2 > best ? l2 : best;
+            best = b2 > best ? b2 : best;
         }
-        float v = L[n];
-        if (p == 0)
-            v = logadd(v, P);
-        else {
-            v = logadd(v, B[p]);
-            if (letter[p] != l)
-                v = logadd(v, L[p]);
-        }
-        L2[n] = v + j->lp[(size_t)l * j->frames + j->t];
-        B2[n] = logadd(B[n], L[n]) + blank;
-        best = L2[n] > best ? L2[n] : best;
-        best = B2[n] > best ? B2[n] : best;
     }
     j->best[part] = best;
 }
@@ -1470,7 +1534,13 @@ void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, i
     const int N = trie->nodes;
     const int32_t *parent = trie->parent;
     const int16_t *letter = trie->letter;
-    float *L = work, *B = L + N, *L2 = B + N, *B2 = L2 + N;
+    float *L = work, *B = L + N;
+    trie_split s;
+    if (trie_halves(trie, &s) != 0) {
+        for (int m = 0; m < trie->words; m++)
+            out[m] = NAN;
+        return;
+    }
 
     float P = prefix_logprob(lp, classes, frames, 0);
     L[0] = B[0] = NEG;
@@ -1480,22 +1550,18 @@ void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, i
         B[n] = NEG;
         best = L[n] > best ? L[n] : best;
     }
-    decode_job j = {parent, letter, lp, frames, 0, N, 0, 0, 0, NULL, NULL, NULL, NULL, {0, 0}};
+    decode_job j = {parent, letter, lp, &s, frames, 0, 0, 0, 0, L, B, {0, 0}};
     for (int t = 1; t < frames; t++) {
         const float blank = lp[t], pref = prefix_logprob(lp, classes, frames, t);
-        /* the nodes in two halves; the largest value as by one loop from P + pref: the maximum of the values that
+        /* the nodes in two parts; the largest value as by one loop from P + pref: the maximum of the values that
            are not NaN (only best - beam is used, the same for +0 and -0) */
-        L2[0] = B2[0] = NEG;
         j.t = t, j.blank = blank, j.P = P, j.floor = beam > 0.0f ? best - beam : NEG;
-        j.L = L, j.B = B, j.L2 = L2, j.B2 = B2;
         hw_halves(decode_part, &j);
         float next_best = P + pref;
         for (int h = 0; h < 2; h++)
             next_best = j.best[h] > next_best ? j.best[h] : next_best;
         best = next_best;
         P += pref;
-        float *x = L; L = L2; L2 = x;
-        x = B; B = B2; B2 = x;
     }
     for (int m = 0; m < trie->words; m++) {
         const int n = trie->word_end[m];

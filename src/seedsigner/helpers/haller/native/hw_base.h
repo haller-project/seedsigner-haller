@@ -38,8 +38,24 @@ static inline hw_arena hw_arena_of(void *buffer, size_t size)
     return a;
 }
 
+#ifdef HW_MEMORY_STATS
+/* bench builds: every request of an arena that records its marks is noted with its call site (haller.c), so that the
+   requests live at the peak of each part of the block can be printed */
+void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char *file, int line);
+void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept);
+#define HW_SITE_ARGS , const char *file, int line
+#define HW_SITE_PASS , file, line
+#define hw_take(a, bytes) hw_take_at((a), (bytes), __FILE__, __LINE__)
+#define hw_vec_take(a, cap, elem) hw_vec_take_at((a), (cap), (elem), __FILE__, __LINE__)
+#else
+#define HW_SITE_ARGS
+#define HW_SITE_PASS
+#define hw_take hw_take_at
+#define hw_vec_take hw_vec_take_at
+#endif
+
 /* `bytes` from the arena, aligned on 8 bytes; NULL (and failed set) if it does not fit */
-static inline void *hw_take(hw_arena *a, size_t bytes)
+static inline void *hw_take_at(hw_arena *a, size_t bytes HW_SITE_ARGS)
 {
     bytes = (bytes + 7) & ~(size_t)7;
     if (a->failed || bytes > a->left) {
@@ -49,6 +65,10 @@ static inline void *hw_take(hw_arena *a, size_t bytes)
     void *p = a->next;
     a->next += bytes;
     a->left -= bytes;
+#ifdef HW_MEMORY_STATS
+    if (a->high)
+        hw_stat_take(a->high, p, bytes, file, line);
+#endif
     if (a->high && a->next > *a->high)
         *a->high = a->next;
     return p;
@@ -72,6 +92,10 @@ static inline void hw_shrink(hw_arena *a, void *p, size_t bytes, size_t kept)
     if (p && !a->failed && kept <= bytes && (uint8_t *)p + bytes == a->next) {
         a->next = (uint8_t *)p + kept;
         a->left += bytes - kept;
+#ifdef HW_MEMORY_STATS
+        if (a->high)
+            hw_stat_shrink(a->high, p, kept);
+#endif
     }
 }
 
@@ -83,9 +107,9 @@ typedef struct {
     int overflow;   /* set when a push did not fit */
 } hw_vec;
 
-static inline hw_vec hw_vec_take(hw_arena *a, size_t cap, size_t elem)
+static inline hw_vec hw_vec_take_at(hw_arena *a, size_t cap, size_t elem HW_SITE_ARGS)
 {
-    hw_vec v = {hw_take(a, cap * elem), 0, cap, elem, 0};
+    hw_vec v = {hw_take_at(a, cap * elem HW_SITE_PASS), 0, cap, elem, 0};
     if (!v.data)
         v.cap = 0, v.overflow = 1;
     return v;

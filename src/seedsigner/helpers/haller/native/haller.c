@@ -340,6 +340,87 @@ static void clear_part(const haller_ctx *c, size_t at, const uint8_t *end)
         memset(c->memory + at, 0, stop - at);
 }
 
+#ifdef HW_MEMORY_STATS
+/* Bench builds: the requests live in each part of the block (memo, scratch, search), as a stack of (start, size,
+   call site): a request starting at or below a live one ends it (the arenas hand out memory in order and are
+   copied by value). At each new peak of a part its stack is copied; haller_wipe prints the copy of each part. */
+#define STAT_DEPTH 2048
+typedef struct {
+    const uint8_t *start;
+    size_t bytes;
+    const char *file;
+    int line;
+} stat_req;
+typedef struct {
+    stat_req live[STAT_DEPTH], peak[STAT_DEPTH];
+    int nlive, npeak, dropped;
+    const uint8_t *peak_end;
+    const char *peak_stage;
+} stat_stack;
+static stat_stack stat_part[3];
+static hw_marks *stat_marks;
+static const char *stat_stage = "start";
+
+static int stat_part_of(uint8_t **high)
+{
+    if (!stat_marks)
+        return -1;
+    return high == &stat_marks->memo ? 0 : high == &stat_marks->scratch ? 1 : high == &stat_marks->search ? 2 : -1;
+}
+
+void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char *file, int line)
+{
+    const int k = stat_part_of(high);
+    if (k < 0)
+        return;
+    stat_stack *P = &stat_part[k];
+    while (P->nlive && P->live[P->nlive - 1].start >= start)
+        P->nlive--;
+    if (P->nlive == STAT_DEPTH) {
+        P->dropped++;
+        return;
+    }
+    P->live[P->nlive++] = (stat_req){start, bytes, file, line};
+    if (!P->peak_end || start + bytes > P->peak_end) {
+        P->peak_end = start + bytes;
+        memcpy(P->peak, P->live, (size_t)P->nlive * sizeof(stat_req));
+        P->npeak = P->nlive;
+        P->peak_stage = stat_stage;
+    }
+}
+
+void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept)
+{
+    const int k = stat_part_of(high);
+    if (k >= 0 && stat_part[k].nlive && stat_part[k].live[stat_part[k].nlive - 1].start == start)
+        stat_part[k].live[stat_part[k].nlive - 1].bytes = kept;
+}
+
+/* one line per call site live at the peak of each part (requests of the same site that follow each other are
+   summed): MEMSITE part stage offset bytes count file:line; offsets from the start of the part */
+static void stat_print(const haller_ctx *ctx)
+{
+    static const char *names[3] = {"memo", "scratch", "search"};
+    const uint8_t *base[3] = {ctx->memory, ctx->memory + SCRATCH_AT, ctx->memory + PHOTO_AT};
+    for (int k = 0; k < 3; k++) {
+        stat_stack *P = &stat_part[k];
+        for (int i = 0; i < P->npeak;) {
+            int j = i + 1;
+            size_t sum = P->peak[i].bytes;
+            while (j < P->npeak && P->peak[j].line == P->peak[i].line && !strcmp(P->peak[j].file, P->peak[i].file))
+                sum += P->peak[j++].bytes;
+            fprintf(stderr, "MEMSITE %s %s %ld %zu %d %s:%d\n", names[k], P->peak_stage ? P->peak_stage : "-",
+                    (long)(P->peak[i].start - base[k]), sum, j - i, P->peak[i].file, P->peak[i].line);
+            i = j;
+        }
+        if (P->dropped)
+            fprintf(stderr, "MEMSITE %s dropped %d\n", names[k], P->dropped);
+    }
+    memset(stat_part, 0, sizeof stat_part);
+    stat_stage = "start";
+}
+#endif
+
 void haller_wipe(haller_ctx *ctx)
 {
     if (!ctx)
@@ -354,6 +435,7 @@ void haller_wipe(haller_ctx *ctx)
                 ctx->marks.scratch ? (long)(ctx->marks.scratch - (ctx->memory + SCRATCH_AT)) : 0L,
                 ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L);
     fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
+    stat_print(ctx);
 #endif
     clear_part(ctx, 0, ctx->marks.memo);
     clear_part(ctx, SCRATCH_AT, ctx->marks.scratch);
@@ -453,6 +535,9 @@ static void on_stage(void *user, const char *name, int done, int total)
                   {"fp_read", HALLER_STAGE_FINGERPRINT}, {"fp_check", HALLER_STAGE_FINGERPRINT},
                   {"code", HALLER_STAGE_CODE}};
     haller_ctx *c = user;
+#ifdef HW_MEMORY_STATS
+    stat_stage = name;
+#endif
     for (size_t i = 0; i < sizeof stages / sizeof stages[0]; i++)
         if (!strcmp(name, stages[i].name)) {
             const int changed = c->progress.stage != stages[i].stage;
@@ -649,6 +734,9 @@ static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int he
     if (hw_ctx_init(&ctx->hw, &ctx->settings, &ctx->model->engine, memo, MEMO_BYTES, search, search_size, scratch,
                     SCRATCH_BYTES))
         return HALLER_ERR_MEMORY;
+#ifdef HW_MEMORY_STATS
+    stat_marks = m;
+#endif
     hw_ctx_marks(&ctx->hw, m);
     if (hw_ctx_photo(&ctx->hw, rows, width, height))
         return HALLER_ERR_MEMORY;

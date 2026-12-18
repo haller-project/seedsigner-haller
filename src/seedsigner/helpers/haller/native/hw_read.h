@@ -42,17 +42,25 @@ enum { HW_LINE_FINGERPRINT, HW_LINE_CODE, HW_LINE_OTHER_TEXT, HW_LINE_ROLES };
 /* A box of the search, identified by its index in the table of the context (ctx->boxes). */
 typedef struct {
     double ux, uy, a0, a1, c, h, score;
+#ifndef HW_LEAN_SEARCH
     int64_t pixels;
+#endif
     double ink;                   /* length of the ink along the text when the span was widened past it, else NaN */
     double cover[HW_LINE_ROLES];  /* share of the kernel on each line channel (0 for a channel absent) */
     double k;                     /* slope of the center line of a slanted box (slanted = 1) */
+#ifndef HW_LEAN_SEARCH
     int slanted;
-#ifdef HW_LEAN_SEARCH
-    /* board: what the search keeps per box in tables of the box capacity on the desktop (ctx->stats, ctx->fitted),
-       valid when its generation is the search's (ctx->search_gen); a copy of a box starts with none */
+#else
+    /* board: the same values in narrower fields (120 bytes per box instead of 136): the pixels of a box are at most
+       those of the photo (HALLER_MAX_SIDE squared fits in 32 bits), box indices are below HW_BOX_CAPACITY (at most
+       32,767 here), crop sides below HALLER_MAX_SIDE. What the search keeps per box in tables of the box capacity on
+       the desktop (ctx->stats, ctx->fitted), valid when its generation is the search's (ctx->search_gen); a copy of a
+       box starts with none. */
     uint8_t *stats_pixels;        /* the crop of the ink statistics */
-    int32_t stats_rows, stats_cols, fitted;
+    int32_t pixels;
+    int16_t stats_rows, stats_cols, fitted;
     uint16_t stats_gen, fitted_gen;
+    uint8_t slanted;
 #endif
 } hw_obox;
 
@@ -248,6 +256,10 @@ void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(v
    with more boxes fails to read (HALLER_ERR_MEMORY), it is never read with boxes left out. */
 #ifndef HW_BOX_CAPACITY
 #define HW_BOX_CAPACITY 16384
+#endif
+#ifdef HW_LEAN_SEARCH
+_Static_assert(HW_BOX_CAPACITY <= 32767, "HW_LEAN_SEARCH keeps box indices in 16 bits");
+_Static_assert(sizeof(hw_obox) <= 120, "hw_obox of HW_LEAN_SEARCH: 120 bytes");
 #endif
 
 /* the value returned by a function of the harness that fails (memory exhausted, invalid input) */

@@ -1002,6 +1002,8 @@ static int stats_crop(hw_ctx *ctx, const hw_det *d, int box, hw_stats_crop **out
         const int done = hw_crop_reduced(ctx, ctx->s->stats_reduce, q, 0, &px, &rows, &cols);
         if (done)
             return done;
+        if (rows > INT16_MAX || cols > INT16_MAX)   /* never with crops of a photo of HALLER_MAX_SIDE */
+            return HW_FAIL;
         o = &HW_BOX(ctx, box);
         o->stats_pixels = px, o->stats_rows = rows, o->stats_cols = cols, o->stats_gen = ctx->search_gen;
     }

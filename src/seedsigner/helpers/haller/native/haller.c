@@ -37,6 +37,10 @@
 #ifndef SEARCH_BYTES
 #define SEARCH_BYTES ((size_t)16 << 20)
 #endif
+#ifdef HW_LEAN_SEARCH
+_Static_assert((uint64_t)HALLER_MAX_SIDE * HALLER_MAX_SIDE <= INT32_MAX && HALLER_MAX_SIDE <= INT16_MAX,
+               "HW_LEAN_SEARCH keeps the pixels of a box in 32 bits and the sides of a crop in 16 bits");
+#endif
 #ifndef SEARCH_PER_PIXEL
 #define SEARCH_PER_PIXEL 4
 #endif

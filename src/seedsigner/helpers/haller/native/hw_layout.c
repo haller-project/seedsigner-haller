@@ -23,7 +23,7 @@ static int gather(hw_ctx *ctx, hw_arena *a, const int32_t *ids, int n, int cap, 
     if (a->failed)
         return HW_FAIL;
     for (int i = 0; i < n; i++) {
-        const hw_obox *b = &ctx->boxes[ids[i]];
+        const hw_obox *b = &HW_BOX(ctx, ids[i]);
         f->a0[i] = b->a0, f->a1[i] = b->a1, f->c[i] = b->c, f->h[i] = b->h;
         f->px[i] = f->before[i] = b->pixels;
     }
@@ -35,7 +35,7 @@ static void scatter(hw_ctx *ctx, const int32_t *ids, int n, const fields *f)
 {
     for (int i = 0; i < n; i++)
         if (f->px[i] != f->before[i]) {
-            hw_obox *b = &ctx->boxes[ids[i]];
+            hw_obox *b = &HW_BOX(ctx, ids[i]);
             b->a0 = f->a0[i], b->a1 = f->a1[i], b->c = f->c[i], b->h = f->h[i], b->pixels = f->px[i];
         }
 }
@@ -124,14 +124,14 @@ int hw_group_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
 static int compare_c(const void *x, const void *y, const void *context)
 {
     const hw_ctx *ctx = context;
-    const double a = ctx->boxes[*(const int32_t *)x].c, b = ctx->boxes[*(const int32_t *)y].c;
+    const double a = HW_BOX(ctx, *(const int32_t *)x).c, b = HW_BOX(ctx, *(const int32_t *)y).c;
     return a < b ? -1 : (b < a ? 1 : 0);
 }
 
 static int compare_a0(const void *x, const void *y, const void *context)
 {
     const hw_ctx *ctx = context;
-    const double a = ctx->boxes[*(const int32_t *)x].a0, b = ctx->boxes[*(const int32_t *)y].a0;
+    const double a = HW_BOX(ctx, *(const int32_t *)x).a0, b = HW_BOX(ctx, *(const int32_t *)y).a0;
     return a < b ? -1 : (b < a ? 1 : 0);
 }
 
@@ -161,7 +161,7 @@ int hw_rows_boxes(hw_ctx *ctx, const hw_ids *boxes, double h, hw_cols *out)
     if (a.failed)
         return HW_FAIL;
     for (int i = 0; i < ordered.n; i++)
-        c[i] = ctx->boxes[ordered.id[i]].c, bh[i] = ctx->boxes[ordered.id[i]].h;
+        c[i] = HW_BOX(ctx, ordered.id[i]).c, bh[i] = HW_BOX(ctx, ordered.id[i]).h;
     const int count = hw_rows_across(c, bh, ordered.n, h, ctx->s->same_line, row);
     if (cols_take(ctx, count, out))
         return HW_FAIL;
@@ -184,7 +184,7 @@ int hw_piece_count(const hw_ctx *ctx, const hw_ids *row, double h)
 {
     int n = 1;
     for (int i = 1; i < row->n; i++)
-        n += ctx->boxes[row->id[i]].a0 - ctx->boxes[row->id[i - 1]].a1 > ctx->s->grid_word_gap * h;
+        n += HW_BOX(ctx, row->id[i]).a0 - HW_BOX(ctx, row->id[i - 1]).a1 > ctx->s->grid_word_gap * h;
     return n;
 }
 
@@ -267,7 +267,7 @@ int hw_aligned_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
             if (objects[r] < 0)
                 return HW_FAIL;
         }
-        hw_obox *b = &ctx->boxes[objects[r]];
+        hw_obox *b = &HW_BOX(ctx, objects[r]);
         b->a0 = f.a0[r], b->a1 = f.a1[r], b->c = f.c[r], b->h = f.h[r], b->pixels = f.px[r];
     }
     return grid_cols(ctx, cells, rows, m, objects, out) ? -1 : 1;
@@ -316,9 +316,9 @@ int hw_merged_line(hw_ctx *ctx, const hw_ids *row)
     const int line = hw_box_copy(ctx, row->id[0]);
     if (line < 0)
         return HW_FAIL;
-    hw_obox *l = &ctx->boxes[line];
+    hw_obox *l = &HW_BOX(ctx, line);
     for (int i = 1; i < row->n; i++) {
-        const hw_obox *o = &ctx->boxes[row->id[i]];
+        const hw_obox *o = &HW_BOX(ctx, row->id[i]);
         /* each bound replaced only by a value strictly beyond it (on equal values the first box is kept) */
         if (o->a0 < l->a0)
             l->a0 = o->a0;
@@ -433,11 +433,11 @@ int hw_bridged_columns(hw_ctx *ctx, const hw_ids *boxes, hw_cols *columns, hw_co
         for (int i = 0; i + 1 < cols.n; i++) {
             double hi = 0, lo = 0;
             for (int j = 0; j < cols.col[i].n; j++)
-                if (!j || ctx->boxes[cols.col[i].id[j]].a1 > hi)
-                    hi = ctx->boxes[cols.col[i].id[j]].a1;
+                if (!j || HW_BOX(ctx, cols.col[i].id[j]).a1 > hi)
+                    hi = HW_BOX(ctx, cols.col[i].id[j]).a1;
             for (int j = 0; j < cols.col[i + 1].n; j++)
-                if (!j || ctx->boxes[cols.col[i + 1].id[j]].a0 < lo)
-                    lo = ctx->boxes[cols.col[i + 1].id[j]].a0;
+                if (!j || HW_BOX(ctx, cols.col[i + 1].id[j]).a0 < lo)
+                    lo = HW_BOX(ctx, cols.col[i + 1].id[j]).a0;
             corridors[2 * i] = hi;
             corridors[2 * i + 1] = lo;
             if (lo <= hi)
@@ -456,7 +456,7 @@ int hw_bridged_columns(hw_ctx *ctx, const hw_ids *boxes, hw_cols *columns, hw_co
         for (int r = 0; r < k; r++) {
             const hw_ids *row = &rows.col[sets[t][r]];
             for (int j = 0; j < row->n; j++) {
-                const hw_obox *b = &ctx->boxes[row->id[j]];
+                const hw_obox *b = &HW_BOX(ctx, row->id[j]);
                 spans[2 * m] = b->a0;
                 spans[2 * m + 1] = b->a1;
                 m++;
@@ -506,18 +506,18 @@ int hw_double_lines(hw_ctx *ctx, const hw_cols *columns, const hw_ids *boxes)
             continue;
         int doubled = 0;
         for (int li = 0; li < column->n; li++) {
-            const hw_obox *line = &ctx->boxes[column->id[li]];
+            const hw_obox *line = &HW_BOX(ctx, column->id[li]);
             pieces.n = 0;
             for (int i = 0; i < boxes->n; i++) {
                 double x, y;
-                hw_box_center(&ctx->boxes[boxes->id[i]], &x, &y);
+                hw_box_center(&HW_BOX(ctx, boxes->id[i]), &x, &y);
                 if (hw_covers(line, x, y, 0.2, 0.6))
                     pieces.id[pieces.n++] = boxes->id[i];
             }
             hw_sort_ids(ctx, &pieces, 1);
             double reach = -__builtin_inf();
             for (int i = 0; i < pieces.n; i++) {
-                const hw_obox *b = &ctx->boxes[pieces.id[i]];
+                const hw_obox *b = &HW_BOX(ctx, pieces.id[i]);
                 if (reach > -__builtin_inf() && b->a0 - reach > s->double_lines_gap * h) {
                     doubled++;
                     break;

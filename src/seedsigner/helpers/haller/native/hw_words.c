@@ -76,7 +76,7 @@ static hw_ids found_words(hw_ctx *ctx, const hw_det *d)
     hw_ids v = hw_ids_take(ctx, d->words.n);
     if (v.n >= 0)
         for (int i = 0; i < d->words.n; i++)
-            if (ctx->boxes[d->words.id[i]].score > 0)
+            if (HW_BOX(ctx, d->words.id[i]).score > 0)
                 v.id[v.n++] = d->words.id[i];
     return v;
 }
@@ -127,7 +127,7 @@ static int too_small(hw_ctx *ctx, const hw_det *d)
 /* the sides of the photo (indices of frame) touched by the card; returns their count */
 static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
 {
-    const intptr_t *p = d->card_pixels + 2 * (size_t)(card ? d->card_ends[card - 1] : 0);
+    const hw_px *p = d->card_pixels + 2 * (size_t)(card ? d->card_ends[card - 1] : 0);
     const int np = d->card_ends[card] - (card ? d->card_ends[card - 1] : 0);
     intptr_t ymin = p[0], ymax = p[0], xmin = p[1], xmax = p[1];
     for (int i = 1; i < np; i++) {
@@ -138,7 +138,7 @@ static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
     }
     /* the component of the card area holding this card kernel and no other */
     hw_arena a = hw_scratch(ctx);
-    intptr_t *px;
+    hw_px *px;
     int32_t *ends;
     const int count = hw_maps_components(d->maps, HW_MS_CARD, 1, &a, &a, &px, &ends);
     if (count < 0)
@@ -216,10 +216,10 @@ static int make_documents(hw_ctx *ctx, const hw_det *d, int merged, documents *d
     memset(docs, 0, sizeof *docs);
     for (int i = 0; i < d->words.n; i++) {
         const int b = d->words.id[i];
-        if (!(ctx->boxes[b].score > 0))
+        if (!(HW_BOX(ctx, b).score > 0))
             continue;
         double x, y;
-        hw_box_center(&ctx->boxes[b], &x, &y);
+        hw_box_center(&HW_BOX(ctx, b), &x, &y);
         const int g = card_of(ctx, d, x, y);
         int k = doc_index(docs, g);
         if (k < 0) {
@@ -256,7 +256,7 @@ static int make_documents(hw_ctx *ctx, const hw_det *d, int merged, documents *d
     for (int i = 0; i < d->numbers.n; i++) {
         const int b = d->numbers.id[i];
         double x, y;
-        hw_box_center(&ctx->boxes[b], &x, &y);
+        hw_box_center(&HW_BOX(ctx, b), &x, &y);
         int g = card_of(ctx, d, x, y);
         for (int t = 0; t < ns; t++)
             if (stray[t] == g)
@@ -309,7 +309,7 @@ static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, 
             return HW_FAIL;
         int ndark = 0;
         for (int i = 0; i < boxes.n; i++) {
-            dark[i] |= ctx->boxes[boxes.id[i]].h >= s->max_height_share * h;
+            dark[i] |= HW_BOX(ctx, boxes.id[i]).h >= s->max_height_share * h;
             ndark += dark[i];
         }
         if (ndark && boxes.n - ndark >= s->min_group_words) {
@@ -332,17 +332,17 @@ static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, 
         if (a.failed)
             return HW_FAIL;
         for (int i = 0; i < boxes.n; i++)
-            px[i] = (double)ctx->boxes[boxes.id[i]].pixels;
+            px[i] = (double)HW_BOX(ctx, boxes.id[i]).pixels;
         const double median = hw_median(px, boxes.n, work);
         int specks = 0;
         for (int i = 0; i < boxes.n; i++)
-            specks += (double)ctx->boxes[boxes.id[i]].pixels < s->speck * median;
+            specks += (double)HW_BOX(ctx, boxes.id[i]).pixels < s->speck * median;
         if (specks && boxes.n - specks >= s->min_group_words) {
             hw_ids kept = hw_ids_take(ctx, boxes.n);
             if (kept.n < 0)
                 return HW_FAIL;
             for (int i = 0; i < boxes.n; i++)
-                if ((double)ctx->boxes[boxes.id[i]].pixels >= s->speck * median)
+                if ((double)HW_BOX(ctx, boxes.id[i]).pixels >= s->speck * median)
                     ids_append(&kept, boxes.id[i]);
             boxes = docs->words[k] = kept;
             if (hw_copies(ctx, &boxes, &copies) || hw_group_boxes(ctx, &copies, &columns))
@@ -357,7 +357,7 @@ static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, 
         if (kept.n < 0)
             return HW_FAIL;
         for (int i = 0; i < boxes.n; i++)
-            if (ctx->boxes[boxes.id[i]].h >= s->min_height_share * h)
+            if (HW_BOX(ctx, boxes.id[i]).h >= s->min_height_share * h)
                 ids_append(&kept, boxes.id[i]);
         if (s->min_group_words <= kept.n && kept.n < boxes.n) {
             hw_cols other;
@@ -526,7 +526,7 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
         const double h = hw_median_height(ctx, boxes);
         int left = 0;
         for (int i = 0; i < boxes->n; i++) {
-            const hw_obox *b = &ctx->boxes[boxes->id[i]];
+            const hw_obox *b = &HW_BOX(ctx, boxes->id[i]);
             if (!hw_covered(ctx, &slots, boxes->id[i]) && b->a1 - b->a0 >= s->anchor_left_out_length * h)
                 left = 1;
         }
@@ -666,7 +666,7 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
             for (int j = 0; j < c->n; j++) {
                 double q[8];
                 static const double plain[3] = {0.0, 0.5, 0.5};
-                hw_box_quad(&ctx->boxes[c->id[j]], plain, q);
+                hw_box_quad(&HW_BOX(ctx, c->id[j]), plain, q);
                 for (int v = 0; v < 4; v++)
                     hw_to_photo(d, q[2 * v], q[2 * v + 1], &q[2 * v], &q[2 * v + 1]);
                 touching += hw_touches_frame(q, ctx->pw, ctx->ph, 8);
@@ -785,7 +785,7 @@ static int number_probabilities(hw_ctx *ctx, const hw_det *d, int box, double **
 {
     const hw_settings *s = ctx->s;
     double q[8];
-    hw_box_quad(&ctx->boxes[box], s->number_crop_margins, q);
+    hw_box_quad(&HW_BOX(ctx, box), s->number_crop_margins, q);
     for (int j = 0; j < 4; j++)
         hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
     uint8_t *px;
@@ -918,7 +918,7 @@ static int cut_card(hw_ctx *ctx, const hw_det *d, int g, const hw_ids *lines, in
     if (ns <= 0)
         return ns;
     static const int normal[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
-    const double ux = ctx->boxes[lines->id[0]].ux, uy = ctx->boxes[lines->id[0]].uy;
+    const double ux = HW_BOX(ctx, lines->id[0]).ux, uy = HW_BOX(ctx, lines->id[0]).uy;
     const double h = hw_median_height(ctx, lines);
     double longest = 0;
     for (int i = 0; i < s->seed_lengths_count; i++)
@@ -933,7 +933,7 @@ static int cut_card(hw_ctx *ctx, const hw_det *d, int g, const hw_ids *lines, in
             static const double plain[3] = {0.0, 0.5, 0.5};
             for (int i = 0; i < lines->n; i++) {
                 double q[8];
-                hw_box_quad(&ctx->boxes[lines->id[i]], plain, q);
+                hw_box_quad(&HW_BOX(ctx, lines->id[i]), plain, q);
                 for (int v = 0; v < 4; v++) {
                     const double e = q[2 * v] * nx + q[2 * v + 1] * ny;
                     if (first || e > end)
@@ -947,7 +947,7 @@ static int cut_card(hw_ctx *ctx, const hw_det *d, int g, const hw_ids *lines, in
             const hw_ids *lists[2] = {&d->words, &d->numbers};
             for (int l = 0; l < 2 && !beyond; l++)
                 for (int i = 0; i < lists[l]->n && !beyond; i++) {
-                    const hw_obox *b = &ctx->boxes[lists[l]->id[i]];
+                    const hw_obox *b = &HW_BOX(ctx, lists[l]->id[i]);
                     if (l == 0 && !(b->score > 0))
                         continue;
                     double x, y;
@@ -982,7 +982,7 @@ static hw_ids line_boxes(hw_ctx *ctx, const hw_det *d)
                 v.n = -1;
                 return v;
             }
-            memset(ctx->boxes[c].cover, 0, sizeof ctx->boxes[c].cover);
+            memset(HW_BOX(ctx, c).cover, 0, sizeof HW_BOX(ctx, c).cover);
             v.id[v.n++] = c;
         }
     return v;
@@ -1004,10 +1004,10 @@ static hw_ids obstacles(hw_ctx *ctx, const hw_det *d)
         v.id[v.n++] = d->set_aside.id[i];
     for (int r = 0; r < HW_LINE_ROLES; r++)
         for (int i = 0; i < d->lines[r].n; i++) {
-            const hw_obox *o = &ctx->boxes[d->lines[r].id[i]];
+            const hw_obox *o = &HW_BOX(ctx, d->lines[r].id[i]);
             int over = 0;
             for (int j = 0; j < words.n && !over; j++) {
-                const hw_obox *w = &ctx->boxes[words.id[j]];
+                const hw_obox *w = &HW_BOX(ctx, words.id[j]);
                 const double dc = w->c - o->c;
                 const double lo = w->a0 > o->a0 ? w->a0 : o->a0, hi = w->a1 < o->a1 ? w->a1 : o->a1;
                 over = (dc < 0 ? -dc : dc) < 0.5 * (w->h + o->h) && hi > lo;
@@ -1082,7 +1082,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     if (optional.n < 0)
         return HW_FAIL;
     for (int i = 0; i < d->words.n; i++) {
-        const hw_obox *b = &ctx->boxes[d->words.id[i]];
+        const hw_obox *b = &HW_BOX(ctx, d->words.id[i]);
         for (int r = 0; r < HW_LINE_ROLES; r++)
             if (b->cover[r] > s->cover_share) {
                 ids_append(&optional, d->words.id[i]);
@@ -1202,7 +1202,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         for (int j = 0; j < columns.col[i].n && !at_edge; j++) {
             double q[8];
             static const double plain[3] = {0.0, 0.5, 0.5};
-            hw_box_quad(&ctx->boxes[columns.col[i].id[j]], plain, q);
+            hw_box_quad(&HW_BOX(ctx, columns.col[i].id[j]), plain, q);
             for (int v = 0; v < 4; v++)
                 hw_to_photo(d, q[2 * v], q[2 * v + 1], &q[2 * v], &q[2 * v + 1]);
             at_edge = hw_touches_frame(q, ctx->pw, ctx->ph, 2);
@@ -1289,7 +1289,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     for (int v = 0; v < variants; v++)
         for (int k = 0; k < count; k++) {
             double *q = quads + ((size_t)v * count + k) * 8;
-            hw_box_quad(&ctx->boxes[lines.id[k]], s->crop_variants[v], q);
+            hw_box_quad(&HW_BOX(ctx, lines.id[k]), s->crop_variants[v], q);
             for (int j = 0; j < 4; j++)
                 hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
         }
@@ -1338,7 +1338,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
             if (p == &NO_INK)
                 continue;
             const int v = argmax(p, s->max_number);
-            const hw_obox *b = &ctx->boxes[lines.id[k]], *n = &ctx->boxes[nr.linked[k]];
+            const hw_obox *b = &HW_BOX(ctx, lines.id[k]), *n = &HW_BOX(ctx, nr.linked[k]);
             int linked;
             if (!s->link_channel) {
                 const double nm = (n->a0 + n->a1) / 2, gapb = b->a0 - nm, gapa = nm - b->a1;
@@ -1380,7 +1380,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         return HW_FAIL;
     for (int k = 0; k < count; k++) {
         out->doubtful[k] = anchored ? an->synthetic[k] : 0;
-        const hw_obox *b = &ctx->boxes[lines.id[k]];
+        const hw_obox *b = &HW_BOX(ctx, lines.id[k]);
         out->lengths[k] = (b->ink == b->ink ? b->ink : b->a1 - b->a0) / b->h;
     }
     int err;
@@ -1402,7 +1402,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     if (!out->left_out)
         return HW_FAIL;
     for (int i = 0; i < left.n; i++) {
-        const hw_obox *b = &ctx->boxes[left.id[i]];
+        const hw_obox *b = &HW_BOX(ctx, left.id[i]);
         double x, y;
         hw_box_center(b, &x, &y);
         out->left_out[5 * i] = b->score;
@@ -1426,7 +1426,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         return HW_FAIL;
     for (int i = 0; i < code->n; i++) {
         double x, y;
-        hw_box_center(&ctx->boxes[code->id[i]], &x, &y);
+        hw_box_center(&HW_BOX(ctx, code->id[i]), &x, &y);
         if (hw_in_document(ctx, d, x, y, g))
             ids_append(&codes, code->id[i]);
     }
@@ -1439,7 +1439,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     static const double plain[3] = {0.0, 0.5, 0.5};
     for (int i = 0; i < codes.n; i++) {
         double *q = out->code_outlines + 8 * i;
-        hw_box_quad(&ctx->boxes[codes.id[i]], plain, q);
+        hw_box_quad(&HW_BOX(ctx, codes.id[i]), plain, q);
         for (int j = 0; j < 4; j++)
             hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
         hw_crop *c = hw_fp_crop(ctx, d, codes.id[i], s->crop_variants[0], &err);
@@ -1466,14 +1466,14 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         for (int i = 0; i < d->lines[roles[t]].n; i++) {
             const int b = d->lines[roles[t]].id[i];
             double x, y;
-            hw_box_center(&ctx->boxes[b], &x, &y);
+            hw_box_center(&HW_BOX(ctx, b), &x, &y);
             if (!hw_in_document(ctx, d, x, y, g) || hw_covered(ctx, &taken, b))
                 continue;
             int holds = 0;
             for (int k = 0; k < lines.n && !holds; k++) {
                 double wx, wy;
-                hw_box_center(&ctx->boxes[lines.id[k]], &wx, &wy);
-                holds = hw_covers(&ctx->boxes[b], wx, wy, 0.2, 0.6);
+                hw_box_center(&HW_BOX(ctx, lines.id[k]), &wx, &wy);
+                holds = hw_covers(&HW_BOX(ctx, b), wx, wy, 0.2, 0.6);
             }
             if (!holds)
                 ids_append(&more, b);

@@ -119,8 +119,17 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->fill = 0;
     ctx->nboxes = 0;
     ctx->box_capacity = HW_BOX_CAPACITY;
+#ifdef HW_LEAN_SEARCH
+    /* box 0 in the last slot of the search part; the slots are taken from the arena's end by hw_box_new */
+    if (!ctx->search_base || ctx->search_size < sizeof(hw_obox))
+        return -1;
+    ctx->boxes = (hw_obox *)(ctx->search_base + (ctx->search_size / 8 * 8) - sizeof(hw_obox));
+    ctx->search.left = (size_t)((uint8_t *)ctx->boxes + sizeof(hw_obox) - ctx->search.next);
+    return 0;
+#else
     ctx->boxes = hw_take(&ctx->search, HW_BOX_CAPACITY * sizeof(hw_obox));
     return ctx->boxes ? 0 : -1;
+#endif
 }
 
 void hw_ctx_clear(hw_ctx *ctx)

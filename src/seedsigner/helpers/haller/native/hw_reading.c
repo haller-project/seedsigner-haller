@@ -19,6 +19,13 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
     if (stride < 1)
         stride = 1;
     hw_arena *A = &ctx->search;
+#ifdef HW_LEAN_SEARCH
+    /* board: the inputs and the run in the scratch part, only the compact state kept in the search part (the state
+       holds no pointer: it is read from its header wherever it lies) */
+    hw_arena scratch = hw_scratch(ctx);
+    if (!ctx->analysis_whole)
+        A = &scratch;
+#endif
     int32_t *counts = hw_take(A, (size_t)n * sizeof(int32_t)), *ids = hw_take(A, (size_t)n * stride * sizeof(int32_t));
     double *scores = hw_take(A, (size_t)n * stride * sizeof(double));
     int32_t *marked = hw_take(A, (size_t)(n + 1) * sizeof(int32_t));
@@ -47,8 +54,20 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
     memset(state, 0, size + 8);
     if (hw_analysis_run(state, size, n, stride, counts, ids, scores, &as, marked, nd))
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    if (!ctx->analysis_whole) {
+        const size_t kept = hw_analysis_compact(state);
+        void *moved = hw_take(&ctx->search, kept + 8);
+        if (!moved)
+            return HW_FAIL;
+        memcpy(moved, state, kept);
+        state = moved;
+        A = &ctx->search;
+    }
+#else
     if (!ctx->analysis_whole)
         hw_shrink(A, state, size + 8, hw_analysis_compact(state));
+#endif
     out->state = state;
     out->n = n;
     out->mnemonic = hw_take(A, (size_t)n * sizeof(int32_t));
@@ -441,8 +460,14 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
         }
     }
     hw_seed_reading reading;
+#ifdef HW_LEAN_SEARCH
+    uint8_t *reading_start = ctx->search.next;
+#endif
     if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, &reading))
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    uint8_t *reading_end = ctx->search.next;
+#endif
     /* the least probable words read again on their other crops */
     if (l->variants > 1) {
         int least[64];
@@ -486,8 +511,18 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
                     merged.abbreviated[merged.nabbreviated++] = best.abbreviated[j];
             merged.fit = best.fit > words[k].fit ? best.fit : words[k].fit;
             words[k] = merged;
+#ifdef HW_LEAN_SEARCH
+            /* board: the reading replaced is given back when nothing was taken after it (its words, flags and
+               analysis are read by nothing else) */
+            if (ctx->search.next == reading_end)
+                hw_rewind(&ctx->search, reading_start);
+            reading_start = ctx->search.next;
+#endif
             if (seed_reading(ctx, l, words, l->orders.order[0], min_seed_probability, &reading))
                 return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+            reading_end = ctx->search.next;
+#endif
         }
     }
     /* the readings of every order */

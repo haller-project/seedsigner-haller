@@ -87,7 +87,7 @@ typedef struct hw_det {
     double frame_at[4];
     hw_ids words, numbers, set_aside, lines[HW_LINE_ROLES];
     int cards;                    /* card kernels: pixels ((y, x) pairs), ends (cumulated, without a leading 0) */
-    intptr_t *card_pixels;
+    hw_px *card_pixels;
     int32_t *card_ends;
     double *card_centers;         /* hw_card_centers */
     int reassigned;
@@ -135,6 +135,8 @@ struct hw_word_reading_s;
    across readings until it clears them: haller_wipe clears what lies below, not the whole block. */
 typedef struct {
     uint8_t *memo, *search, *scratch;
+    uint8_t *boxes;               /* HW_LEAN_SEARCH: the lowest address of the box table (it grows down from the end
+                                     of the search part), NULL if no box */
 } hw_marks;
 
 /* Context of the reading of a photo. */
@@ -151,7 +153,7 @@ typedef struct {
     size_t scratch_size;
     hw_line_memo *memo;
     int memos;
-    hw_obox *boxes;               /* boxes of the search of the photo */
+    hw_obox *boxes;               /* boxes of the search of the photo (read by HW_BOX) */
     int nboxes, box_capacity;
     const uint8_t *photo;         /* the photo read, gray, pw x ph */
     int pw, ph;
@@ -206,6 +208,15 @@ static inline hw_arena hw_scratch(const hw_ctx *ctx)
     a.high = ctx->marks ? &ctx->marks->scratch : NULL;
     return a;
 }
+/* box `i` of the table of the context. HW_LEAN_SEARCH (board): the table takes no fixed capacity; it grows down from
+   the end of the search part, one box at a time (ctx->boxes is box 0, the last slot), so that only the boxes made
+   are counted; the arena's requests and the table fail cleanly when they meet. */
+#ifdef HW_LEAN_SEARCH
+#define HW_BOX(ctx, i) ((ctx)->boxes[-(ptrdiff_t)(i)])
+#else
+#define HW_BOX(ctx, i) ((ctx)->boxes[(i)])
+#endif
+
 /* kinds of the attempts (HW_EVENT_ATTEMPT), as haller_progress.attempt_kind */
 enum { HW_EVENT_ATTEMPT, HW_EVENT_DOCUMENT, HW_EVENT_WORD };
 enum { HW_ATTEMPT_FIRST, HW_ATTEMPT_LIST, HW_ATTEMPT_CROSSED };
@@ -606,7 +617,7 @@ void hw_maps_row(void *maps, int row, int channel, const float *values);
 int hw_maps_bit(const hw_maps *m, int k, int y, int x);
 float hw_maps_value(const hw_maps *m, int v, int y, int x);
 int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
-                       intptr_t **pixels, int32_t **ends);
+                       hw_px **pixels, int32_t **ends);
 int hw_card_label(const hw_det *d, int y, int x);
 /* hw_card_of on the cards of the detection */
 int hw_det_card_of(const hw_det *d, double x, double y, double shrink);

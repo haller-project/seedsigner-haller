@@ -76,7 +76,7 @@ static hw_crop *crop_of(hw_ctx *ctx, const hw_det *d, int box, const double *mar
     if (ctx->ncrops >= ctx->crop_capacity)
         return NULL;
     double q[8];
-    hw_box_quad(&ctx->boxes[box], margins, q);
+    hw_box_quad(&HW_BOX(ctx, box), margins, q);
     for (int j = 0; j < 4; j++)
         hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
     hw_crop *c = &ctx->crops[ctx->ncrops];
@@ -225,7 +225,7 @@ static double stroke_sum(stroke_stream *s, int kind, size_t n)
 static int fit(hw_ctx *ctx, const hw_det *d, int box, double before, double after)
 {
     const hw_settings *s = ctx->s;
-    const hw_obox b = ctx->boxes[box];
+    const hw_obox b = HW_BOX(ctx, box);
     const double h = b.h;
     double lo = b.a0 - s->fp_fit_reach * h > before ? b.a0 - s->fp_fit_reach * h : before;
     double hi = b.a1 + s->fp_fit_reach * h < after ? b.a1 + s->fp_fit_reach * h : after;
@@ -465,7 +465,7 @@ done:
     const int fitted = hw_box_copy(ctx, box);
     if (fitted < 0)
         return HW_FAIL;
-    hw_obox *o = &ctx->boxes[fitted];
+    hw_obox *o = &HW_BOX(ctx, fitted);
     o->a0 = a0, o->a1 = a1, o->k = slope, o->c = centre_line, o->slanted = 1;
     return fitted;
 }
@@ -486,7 +486,7 @@ static int fitted_box(hw_ctx *ctx, const hw_det *d, int box)
         if (others.n < 0)
             return HW_FAIL;
         for (int i = 0; i < d->words.n; i++)
-            if (ctx->boxes[d->words.id[i]].score > 0)
+            if (HW_BOX(ctx, d->words.id[i]).score > 0)
                 others.id[others.n++] = d->words.id[i];
         for (int i = 0; i < d->numbers.n; i++)
             others.id[others.n++] = d->numbers.id[i];
@@ -545,14 +545,14 @@ static hw_crop *first_accepted(hw_ctx *ctx, const hw_det *d, const int *boxes, i
 int hw_with_number(hw_ctx *ctx, int line, const hw_ids *numbers, int after)
 {
     const hw_settings *s = ctx->s;
-    const hw_obox l = ctx->boxes[line];
+    const hw_obox l = HW_BOX(ctx, line);
     const double middle = (l.a0 + l.a1) / 2;
     int before_n = 0, beyond_n = 0;
     double a0 = l.a0, a1 = l.a1;
     int first_b = 1, first_e = 1;
     double min_b = 0, max_e = 0;
     for (int i = 0; i < numbers->n; i++) {
-        const hw_obox *n = &ctx->boxes[numbers->id[i]];
+        const hw_obox *n = &HW_BOX(ctx, numbers->id[i]);
         const double dc = n->c - l.c, mh = l.h > n->h ? l.h : n->h;
         if (!((dc < 0 ? -dc : dc) < s->same_line * mh))
             continue;
@@ -577,8 +577,8 @@ int hw_with_number(hw_ctx *ctx, int line, const hw_ids *numbers, int after)
     const int wide = hw_box_copy(ctx, line);
     if (wide < 0)
         return -2;
-    ctx->boxes[wide].a0 = a0;
-    ctx->boxes[wide].a1 = a1;
+    HW_BOX(ctx, wide).a0 = a0;
+    HW_BOX(ctx, wide).a1 = a1;
     return wide;
 }
 
@@ -642,8 +642,8 @@ static int pieces_of(hw_ctx *ctx, int line, const hw_ids *boxes, hw_ids *out)
         return HW_FAIL;
     for (int i = 0; i < boxes->n; i++) {
         double x, y;
-        hw_box_center(&ctx->boxes[boxes->id[i]], &x, &y);
-        if (hw_covers(&ctx->boxes[line], x, y, 0.2, 0.6))
+        hw_box_center(&HW_BOX(ctx, boxes->id[i]), &x, &y);
+        if (hw_covers(&HW_BOX(ctx, line), x, y, 0.2, 0.6))
             out->id[out->n++] = boxes->id[i];
     }
     hw_sort_ids(ctx, out, 1);
@@ -752,10 +752,10 @@ int hw_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int cou
         return HW_FAIL;
     for (int r = 0; r < nr; r++) {
         double x, y;
-        hw_box_center(&ctx->boxes[rows[r].line], &x, &y);
+        hw_box_center(&HW_BOX(ctx, rows[r].line), &x, &y);
         int covered = 0;
         for (int t = 0; t < nt; t++)
-            covered |= hw_covers(&ctx->boxes[tried[t].line], x, y, 0.2, 0.6);
+            covered |= hw_covers(&HW_BOX(ctx, tried[t].line), x, y, 0.2, 0.6);
         if (!covered)
             tried[nt++] = rows[r];
     }
@@ -764,7 +764,7 @@ int hw_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int cou
     if (around.n < 0)
         return HW_FAIL;
     for (int i = 0; i < d->words.n; i++)
-        if (ctx->boxes[d->words.id[i]].score > 0)
+        if (HW_BOX(ctx, d->words.id[i]).score > 0)
             around.id[around.n++] = d->words.id[i];
     for (int i = 0; i < d->numbers.n; i++)
         around.id[around.n++] = d->numbers.id[i];
@@ -790,8 +790,8 @@ int hw_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int cou
         const int e = hw_ink_line(ctx, d, line, &around, __builtin_inf(), ctx->s->ink_digit_gap, ext);
         if (e)
             return e;
-        ctx->boxes[line].a0 = ext[0];
-        ctx->boxes[line].a1 = ext[1];
+        HW_BOX(ctx, line).a0 = ext[0];
+        HW_BOX(ctx, line).a1 = ext[1];
         const int wide = hw_with_number(ctx, line, numbers, 1);
         if (wide < -1)
             return HW_FAIL;
@@ -859,7 +859,7 @@ int hw_among_lines(hw_ctx *ctx, const hw_det *d, const hw_cols *columns, int cou
 static int compare_length_desc(const void *x, const void *y, const void *context)
 {
     const hw_ctx *ctx = context;
-    const hw_obox *a = &ctx->boxes[*(const int32_t *)x], *b = &ctx->boxes[*(const int32_t *)y];
+    const hw_obox *a = &HW_BOX(ctx, *(const int32_t *)x), *b = &HW_BOX(ctx, *(const int32_t *)y);
     const double la = -(a->a1 - a->a0), lb = -(b->a1 - b->a0);
     return la < lb ? -1 : (lb < la ? 1 : 0);
 }
@@ -888,8 +888,8 @@ static int among_words(hw_ctx *ctx, const hw_ids *words, int b)
         return 1;
     for (int w = 0; w < words->n; w++) {
         double x, y;
-        hw_box_center(&ctx->boxes[words->id[w]], &x, &y);
-        if (hw_covers(&ctx->boxes[b], x, y, 0.2, 0.6))
+        hw_box_center(&HW_BOX(ctx, words->id[w]), &x, &y);
+        if (hw_covers(&HW_BOX(ctx, b), x, y, 0.2, 0.6))
             return 1;
     }
     return 0;
@@ -910,10 +910,10 @@ static void join_rows(hw_ctx *ctx, const hw_ids *lines, const hw_ids *extra, hw_
 {
     const hw_settings *s = ctx->s;
     for (int i = 0; i < extra->n; i++) {
-        const hw_obox *e = &ctx->boxes[extra->id[i]];
+        const hw_obox *e = &HW_BOX(ctx, extra->id[i]);
         int joined = 0;
         for (int k = 0; k < lines->n && !joined; k++) {
-            hw_obox *l = &ctx->boxes[lines->id[k]];
+            hw_obox *l = &HW_BOX(ctx, lines->id[k]);
             const double h = e->h > l->h ? e->h : l->h;
             const double across = e->c > l->c ? e->c - l->c : l->c - e->c;
             if (across < s->same_line * h && e->a0 <= l->a1 + s->ink_digit_gap * h
@@ -969,8 +969,8 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
         for (int i = 0; i < d->words.n; i++) {
             const int b = d->words.id[i];
             double x, y;
-            hw_box_center(&ctx->boxes[b], &x, &y);
-            if (ctx->boxes[b].score > 0 && hw_in_document(ctx, d, x, y, g) && !among_words(ctx, &words, b))
+            hw_box_center(&HW_BOX(ctx, b), &x, &y);
+            if (HW_BOX(ctx, b).score > 0 && hw_in_document(ctx, d, x, y, g) && !among_words(ctx, &words, b))
                 extra.id[extra.n++] = b;
         }
         if (!extra.n)
@@ -983,7 +983,7 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
         return HW_FAIL;
     for (int i = 0; i < channel->n; i++) {
         double x, y;
-        hw_box_center(&ctx->boxes[channel->id[i]], &x, &y);
+        hw_box_center(&HW_BOX(ctx, channel->id[i]), &x, &y);
         if (hw_in_document(ctx, d, x, y, g))
             on_doc.id[on_doc.n++] = channel->id[i];
     }
@@ -1018,7 +1018,7 @@ int hw_channel_fingerprint(hw_ctx *ctx, const hw_det *d, int g, const hw_cols *c
         int is_extra = 0;   /* the word boxes left out no longer stop the ink of a line */
         for (int k = 0; k < extra.n && !is_extra; k++)
             is_extra = extra.id[k] == d->words.id[i];
-        if (ctx->boxes[d->words.id[i]].score > 0 && !is_extra)
+        if (HW_BOX(ctx, d->words.id[i]).score > 0 && !is_extra)
             around.id[around.n++] = d->words.id[i];
     }
     for (int i = 0; i < d->numbers.n; i++)

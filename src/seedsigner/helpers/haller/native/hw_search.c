@@ -20,7 +20,15 @@ int hw_box_new(hw_ctx *ctx)
 {
     if (ctx->nboxes >= ctx->box_capacity)
         return HW_FAIL;
-    hw_obox *b = &ctx->boxes[ctx->nboxes];
+#ifdef HW_LEAN_SEARCH
+    /* one more slot below the table, taken from the end of the arena */
+    if (ctx->search.failed || ctx->search.left < sizeof(hw_obox))
+        return HW_FAIL;
+    ctx->search.left -= sizeof(hw_obox);
+    if (ctx->marks && (!ctx->marks->boxes || (uint8_t *)&HW_BOX(ctx, ctx->nboxes) < ctx->marks->boxes))
+        ctx->marks->boxes = (uint8_t *)&HW_BOX(ctx, ctx->nboxes);
+#endif
+    hw_obox *b = &HW_BOX(ctx, ctx->nboxes);
     memset(b, 0, sizeof *b);
     b->ink = __builtin_nan("");
     return ctx->nboxes++;
@@ -31,7 +39,7 @@ int hw_box_copy(hw_ctx *ctx, int id)
 {
     const int c = hw_box_new(ctx);
     if (c >= 0)
-        ctx->boxes[c] = ctx->boxes[id];
+        HW_BOX(ctx, c) = HW_BOX(ctx, id);
     return c;
 }
 
@@ -93,7 +101,7 @@ void hw_to_photo(const hw_det *d, double u, double v, double *x, double *y)
 /* connected components of a map > 0 with at least `least` pixels: pixels (y, x) and cumulated ends */
 typedef struct {
     int count;
-    intptr_t *pixels;
+    hw_px *pixels;
     int32_t *ends;   /* cumulated, without a leading 0 */
 } hw_kernels;
 
@@ -109,7 +117,7 @@ static int kernels_of(hw_ctx *ctx, const hw_maps *m, int k, int least, hw_kernel
 
 /* angle of the principal axis of n pixels and their elongation (ratio of the eigenvalues of their covariance, the
    smaller one at least 0.05) */
-static int principal_angle(hw_ctx *ctx, const intptr_t *pixels, int n, double *angle, double *elongation)
+static int principal_angle(hw_ctx *ctx, const hw_px *pixels, int n, double *angle, double *elongation)
 {
     hw_arena a = hw_scratch(ctx);
     double *work = hw_take(&a, 3 * (size_t)n * sizeof(double)), m[3];
@@ -192,7 +200,7 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, d
         const int id = hw_box_new(ctx);
         if (id < 0)
             return HW_FAIL;
-        hw_obox *box = &ctx->boxes[id];
+        hw_obox *box = &HW_BOX(ctx, id);
         box->ux = ux;
         box->uy = uy;
         box->h = f[0];
@@ -250,7 +258,7 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
                 int64_t on = 0;
                 for (int32_t j = b; j < e; j++)
                     on += hw_maps_bit(m, HW_MS_LINE + r, (int)wk.pixels[2 * (size_t)j], (int)wk.pixels[2 * (size_t)j + 1]);
-                ctx->boxes[d->words.id[i]].cover[r] = (double)on / (double)(e - b);
+                HW_BOX(ctx, d->words.id[i]).cover[r] = (double)on / (double)(e - b);
             }
         }
     }
@@ -445,7 +453,7 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
     extent e = {0, 0, 0, 0, 0};
     double q[8];
     for (int i = 0; i < d->words.n; i++) {
-        const hw_obox *b = &ctx->boxes[d->words.id[i]];
+        const hw_obox *b = &HW_BOX(ctx, d->words.id[i]);
         if (b->score <= 0)
             continue;
         hw_box_quad(b, QUAD_DEFAULT, q);
@@ -468,7 +476,7 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
         return 0;
     if (d->reassigned) {
         for (int i = 0; i < d->numbers.n; i++) {
-            const hw_obox *b = &ctx->boxes[d->numbers.id[i]];
+            const hw_obox *b = &HW_BOX(ctx, d->numbers.id[i]);
             if (b->score <= 0)
                 continue;
             hw_box_quad(b, QUAD_DEFAULT, q);
@@ -477,7 +485,7 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
         }
         for (int r = HW_LINE_FINGERPRINT; r <= HW_LINE_CODE; r++)
             for (int i = 0; i < d->lines[r].n; i++) {
-                hw_box_quad(&ctx->boxes[d->lines[r].id[i]], QUAD_DEFAULT, q);
+                hw_box_quad(&HW_BOX(ctx, d->lines[r].id[i]), QUAD_DEFAULT, q);
                 for (int j = 0; j < 4; j++)
                     add_point(&e, d, q[2 * j], q[2 * j + 1]);
             }
@@ -514,7 +522,11 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
         if (found) {
             /* the first detection gives the region only: its objects are given back. Its boxes stay in
                the table of the context, the indices of the boxes of the second one unchanged */
+#ifdef HW_LEAN_SEARCH
+            hw_rewind(&ctx->search, before.next);   /* the slots of the box table taken since are kept */
+#else
             ctx->search = before;
+#endif
             hw_det *closer = hw_take(&ctx->search, sizeof(hw_det));
             if (!closer || hw_detect(ctx, region, closer))
                 return HW_FAIL;
@@ -542,9 +554,9 @@ int hw_covers(const hw_obox *line, double x, double y, double margin, double acr
 int hw_covered(const hw_ctx *ctx, const hw_ids *lines, int box)
 {
     double x, y;
-    hw_box_center(&ctx->boxes[box], &x, &y);
+    hw_box_center(&HW_BOX(ctx, box), &x, &y);
     for (int i = 0; i < lines->n; i++)
-        if (hw_covers(&ctx->boxes[lines->id[i]], x, y, 0.2, 0.6))
+        if (hw_covers(&HW_BOX(ctx, lines->id[i]), x, y, 0.2, 0.6))
             return 1;
     return 0;
 }
@@ -558,7 +570,7 @@ double hw_median_height(hw_ctx *ctx, const hw_ids *boxes)
     if (a.failed)
         return __builtin_nan("");
     for (int i = 0; i < boxes->n; i++)
-        h[i] = ctx->boxes[boxes->id[i]].h;
+        h[i] = HW_BOX(ctx, boxes->id[i]).h;
     return hw_median(h, boxes->n, work);
 }
 
@@ -586,10 +598,10 @@ int hw_column_at_edge(hw_ctx *ctx, const hw_ids *lines, double w, double h)
     if (a.failed)
         return HW_FAIL;
     for (int i = 1; i < lines->n; i++)
-        gaps[i - 1] = ctx->boxes[lines->id[i]].c - ctx->boxes[lines->id[i - 1]].c;
+        gaps[i - 1] = HW_BOX(ctx, lines->id[i]).c - HW_BOX(ctx, lines->id[i - 1]).c;
     const double spacing = hw_median(gaps, lines->n - 1, work);
     for (int e = 0; e < 2; e++) {
-        const hw_obox *b = &ctx->boxes[lines->id[e ? lines->n - 1 : 0]];
+        const hw_obox *b = &HW_BOX(ctx, lines->id[e ? lines->n - 1 : 0]);
         const double sign = e ? 1.0 : -1.0;
         double x, y;
         point(b, (b->a0 + b->a1) / 2, b->c + sign * ctx->s->edge_lines * spacing, &x, &y);
@@ -603,13 +615,13 @@ int hw_column_at_edge(hw_ctx *ctx, const hw_ids *lines, double w, double h)
    of the nearest box after it, at most following - 0.5 h */
 void hw_row_bounds(const hw_ctx *ctx, int b, const hw_ids *others, double following, double *before, double *after)
 {
-    const hw_obox *box = &ctx->boxes[b];
+    const hw_obox *box = &HW_BOX(ctx, b);
     int have_lo = 0, have_hi = 0;
     double best_lo = 0, best_hi = 0;
     for (int i = 0; i < others->n; i++) {
         if (others->id[i] == b)
             continue;
-        const hw_obox *o = &ctx->boxes[others->id[i]];
+        const hw_obox *o = &HW_BOX(ctx, others->id[i]);
         const double dc = o->c - box->c;
         if (!((dc < 0 ? -dc : dc) < 0.5 * (o->h + box->h)
               && (o->a1 <= box->a0 + 0.5 * box->h || o->a0 >= box->a1 - 0.5 * box->h)))
@@ -796,7 +808,7 @@ int hw_band_written(hw_ctx *ctx, const hw_det *d, int box)
         return HW_FAIL;
     static const double band[3] = {0.0, 0.3, 0.3};
     double q[8];
-    hw_box_quad(&ctx->boxes[box], band, q);
+    hw_box_quad(&HW_BOX(ctx, box), band, q);
     hw_fill_polygon(q, 4, w, h, m);
     /* the sigmoid is monotonic: the highest probability of the band reaches `written` if one of its pixels does */
     for (int y = 0; y < h; y++)
@@ -896,7 +908,7 @@ static int stats_crop(hw_ctx *ctx, const hw_det *d, int box, hw_stats_crop **out
     if (!c->known) {
         const double margins[3] = {0.0, ctx->s->stats_margin, ctx->s->stats_margin};
         double q[8];
-        hw_box_quad(&ctx->boxes[box], margins, q);
+        hw_box_quad(&HW_BOX(ctx, box), margins, q);
         for (int j = 0; j < 4; j++) {
             double x, y;
             hw_to_photo(d, q[2 * j], q[2 * j + 1], &x, &y);
@@ -1016,7 +1028,7 @@ static double norm_2(double x, double y)   /* np.linalg.norm of a 2-vector */
 int hw_ink_strip(hw_ctx *ctx, const hw_det *d, int box, double a0, double a1, double span, uint8_t **out,
                      int *rows, int *cols)
 {
-    hw_obox strip = ctx->boxes[box];
+    hw_obox strip = HW_BOX(ctx, box);
     strip.a0 = a0;
     strip.a1 = a1;
     const double margins[3] = {0.0, span, span};
@@ -1099,7 +1111,7 @@ static int ink_columns(hw_ctx *ctx, hw_arena *a, const hw_det *d, int box, doubl
 int hw_ink_reach(hw_ctx *ctx, const hw_det *d, int box, double before, double after, double gap, double *out)
 {
     const hw_settings *s = ctx->s;
-    const hw_obox *b = &ctx->boxes[box];
+    const hw_obox *b = &HW_BOX(ctx, box);
     const double h = b->h, a0 = b->a0, a1 = b->a1;
     out[0] = a0;
     out[1] = a1;
@@ -1161,7 +1173,7 @@ int hw_ink_reach(hw_ctx *ctx, const hw_det *d, int box, double before, double af
 /* 1 and (a0, a1) of the longest group of strokes of an empty slot, 0 if none, < 0 on error */
 int hw_ink_slot(hw_ctx *ctx, const hw_det *d, int box, double *out)
 {
-    const hw_obox *b = &ctx->boxes[box];
+    const hw_obox *b = &HW_BOX(ctx, box);
     hw_arena a = hw_scratch(ctx);
     uint8_t *inked, *dark;
     double *middle, per;
@@ -1223,7 +1235,7 @@ int hw_ink_extend(hw_ctx *ctx, const hw_det *d, const hw_cols *cols, const hw_id
     for (int ci = 0; ci < cols->n; ci++) {
         double m = 0;
         for (int i = 0; i < cols->col[ci].n; i++) {
-            const double a0 = ctx->boxes[cols->col[ci].id[i]].a0;
+            const double a0 = HW_BOX(ctx, cols->col[ci].id[i]).a0;
             if (!i || a0 < m)
                 m = a0;
         }
@@ -1237,7 +1249,7 @@ int hw_ink_extend(hw_ctx *ctx, const hw_det *d, const hw_cols *cols, const hw_id
             if (starts[j] > starts[ci] && starts[j] < following)
                 following = starts[j];
         for (int i = 0; i < column->n; i++, k++) {
-            const hw_obox *b = &ctx->boxes[column->id[i]];
+            const hw_obox *b = &HW_BOX(ctx, column->id[i]);
             if (skip && skip[k]) {
                 found[2 * i] = b->a0;
                 found[2 * i + 1] = b->a1;
@@ -1253,17 +1265,17 @@ int hw_ink_extend(hw_ctx *ctx, const hw_det *d, const hw_cols *cols, const hw_id
                 v[i] = found[2 * i];
             const double m0 = hw_median(v, column->n, work);
             for (int i = 0; i < column->n; i++)
-                v[i] = ctx->boxes[column->id[i]].h;
+                v[i] = HW_BOX(ctx, column->id[i]).h;
             const double start = m0 - s->ink_align * hw_median(v, column->n, work);
             for (int i = 0; i < column->n; i++) {
-                const double a0 = ctx->boxes[column->id[i]].a0;
+                const double a0 = HW_BOX(ctx, column->id[i]).a0;
                 const double inner = start < a0 ? start : a0;   /* min(b.a0, start) */
                 if (inner > found[2 * i])                        /* max(a0, ...) */
                     found[2 * i] = inner;
             }
         }
         for (int i = 0; i < column->n; i++) {
-            hw_obox *b = &ctx->boxes[column->id[i]];
+            hw_obox *b = &HW_BOX(ctx, column->id[i]);
             const double a0 = found[2 * i], a1 = found[2 * i + 1];
             if (b->ink == b->ink)
                 b->ink += (b->a0 - a0) + (a1 - b->a1);

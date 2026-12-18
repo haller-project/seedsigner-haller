@@ -99,6 +99,15 @@ static inline void hw_shrink(hw_arena *a, void *p, size_t bytes, size_t kept)
     }
 }
 
+/* gives back everything taken from `mark` on (mark: a value of a->next taken before); nothing after a failure */
+static inline void hw_rewind(hw_arena *a, uint8_t *mark)
+{
+    if (mark && !a->failed && mark <= a->next) {
+        a->left += (size_t)(a->next - mark);
+        a->next = mark;
+    }
+}
+
 /* ---------- arrays of variable length, of a capacity fixed when taken from the arena ---------- */
 
 typedef struct {

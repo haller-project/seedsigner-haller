@@ -184,7 +184,7 @@ static int32_t find(int32_t *parent, int32_t i)
 }
 
 int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
-                       intptr_t **pixels, int32_t **ends)
+                       hw_px **pixels, int32_t **ends)
 {
     const int h = m->mh, w = m->mw;
     /* runs in raster order */
@@ -249,7 +249,7 @@ int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw
         if (kept[c] >= 0)
             at[c] = total, total += size[c];
     }
-    intptr_t *px = hw_take(out_arena, (size_t)(2 * total + 2) * sizeof(intptr_t));
+    hw_px *px = hw_take(out_arena, (size_t)(2 * total + 2) * sizeof(hw_px));
     int32_t *en = hw_take(out_arena, (size_t)(nk + 1) * sizeof(int32_t));
     if (!px || !en)
         return -1;

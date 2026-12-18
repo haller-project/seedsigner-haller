@@ -2095,7 +2095,7 @@ int hw_box_init_f(const int64_t *pixels, int n, const float *probability, const 
 
 /* ---------- connected components and sigmoid ---------- */
 
-int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work, intptr_t *pixels,
+int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work, hw_px *pixels,
                         int32_t *ends)
 {
     if (h < 1 || w < 1)
@@ -2116,8 +2116,8 @@ int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int3
     for (size_t i = 0; i < size; i++) {
         const int32_t k = labels[i];
         if (k > 0) {
-            pixels[2 * (size_t)at[k]] = (intptr_t)(i / (size_t)w);
-            pixels[2 * (size_t)at[k] + 1] = (intptr_t)(i % (size_t)w);
+            pixels[2 * (size_t)at[k]] = (hw_px)(i / (size_t)w);
+            pixels[2 * (size_t)at[k] + 1] = (hw_px)(i % (size_t)w);
             at[k]++;
         }
     }
@@ -2144,7 +2144,7 @@ void hw_sigmoid_f(const float *z, size_t n, float *out)
 
 /* variances of x and y and their covariance, (x - mean x) * (y - mean y) averaged, over the pixel coordinates (x the
    column, y the row); every mean a pairwise sum divided by n (hw_mean_np). work: 3 * n doubles. */
-int hw_principal_moments(const intptr_t *pixels, int n, double *work, double *out)
+int hw_principal_moments(const hw_px *pixels, int n, double *work, double *out)
 {
     if (n < 1)
         return -1;
@@ -2754,7 +2754,7 @@ double hw_median(const double *x, int n, double *work)
 
 /* ---------- detection: cover of the word kernels, card of a point, link score ---------- */
 
-void hw_kernel_cover(const intptr_t *pixels, const int32_t *ends, int count, const uint8_t *mask, int w, double *out)
+void hw_kernel_cover(const hw_px *pixels, const int32_t *ends, int count, const uint8_t *mask, int w, double *out)
 {
     for (int k = 0; k < count; k++) {
         int64_t on = 0;
@@ -2765,7 +2765,7 @@ void hw_kernel_cover(const intptr_t *pixels, const int32_t *ends, int count, con
     }
 }
 
-void hw_card_centers(const intptr_t *pixels, const int32_t *ends, int count, double *out)
+void hw_card_centers(const hw_px *pixels, const int32_t *ends, int count, double *out)
 {
     for (int k = 0; k < count; k++) {
         int64_t sy = 0, sx = 0;

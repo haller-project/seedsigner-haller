@@ -13,6 +13,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* one coordinate of a pixel list ((y, x) pairs of the connected components): intptr_t as numpy's indices, int16_t in
+   board builds (HW_LEAN_SEARCH: 4 B per pixel instead of 16; the maps are far smaller than 32,768 pixels a side) */
+#ifdef HW_LEAN_SEARCH
+typedef int16_t hw_px;
+#else
+typedef intptr_t hw_px;
+#endif
+
 /*
  * A grayscale image (h x w bytes) reduced by a square factor >= 1: each block
  * averaged with the rounding of Image.reduce(factor) of Pillow 9.4 to 13.0
@@ -220,19 +228,19 @@ int hw_box_init(const int64_t *pixels, int n, const void *probability, int proba
 
 /*
  * Connected components of a mask: hw_components, then the (y, x) pixels of components 1..n one after the other in
- * raster order (pixels: 2 intptr_t values per pixel of a component), component k from ends[k - 1] to ends[k]
+ * raster order (pixels: 2 hw_px values per pixel of a component), component k from ends[k - 1] to ends[k]
  * (ends[0] = 0). labels, work: h * w int32 values; ends: h * w / 2 + 2 values at most (n + 1). Returns n.
  * hw_sigmoid_f: 1 / (1 + exp(-clip(z, -50, 50))) in float32; out may be z.
  */
-int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work, intptr_t *pixels,
+int hw_component_pixels(const uint8_t *mask, int h, int w, int32_t *labels, int32_t *work, hw_px *pixels,
                         int32_t *ends);
 void hw_sigmoid_f(const float *z, size_t n, float *out);
 
 /*
- * Second moments of n pixels ((y, x) pairs, intptr_t), for their principal angle: out = (variance of x, variance of
+ * Second moments of n pixels ((y, x) pairs, hw_px), for their principal angle: out = (variance of x, variance of
  * y, covariance), means by pairwise sums. work: 3 * n doubles. Returns 0, or -1 without pixel.
  */
-int hw_principal_moments(const intptr_t *pixels, int n, double *work, double *out);
+int hw_principal_moments(const hw_px *pixels, int n, double *work, double *out);
 
 /*
  * Gap and line test of every word with every number: words and numbers as (a0, a1, c, h)
@@ -336,8 +344,8 @@ int hw_row_words(int n, double *a0, double *a1, double *c, double *h, int64_t *p
  * hw_card_centers, labels and card_area of the detection, h x w); hw_link_score, the mean sigmoid of the link logits
  * (float32, h x w) at points evenly spaced from a to b, work: hypot(b - a) + 2 floats.
  */
-void hw_kernel_cover(const intptr_t *pixels, const int32_t *ends, int count, const uint8_t *mask, int w, double *out);
-void hw_card_centers(const intptr_t *pixels, const int32_t *ends, int count, double *out);
+void hw_kernel_cover(const hw_px *pixels, const int32_t *ends, int count, const uint8_t *mask, int w, double *out);
+void hw_card_centers(const hw_px *pixels, const int32_t *ends, int count, double *out);
 int hw_card_of(double x, double y, int count, const double *centers, const int32_t *labels, const uint8_t *card_area,
                int h, int w, double shrink);
 /* the link map as stored by the detection: float32, or with HW_LINK_Q 8-bit codes of step 1 / HW_LINK_Q */

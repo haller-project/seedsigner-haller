@@ -436,16 +436,29 @@ void haller_wipe(haller_ctx *ctx)
      * reading: clearing it all took 0.3 s for 70 MB on a Pi Zero. */
 #ifdef HW_MEMORY_STATS
     /* bench builds: the highest bytes used in each part by the reading (memo, scratch, search with the photo copy) */
+#ifdef HW_LEAN_SEARCH
+    /* the box table at the end of the search part: its largest size added to the search part's peak (an upper bound:
+       the two ends may not reach their highest at the same time) and printed apart */
+    const long box_bytes = ctx->marks.boxes
+        ? (long)(ctx->hw.search_base + ctx->hw.search_size / 8 * 8 - ctx->marks.boxes) : 0L;
+    fprintf(stderr, "BOXTABLE %ld\n", box_bytes);
+#else
+    const long box_bytes = 0;
+#endif
     if (ctx->marks.memo || ctx->marks.scratch || ctx->marks.search)
         fprintf(stderr, "MEMPEAK %ld %ld %ld\n", ctx->marks.memo ? (long)(ctx->marks.memo - ctx->memory) : 0L,
                 ctx->marks.scratch ? (long)(ctx->marks.scratch - (ctx->memory + SCRATCH_AT)) : 0L,
-                ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L);
+                (ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L) + box_bytes);
     fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
     stat_print(ctx);
 #endif
     clear_part(ctx, 0, ctx->marks.memo);
     clear_part(ctx, SCRATCH_AT, ctx->marks.scratch);
     clear_part(ctx, PHOTO_AT, ctx->marks.search);
+#ifdef HW_LEAN_SEARCH
+    if (ctx->marks.boxes)   /* the box table, at the end of the search part */
+        memset(ctx->marks.boxes, 0, (size_t)(ctx->hw.search_base + ctx->hw.search_size / 8 * 8 - ctx->marks.boxes));
+#endif
     __asm__ __volatile__("" : : "r"(ctx->memory) : "memory");
     volatile uint8_t *q = (volatile uint8_t *)ctx;
     for (size_t i = 0; i < sizeof *ctx; i++)

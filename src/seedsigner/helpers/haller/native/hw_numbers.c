@@ -11,7 +11,7 @@ static double *rows6(hw_ctx *ctx, hw_arena *a, const hw_ids *boxes)
     if (!r)
         return NULL;
     for (int i = 0; i < boxes->n; i++) {
-        const hw_obox *b = &ctx->boxes[boxes->id[i]];
+        const hw_obox *b = &HW_BOX(ctx, boxes->id[i]);
         r[6 * i] = b->a0, r[6 * i + 1] = b->a1, r[6 * i + 2] = b->c, r[6 * i + 3] = b->h;
         r[6 * i + 4] = b->ux, r[6 * i + 5] = b->uy;
     }
@@ -61,7 +61,7 @@ int hw_split_at_numbers_boxes(hw_ctx *ctx, const hw_ids *words, const hw_ids *nu
     if (a.failed || !w || !n)
         return HW_FAIL;
     for (int i = 0; i < words->n; i++)
-        pixels[i] = ctx->boxes[words->id[i]].pixels;
+        pixels[i] = HW_BOX(ctx, words->id[i]).pixels;
     const int count = hw_split_at_numbers(w, pixels, words->n, n, numbers->n, ctx->s->same_line, src, spans, px, tmp);
     *out = hw_ids_take(ctx, count);
     if (out->n < 0)
@@ -72,7 +72,7 @@ int hw_split_at_numbers_boxes(hw_ctx *ctx, const hw_ids *words, const hw_ids *nu
             id = hw_box_copy(ctx, id);
             if (id < 0)
                 return HW_FAIL;
-            hw_obox *b = &ctx->boxes[id];
+            hw_obox *b = &HW_BOX(ctx, id);
             b->a0 = spans[2 * k], b->a1 = spans[2 * k + 1], b->pixels = px[k];
         }
         out->id[out->n++] = id;
@@ -133,7 +133,7 @@ static int band_order(hw_ctx *ctx, const hw_cols *columns, int32_t *order)
         const hw_ids *c = &columns->col[ci];
         int k = 0;
         for (int i = 0; i + 1 < rows; i++) {
-            gaps[i] = ctx->boxes[c->id[i + 1]].c - ctx->boxes[c->id[i]].c;
+            gaps[i] = HW_BOX(ctx, c->id[i + 1]).c - HW_BOX(ctx, c->id[i]).c;
             if (gaps[i] > gaps[k])
                 k = i;
         }
@@ -277,8 +277,8 @@ int hw_numbered_columns(hw_ctx *ctx, const hw_ids *words_in, const hw_ids *numbe
             continue;
         double m = 0;
         for (int j = 0; j < ncols.col[i].n; j++)
-            if (!j || ctx->boxes[ncols.col[i].id[j]].a0 < m)
-                m = ctx->boxes[ncols.col[i].id[j]].a0;
+            if (!j || HW_BOX(ctx, ncols.col[i].id[j]).a0 < m)
+                m = HW_BOX(ctx, ncols.col[i].id[j]).a0;
         /* insertion sort, stable: equal starts keep their order */
         int at = ns;
         while (at > 0 && starts[at - 1] > m) {
@@ -297,7 +297,7 @@ int hw_numbered_columns(hw_ctx *ctx, const hw_ids *words_in, const hw_ids *numbe
         if ((bands[k] = hw_ids_take(ctx, words.n)).n < 0)
             return HW_FAIL;
     for (int i = 0; i < words.n; i++) {
-        const hw_obox *b = &ctx->boxes[words.id[i]];
+        const hw_obox *b = &HW_BOX(ctx, words.id[i]);
         const double middle = (b->a0 + b->a1) / 2;
         int k = 0;
         for (int j = 0; j < ns; j++)
@@ -388,8 +388,8 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
     for (int i = 0; i < grouped.n; i++) {
         double m = 0;
         for (int j = 0; j < grouped.col[i].n; j++)
-            if (!j || ctx->boxes[grouped.col[i].id[j]].a0 < m)
-                m = ctx->boxes[grouped.col[i].id[j]].a0;
+            if (!j || HW_BOX(ctx, grouped.col[i].id[j]).a0 < m)
+                m = HW_BOX(ctx, grouped.col[i].id[j]).a0;
         start_of[i] = m;
         if (grouped.col[i].n >= 2)
             keep[ncol++] = i;
@@ -423,11 +423,11 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
             fol[at++] = followings[ci];
         }
     for (int k = 0; k < nw; k++) {
-        const hw_obox *b = &ctx->boxes[words.id[k]];
+        const hw_obox *b = &HW_BOX(ctx, words.id[k]);
         w4[4 * k] = b->a0, w4[4 * k + 1] = b->a1, w4[4 * k + 2] = b->c, w4[4 * k + 3] = b->h;
     }
     for (int j = 0; j < nn; j++) {
-        const hw_obox *b = &ctx->boxes[flat[j]];
+        const hw_obox *b = &HW_BOX(ctx, flat[j]);
         n4[4 * j] = b->a0, n4[4 * j + 1] = b->a1, n4[4 * j + 2] = b->c, n4[4 * j + 3] = b->h;
     }
     double drift[2] = {0.0, 0.0};
@@ -468,7 +468,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
                 for (int j = 0; j < nn; j++)
                     if (on[(size_t)k * nn + j] && (best < 0 || gap[(size_t)k * nn + j] < gap[(size_t)k * nn + best]))
                         best = j;
-                const hw_obox *b = &ctx->boxes[words.id[k]], *n = &ctx->boxes[flat[best]];
+                const hw_obox *b = &HW_BOX(ctx, words.id[k]), *n = &HW_BOX(ctx, flat[best]);
                 x[i] = (b->a0 + b->a1) / 2 - (n->a0 + n->a1) / 2;
                 y[i] = b->c - n->c;
                 hh[i] = b->h > n->h ? b->h : n->h;
@@ -555,10 +555,10 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
         const int k = pairs[p].k, j = pairs[p].j;
         if (placed[k])
             continue;
-        const hw_obox *b = &ctx->boxes[words.id[k]];
+        const hw_obox *b = &HW_BOX(ctx, words.id[k]);
         int fits = 1;
         for (int i = 0; i < extras[j] && fits; i++) {
-            const hw_obox *w = &ctx->boxes[words.id[extra[(size_t)j * (nw + 1) + i]]];
+            const hw_obox *w = &HW_BOX(ctx, words.id[extra[(size_t)j * (nw + 1) + i]]);
             const double dc = w->c - b->c, mh = w->h > b->h ? w->h : b->h;
             fits = (dc < 0 ? -dc : dc) < s->same_line * mh;
         }
@@ -601,14 +601,14 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
         int c = 0;
         for (int k = 0; k < nw; k++)
             if (users[k] == 1)
-                hs[c++] = ctx->boxes[words.id[k]].h;
+                hs[c++] = HW_BOX(ctx, words.id[k]).h;
         if (c) {
             single_h = hw_median(hs, c, work);
             have_single = 1;
         }
     }
     for (int j = 0; j < nn; j++) {
-        const hw_obox *n = &ctx->boxes[flat[j]];
+        const hw_obox *n = &HW_BOX(ctx, flat[j]);
         for (int i = 0; i < founds[j]; i++) {
             const int k = found[(size_t)j * (nw + 1) + i];
             int id = words.id[k];
@@ -616,7 +616,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
                 id = hw_box_copy(ctx, id);
                 if (id < 0)
                     return HW_FAIL;
-                hw_obox *b = &ctx->boxes[id];
+                hw_obox *b = &HW_BOX(ctx, id);
                 b->h = have_single ? single_h : 1.5 * n->h;
                 b->c = n->c + drift[0] * ((b->a0 + b->a1) / 2 - (n->a0 + n->a1) / 2) + drift[1];
             }
@@ -629,7 +629,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
         return HW_FAIL;
     int count = 0;
     for (int j = 0; j < nn; j++) {
-        const hw_obox *n = &ctx->boxes[flat[j]];
+        const hw_obox *n = &HW_BOX(ctx, flat[j]);
         slot *sl = &slots[j];
         sl->number = flat[j];
         sl->synthetic = !founds[j];
@@ -637,9 +637,9 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
             const int box = hw_box_copy(ctx, found_box[(size_t)j * (nw + 1)]);
             if (box < 0)
                 return HW_FAIL;
-            hw_obox *b = &ctx->boxes[box];
+            hw_obox *b = &HW_BOX(ctx, box);
             for (int i = 1; i < founds[j]; i++)
-                merge(b, &ctx->boxes[found_box[(size_t)j * (nw + 1) + i]]);
+                merge(b, &HW_BOX(ctx, found_box[(size_t)j * (nw + 1) + i]));
             b->ink = b->a1 - b->a0;
             const double lead = n->a1 + s->number_word_gap * n->h;
             if (lead < b->a0)
@@ -650,7 +650,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
             const int box = hw_box_copy(ctx, flat[j]);
             if (box < 0)
                 return HW_FAIL;
-            hw_obox *b = &ctx->boxes[box];
+            hw_obox *b = &HW_BOX(ctx, box);
             b->a0 = n->a1 + 0.3 * n->h;
             const double end = fol[j] - 0.5 * n->h, len = b->a0 + s->slot_length * n->h;
             b->a1 = len < end ? len : end;
@@ -672,24 +672,24 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
         int c = 0;
         for (int j = 0; j < nn; j++)
             if (!slots[j].synthetic)
-                hs[c++] = ctx->boxes[slots[j].box].h;
+                hs[c++] = HW_BOX(ctx, slots[j].box).h;
         double h;
         if (c) {
             h = hw_median(hs, c, work);
         } else {
             for (int j = 0; j < nn; j++)
-                hs[j] = ctx->boxes[slots[j].number].h;
+                hs[j] = HW_BOX(ctx, slots[j].number).h;
             h = 1.2 * hw_median(hs, nn, work);
         }
         int ni = 0;
         for (int j = 0; j < nn; j++) {
             if (slots[j].filled)
                 continue;
-            const hw_obox *n = &ctx->boxes[slots[j].number];
+            const hw_obox *n = &HW_BOX(ctx, slots[j].number);
             const int box = hw_box_copy(ctx, slots[j].box);
             if (box < 0)
                 return HW_FAIL;
-            hw_obox *b = &ctx->boxes[box];
+            hw_obox *b = &HW_BOX(ctx, box);
             b->h = h;
             b->c = n->c + drift[0] * ((b->a0 + b->a1) / 2 - (n->a0 + n->a1) / 2) + drift[1];
             double ext[2];
@@ -697,7 +697,7 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
             if (f < 0)
                 return f;
             if (f) {
-                b = &ctx->boxes[box];
+                b = &HW_BOX(ctx, box);
                 b->a0 = ext[0];
                 b->a1 = ext[1];
                 inked[ni] = j;

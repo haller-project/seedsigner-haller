@@ -380,7 +380,7 @@ static void run(input *in)
     }
     int32_t *labels = malloc(sizeof(int32_t) * n), *work = malloc(sizeof(int32_t) * (n + 1));
     int32_t *ends = malloc(sizeof(int32_t) * (n + 2));
-    intptr_t *pixels = malloc(sizeof(intptr_t) * 2 * n);
+    hw_px *pixels = malloc(sizeof(hw_px) * 2 * n);
     const int count = hw_component_pixels(mask, h, w, labels, work, pixels, ends);
     /* the components of the store of the maps (runs) are those of hw_component_pixels, pixel for pixel */
     {
@@ -397,7 +397,7 @@ static void run(input *in)
         const size_t size = 64 * n + 4096;
         void *buffer = malloc(size);
         hw_arena a = hw_arena_of(buffer, size);
-        intptr_t *px;
+        hw_px *px;
         int32_t *en;
         const int c2 = hw_maps_components(&m, 0, 1, &a, &a, &px, &en);
         if (c2 != count)

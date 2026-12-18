@@ -580,6 +580,7 @@ Python fallback.
 | `harness.c` | numeric and geometric functions of the reading code: crops and homography, ink columns, line numbers, analysis of the seeds, grouping of the boxes into lines and columns, links of the numbers, WCC (encoding and decoding) |
 | `hw_read.c` | outputs of the networks on a crop, kept once per crop for an image; reading of a line as a fingerprint or a WCC |
 | `hw_search.c` | boxes of the detector maps, detection of the document, detection again on its region |
+| `hw_maps.c` | the detector's output maps in the form the decoding reads, filled row by row: bit masks, values at the pixels the decoding reads, link map |
 | `hw_layout.c` | lines, columns and grids of the boxes |
 | `hw_numbers.c` | line numbers: slots anchored on the numbers, reading orders, reading of a number |
 | `hw_find.c` | lines tried as the fingerprint or the WCC |

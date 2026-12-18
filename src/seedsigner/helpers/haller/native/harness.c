@@ -868,16 +868,70 @@ void hw_number_probabilities(const float *lp, int classes, int frames, int count
 static void log_total(const float *h_on, const float *h_off, int count, int batch, int length,
                       double log_scale, float *flat, double *out);
 
+/*
+ * Fingerprint posteriors with a checkpointed forward pass. The probabilities of a frame are computed when the frame is
+ * read (the same lattice_exp of the same outputs), so no table of classes x frames is kept. The forward pass keeps the
+ * lattice state (start, q_on, q_off, h_on, h_off) at the first frame of each segment of `seg` frames; the backward
+ * pass then runs over the segments from the last one, each one first run forward again from its checkpoint to give its
+ * entering states. The lattice computes the same values in the same order, so the outputs are the same bits as with
+ * the entering states of all frames kept (frames x length x 16 floats).
+ */
+
+/* lattice state of one checkpoint, in floats: start, q_on, q_off, h_on, h_off */
+static size_t lattice_state(int length, int count, int longest)
+{
+    return (size_t)count * (1 + 2 * (size_t)longest + 2 * (size_t)length * 16);
+}
+
+/* frames per segment: the smallest size of the checkpoints and of the entering states of one segment */
+static int posterior_segment(int frames, int length, int count, int longest)
+{
+    const size_t state = lattice_state(length, count, longest), cell = (size_t)length * 16;
+    int best = frames > 0 ? frames : 1;
+    size_t smallest = (size_t)best * cell;
+    for (int seg = 1; seg < frames; seg++) {
+        const size_t n = (size_t)((frames + seg - 1) / seg - 1) * state + (size_t)seg * cell;
+        if (n < smallest) {
+            smallest = n;
+            best = seg;
+        }
+    }
+    return best;
+}
+
+/* floats of the work after the scales (see hw_digit_posteriors for the layout) */
+static size_t posterior_floats(int frames, int length, int count, int longest)
+{
+    const size_t cell = (size_t)length * 16, state = lattice_state(length, count, longest);
+    const int seg = posterior_segment(frames, length, count, longest);
+    const size_t segments = frames > 0 ? (size_t)((frames + seg - 1) / seg) : 1;
+    size_t lattice = (size_t)count * (length * 17 + 16 + longest);
+    if (lattice < 4 * cell)
+        lattice = 4 * cell;
+    return HW_NUM_CLASSES                       /* probabilities of one frame */
+           + cell                               /* mask */
+           + state                              /* start, q_on, q_off, h_on, h_off */
+           + (size_t)seg * cell                 /* entering states of one segment */
+           + lattice                            /* work of hw_fp_lattice, then the backward pass's temporaries */
+           + 2 * cell                           /* b_on, b_off */
+           + 2 * (size_t)count * longest        /* copies of valid and differs in float */
+           + cell                               /* posterior in float */
+           + (segments - 1) * state;            /* checkpoints */
+}
+
 size_t hw_digit_posteriors_work_size(int frames, int length, int count, int longest)
 {
-    return ((size_t)HW_NUM_CLASSES * frames                 /* p */
-            + (size_t)length * 16                          /* mask */
-            + (size_t)count * (1 + 2 * longest)            /* start, q_on, q_off */
-            + 2 * (size_t)count * length * 16              /* h_on, h_off */
-            + (size_t)frames * length * 16 + frames        /* entering, scales */
-            + (size_t)count * (length * 17 + 16 + longest) /* work of hw_fp_lattice */
-            + 6 * (size_t)length * 16                      /* backward pass */
-            + 2 * (size_t)count * longest + (size_t)length * 16) * sizeof(double);   /* copies of the tables in float */
+    return (size_t)(frames > 0 ? frames : 0) * sizeof(double)
+           + posterior_floats(frames, length, count, longest) * sizeof(float);
+}
+
+/* lattice probabilities of frame t (lattice_probabilities for one frame): HW_NUM_CLASSES floats */
+static void frame_probabilities(const float *lp, int classes, int frames, int t, float *p)
+{
+    for (int c = 0; c < HW_NUM_CLASSES; c++)
+        p[c] = lattice_exp(lp[(size_t)c * frames + t]);
+    if (classes > HW_NUM_CLASSES)
+        p[0] = lattice_exp(hw_logaddexpf_np(lp[t], lp[(size_t)HW_NUM_CLASSES * frames + t]));
 }
 
 int hw_digit_posteriors(const float *lp, int classes, int frames, int length, int count, int longest,
@@ -885,21 +939,24 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
                         const uint8_t *same_as_last, const int32_t *hex_classes, double *work,
                         double *log_likelihood, double *posterior)
 {
-    const int cell = length * 16;
-    /* the layout of the work: the scales in double first, then the lattice in float (about half of the size given
-     * by hw_digit_posteriors_work_size), the copies of valid and differs and the posterior in float after it */
+    const int cell = length * 16, seg = posterior_segment(frames, length, count, longest);
+    const size_t state = lattice_state(length, count, longest);
+    size_t lattice_size = (size_t)count * (length * 17 + 16 + longest);
+    if (lattice_size < 4 * (size_t)cell)
+        lattice_size = 4 * (size_t)cell;
+    /* the layout of the work: the scales in double, then floats */
     double *scales = work;
-    float *p = (float *)(scales + frames), *mask = p + (size_t)HW_NUM_CLASSES * frames, *start = mask + cell;
+    float *p = (float *)(scales + (frames > 0 ? frames : 0)), *mask = p + HW_NUM_CLASSES, *start = mask + cell;
     float *q_on = start + count, *q_off = q_on + (size_t)count * longest, *h_on = q_off + (size_t)count * longest;
     float *h_off = h_on + (size_t)count * cell, *entering = h_off + (size_t)count * cell;
-    float *lattice = entering + (size_t)frames * cell;
-    float *b_on = lattice + (size_t)count * (length * 17 + 16 + longest), *b_off = b_on + cell;
-    float *onward = b_off + cell, *n_on = onward + cell, *n_off = n_on + cell, *total = n_off + cell;
-    float *room = total + cell;
+    float *lattice = entering + (size_t)seg * cell;
+    float *onward = lattice, *n_on = onward + cell, *n_off = n_on + cell, *total = n_off + cell;
+    float *b_on = lattice + lattice_size, *b_off = b_on + cell;
+    float *room = b_off + cell;
     const float *valid_l = lattice_table(valid, (size_t)count * longest, &room);
     const float *differs_l = lattice_table(differs, (size_t)count * longest, &room);
     float *post = room;   /* the posterior summed in float, copied to `posterior` at the end */
-    lattice_probabilities(lp, classes, frames, p);
+    float *checkpoints = post + cell;   /* state at the first frame of segments 1, 2, ... */
     for (int i = 0; i < cell; i++)
         mask[i] = 1.0;
     for (int k = 0; k < count; k++)
@@ -909,10 +966,15 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
     memset(h_on, 0, (size_t)count * cell * sizeof(float));
     memset(h_off, 0, (size_t)count * cell * sizeof(float));
     double log_scale = 0.0;
-    if (frames)
-        hw_fp_lattice(p, HW_NUM_CLASSES, frames, mask, 1, length, count, longest, labels, valid_l, differs_l, last,
-                      same_as_last, hex_classes, start, q_on, q_off, h_on, h_off, &log_scale, entering, scales,
+    /* forward pass: the scales of all frames and the checkpoints */
+    for (int t = 0; t < frames; t++) {
+        if (t > 0 && t % seg == 0)
+            memcpy(checkpoints + (size_t)(t / seg - 1) * state, start, state * sizeof(float));
+        frame_probabilities(lp, classes, frames, t, p);
+        hw_fp_lattice(p, HW_NUM_CLASSES, 1, mask, 1, length, count, longest, labels, valid_l, differs_l, last,
+                      same_as_last, hex_classes, start, q_on, q_off, h_on, h_off, &log_scale, NULL, scales + t,
                       lattice);
+    }
     double ll;
     log_total(h_on, h_off, count, 1, length, log_scale, lattice, &ll);   /* the work of hw_fp_lattice is free again */
     if (!hw_is_finite(ll)) {
@@ -931,42 +993,67 @@ int hw_digit_posteriors(const float *lp, int classes, int frames, int length, in
     double back_scale = 0.0;
     for (int i = 0; i < cell; i++)
         post[i] = 0;
-    add_posterior(post, entering + (size_t)(frames - 1) * cell, b_on, hw_exp((scales[frames - 1] + back_scale) - ll),
-                  cell);
-    for (int t = frames - 2; t >= 0; t--) {
-        const float blank = p[t + 1];
-        float digits[16];
-        for (int c = 0; c < 16; c++)
-            digits[c] = p[(size_t)hex_classes[c] * frames + t + 1];
-        for (int j = 0; j < length; j++)
-            for (int c = 0; c < 16; c++)
-                onward[j * 16 + c] = j < length - 1 ? digits[c] * b_on[(j + 1) * 16 + c] : (float)0;
-        for (int j = 0; j < length; j++)
-            total[j] = hw_sum_f_np(onward + j * 16, 16);
-        float top_on = b_on[0], top_off = b_off[0];
-        for (int j = 0; j < length; j++)
-            for (int c = 0; c < 16; c++) {
-                const int i = j * 16 + c;
-                n_on[i] = digits[c] * b_on[i] + blank * b_off[i] + total[j] - onward[i];
-                n_off[i] = blank * b_off[i] + total[j];
+    float blank_next = 0, digits_next[16];   /* probabilities of frame t + 1 for the backward step to frame t */
+    for (int s = (frames - 1) / seg; s >= 0; s--) {
+        const int t0 = s * seg, t1 = t0 + seg < frames ? t0 + seg : frames;
+        /* the entering states of the segment, from its checkpoint (the scales are kept from the forward pass) */
+        if (s == 0) {
+            for (int k = 0; k < count; k++)
+                start[k] = 1.0;
+            memset(start + count, 0, (state - (size_t)count) * sizeof(float));
+        } else {
+            memcpy(start, checkpoints + (size_t)(s - 1) * state, state * sizeof(float));
+        }
+        double unused = 0.0;
+        for (int t = t0; t < t1; t++) {
+            frame_probabilities(lp, classes, frames, t, p);
+            hw_fp_lattice(p, HW_NUM_CLASSES, 1, mask, 1, length, count, longest, labels, valid_l, differs_l, last,
+                          same_as_last, hex_classes, start, q_on, q_off, h_on, h_off, &unused,
+                          entering + (size_t)(t - t0) * cell, NULL, lattice);
+        }
+        for (int t = t1 - 1; t >= t0; t--) {
+            if (t == frames - 1) {
+                add_posterior(post, entering + (size_t)(t - t0) * cell, b_on,
+                              hw_exp((scales[frames - 1] + back_scale) - ll), cell);
+            } else {
+                const float blank = blank_next;
+                const float *digits = digits_next;
+                for (int j = 0; j < length; j++)
+                    for (int c = 0; c < 16; c++)
+                        onward[j * 16 + c] = j < length - 1 ? digits[c] * b_on[(j + 1) * 16 + c] : (float)0;
+                for (int j = 0; j < length; j++)
+                    total[j] = hw_sum_f_np(onward + j * 16, 16);
+                for (int j = 0; j < length; j++)
+                    for (int c = 0; c < 16; c++) {
+                        const int i = j * 16 + c;
+                        n_on[i] = digits[c] * b_on[i] + blank * b_off[i] + total[j] - onward[i];
+                        n_off[i] = blank * b_off[i] + total[j];
+                    }
+                float top_on = n_on[0], top_off = n_off[0];
+                for (int i = 1; i < cell; i++) {
+                    top_on = n_on[i] > top_on ? n_on[i] : top_on;
+                    top_off = n_off[i] > top_off ? n_off[i] : top_off;
+                }
+                const float scale = top_off > top_on ? top_off : top_on;
+                if (scale <= 0)
+                    goto done;
+                for (int i = 0; i < cell; i++) {
+                    b_on[i] = hw_lattice_floor(n_on[i] / scale);
+                    b_off[i] = hw_lattice_floor(n_off[i] / scale);
+                }
+                back_scale += hw_log((double)scale);
+                if (hw_is_finite(scales[t]))
+                    add_posterior(post, entering + (size_t)(t - t0) * cell, b_on,
+                                  hw_exp((scales[t] + back_scale) - ll), cell);
             }
-        top_on = n_on[0];
-        top_off = n_off[0];
-        for (int i = 1; i < cell; i++) {
-            top_on = n_on[i] > top_on ? n_on[i] : top_on;
-            top_off = n_off[i] > top_off ? n_off[i] : top_off;
+            /* frame t's probabilities for the step to frame t - 1 */
+            frame_probabilities(lp, classes, frames, t, p);
+            blank_next = p[0];
+            for (int c = 0; c < 16; c++)
+                digits_next[c] = p[hex_classes[c]];
         }
-        const float scale = top_off > top_on ? top_off : top_on;
-        if (scale <= 0)
-            break;
-        for (int i = 0; i < cell; i++) {
-            b_on[i] = hw_lattice_floor(n_on[i] / scale);
-            b_off[i] = hw_lattice_floor(n_off[i] / scale);
-        }
-        back_scale += hw_log((double)scale);
-        if (hw_is_finite(scales[t]))
-            add_posterior(post, entering + (size_t)t * cell, b_on, hw_exp((scales[t] + back_scale) - ll), cell);
     }
+done:
     for (int i = 0; i < cell; i++)
         posterior[i] = post[i];
     return 0;

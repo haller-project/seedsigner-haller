@@ -1015,6 +1015,22 @@ int hw_ink_strip(hw_ctx *ctx, const hw_det *d, int box, double a0, double a1, do
     return hw_crop_reduced(ctx, (int)r, q, ctx->fill, out, rows, cols);
 }
 
+int hw_recut(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels)
+{
+    int rows, cols;
+    const int done = hw_crop_reduced(ctx, 1, c->quad, c->fill, pixels, &rows, &cols);
+    if (done)
+        return done;
+    return rows == c->h && cols == c->w ? 0 : HW_FAIL;
+}
+
+void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels)
+{
+    int w, h;
+    hw_crop_size(c->quad, &w, &h);
+    hw_give_back(&ctx->search, pixels, (size_t)w * h + 1);
+}
+
 static long long py_ceil(double v)
 {
     const long long t = (long long)v;

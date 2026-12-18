@@ -267,9 +267,16 @@ typedef struct hw_crop {
     int w, h;
     int box;                      /* -1: a crop of no frame kept */
     double margins[3];
-    int framed;                   /* 1: quad holds the corners of the crop on the photo (clockwise from top left) */
+    int framed;                   /* 1: quad holds the corners of the crop on the photo (clockwise from top left);
+                                     2 (HW_RECUT_CROPS): no pixels kept, cut again from quad and fill (hw_recut) */
     double quad[8];
+    int fill;
 } hw_crop;
+
+/* HW_RECUT_CROPS: the pixels of a crop kept as its quad (framed 2), cut again into the search arena (the last
+   request: given back by hw_recut_done once read); 0, or < 0 on error */
+int hw_recut(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels);
+void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
 
 #ifndef HW_CROP_CAPACITY
 #define HW_CROP_CAPACITY 4096

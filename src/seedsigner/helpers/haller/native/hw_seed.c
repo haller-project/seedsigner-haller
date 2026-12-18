@@ -33,10 +33,21 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
     for (int k = 0; k < r->n; k++) {
         found[k] = 0;
         const hw_crop *c = &r->words[k].image;
+#ifdef HW_RECUT_CROPS
+        if (c->framed != 2 || !c->w || !c->h)
+            continue;
+        hw_line_memo *m;
+        uint8_t *px;
+        if (hw_recut(ctx, c, &px))
+            return HW_FAIL;
+        const int ink = hw_line_outputs(ctx, px, c->w, c->h, 0, &m);
+        hw_recut_done(ctx, c, px);
+#else
         if (!c->pixels || !c->w || !c->h)
             continue;
         hw_line_memo *m;
         const int ink = hw_line_outputs(ctx, c->pixels, c->w, c->h, 0, &m);
+#endif
         if (ink < 0)
             return HW_FAIL;
         if (!ink)

@@ -142,7 +142,18 @@ static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_cro
         return done;
     crop->box = -1;
     crop->framed = 0;
+#ifdef HW_RECUT_CROPS
+    /* board: the pixels go back to the arena once read (the memo keeps its own copy); cut again when read again */
+    memcpy(crop->quad, q, sizeof crop->quad);
+    crop->fill = l->fill;
+    crop->framed = 2;
+    const int r = hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, m);
+    hw_recut_done(ctx, crop, crop->pixels);
+    crop->pixels = NULL;
+    return r < 0 ? HW_FAIL : 0;
+#else
     return hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, m) < 0 ? HW_FAIL : 0;
+#endif
 }
 
 /*
@@ -172,8 +183,18 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     if (raw == 1) {
         /* the memo is a cache: emptied when exhausted, then the crop again */
         hw_ctx_clear(ctx);
+#ifdef HW_RECUT_CROPS
+        uint8_t *px;
+        if (hw_recut(ctx, &out->image, &px))
+            return HW_FAIL;
+        const int got = hw_line_outputs(ctx, px, out->image.w, out->image.h, 0, &m);
+        hw_recut_done(ctx, &out->image, px);
+        if (got <= 0)
+            return HW_FAIL;
+#else
         if (hw_line_outputs(ctx, out->image.pixels, out->image.w, out->image.h, 0, &m) <= 0)
             return HW_FAIL;
+#endif
         raw = word_raw(ctx, m);
     }
     if (raw)

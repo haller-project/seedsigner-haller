@@ -105,12 +105,138 @@ static size_t resample_bound(int rw, int rh, const hw_word_settings *s)
     return taps * (sizeof(double) + sizeof(int32_t)) + 2 * (ow + oh) * sizeof(int) + ow * (size_t)rh + 64;
 }
 
+#ifdef HW_LEAN_WORD
+/*
+ * HW_LEAN_WORD (board builds): the same word location with about 10 bytes of work per pixel of the reduced line
+ * instead of about 33, and the same results bit for bit:
+ * - the background is a box mean by rows (a running window over integer column sums of the bytes): the box totals are
+ *   the integers of the integral image, the mean total / area is rounded as in the HW_FLOAT_BOX path; no float copy of
+ *   the pixels, no integral image, no background plane (the ink is computed row by row);
+ * - the 99.5th percentile of the ink comes from a radix selection on the bits of the floats (the same two order
+ *   statistics), without a copy of the ink;
+ * - the resampling work overlays the planes of the location, dead once the word is cut.
+ */
+#define LEAN_ROUND(x) (((size_t)(x) + 7) & ~(size_t)7)
+
+static size_t lean_location_size(int f, int rw, int rh)
+{
+    const size_t n = (size_t)rw * rh;
+    return (f > 1 ? LEAN_ROUND(n) : 0) + LEAN_ROUND(n * sizeof(float)) + 4 * LEAN_ROUND(n)
+           + LEAN_ROUND((size_t)(rh + 2) * sizeof(int32_t)) + LEAN_ROUND((size_t)(rw + 1) * sizeof(int32_t))
+           + LEAN_ROUND((size_t)rw * sizeof(uint32_t)) + LEAN_ROUND((size_t)rw * sizeof(float));
+}
+
+/* the background row y: mean of the bytes of the box of radius r around each pixel (edges repeated) */
+static void lean_background_row(int w, int r, const uint32_t *col, float *out)
+{
+    const int k = 2 * r + 1;
+    const uint32_t area = (uint32_t)k * (uint32_t)k;
+    const float farea = (float)area;
+    const int exact = area < (1u << 24) && 255u * area < (1u << 24);
+    uint32_t total = 0;
+    for (int j = -r; j <= r; j++)
+        total += col[j < 0 ? 0 : j >= w ? w - 1 : j];
+    for (int x = 0; x < w; x++) {
+        out[x] = exact ? (float)total / farea : (float)((double)total / (double)area);
+        const int in = x + r + 1, outc = x - r;
+        total += col[in >= w ? w - 1 : in];
+        total -= col[outc < 0 ? 0 : outc];
+    }
+}
+
+/* key of a float whose unsigned order is the order of the floats */
+static inline uint32_t lean_key(float v)
+{
+    uint32_t u;
+    memcpy(&u, &v, sizeof u);
+    return u & 0x80000000u ? ~u : u | 0x80000000u;
+}
+
+static inline float lean_value(uint32_t key)
+{
+    const uint32_t u = key & 0x80000000u ? key & 0x7fffffffu : ~key;
+    float v;
+    memcpy(&v, &u, sizeof v);
+    return v;
+}
+
+/* the k-th smallest of x[0..n) and the one after it in sorted order (hw_order_pair), by radix selection; 1 on a NaN */
+static int lean_order_pair(const float *x, int n, int k, double *out)
+{
+    for (int i = 0; i < n; i++)
+        if (x[i] != x[i])
+            return 1;
+    uint32_t prefix = 0, mask = 0;
+    int rank = k;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        uint32_t hist[256];
+        memset(hist, 0, sizeof hist);
+        for (int i = 0; i < n; i++) {
+            const uint32_t key = lean_key(x[i]);
+            if ((key & mask) == prefix)
+                hist[(key >> shift) & 255u]++;
+        }
+        uint32_t b = 0;
+        while ((uint32_t)rank >= hist[b]) {
+            rank -= (int)hist[b];
+            b++;
+        }
+        prefix |= b << shift;
+        mask |= 255u << shift;
+        if (shift == 0) {
+            out[0] = (double)lean_value(prefix);
+            if (k + 1 >= n)
+                out[1] = out[0];
+            else if ((uint32_t)rank + 1 < hist[b])
+                out[1] = out[0];
+            else {
+                uint32_t next = 0xffffffffu;
+                for (int i = 0; i < n; i++) {
+                    const uint32_t key = lean_key(x[i]);
+                    if (key > prefix && key <= next)
+                        next = key;
+                }
+                out[1] = (double)lean_value(next);
+            }
+        }
+    }
+    return 0;
+}
+
+/* hw_percentile_np with lean_order_pair */
+static int lean_percentile(const float *x, size_t n, double q, double *out)
+{
+    const double virtual = (double)(n - 1) * (q / 100.0);
+    int k;
+    double t;
+    if (virtual >= (double)(n - 1)) {
+        k = (int)n - 1;
+        t = virtual + 1.0;
+    } else {
+        k = (int)virtual;
+        t = virtual - (double)k;
+    }
+    double pair[2];
+    if (lean_order_pair(x, (int)n, k, pair))
+        return 1;
+    const float lo = (float)pair[0], hi = (float)pair[1], diff = hi - lo;
+    *out = t >= 0.5 ? (double)(hi - diff * (float)(1.0 - t)) : (double)(lo + diff * (float)t);
+    return 0;
+}
+#endif
+
 size_t hw_word_work_size(int w, int h, const hw_word_settings *s)
 {
     if (w < 1 || h < 1)
         return 0;
     int f, rw, rh;
     reduced_size(w, h, s, &f, &rw, &rh);
+#ifdef HW_LEAN_WORD
+    {
+        const size_t loc = lean_location_size(f, rw, rh), rs = LEAN_ROUND(resample_bound(rw, rh, s));
+        return 8 + LEAN_ROUND((size_t)rw * rh) + (loc > rs ? loc : rs);
+    }
+#endif
     const size_t n = (size_t)rw * rh;
     const int r = rh / 4 > 4 ? rh / 4 : 4;
     const size_t box = (size_t)(rh + 2 * r + 2) * (rw + 2 * r + 2);
@@ -149,6 +275,64 @@ static int word_start(const uint8_t *gray, int w, int h, const hw_word_settings 
     const size_t n = (size_t)rw * rh;
     const int r = rh / 4 > 4 ? rh / 4 : 4;
     hw_arena ar = hw_arena_of(work, work_size);
+#ifdef HW_LEAN_WORD
+    {
+        st->word = hw_take(&ar, n);
+        const size_t loc = lean_location_size(f, rw, rh), rs = LEAN_ROUND(resample_bound(rw, rh, s));
+        uint8_t *u = hw_take(&ar, loc > rs ? loc : rs);
+        if (ar.failed)
+            return -1;
+        st->resample = u;
+        st->resample_size = rs;
+        hw_arena la = hw_arena_of(u, loc);
+        uint8_t *red = f > 1 ? hw_take(&la, n) : NULL;
+        st->ink = hw_take(&la, n * sizeof(float));
+        st->m0 = hw_take(&la, n);
+        st->m1 = hw_take(&la, n);
+        st->m2 = hw_take(&la, n);
+        st->m3 = hw_take(&la, n);
+        st->profile = hw_take(&la, (size_t)(rh + 2) * sizeof(int32_t));
+        st->columns = hw_take(&la, (size_t)(rw + 1) * sizeof(int32_t));
+        uint32_t *col = hw_take(&la, (size_t)rw * sizeof(uint32_t));
+        float *bg = hw_take(&la, (size_t)rw * sizeof(float));
+        if (la.failed)
+            return -1;
+        st->a = st->bg = st->scratch = NULL;
+        st->box = NULL;
+        if (f > 1)
+            hw_reduce_l(gray, w, h, f, red);
+        st->line = (hw_line){f, rw, rh, (int)n, f > 1 ? red : gray};
+        const uint8_t *p = st->line.pixels;
+        /* column sums of the rows -r..r around row 0 (edges repeated) */
+        for (int x = 0; x < rw; x++) {
+            uint32_t c = 0;
+            for (int i = -r; i <= r; i++)
+                c += p[(size_t)(i < 0 ? 0 : i >= rh ? rh - 1 : i) * rw + x];
+            col[x] = c;
+        }
+        for (int y = 0; y < rh; y++) {
+            lean_background_row(rw, r, col, bg);
+            const uint8_t *row = p + (size_t)y * rw;
+            float *ink = st->ink + (size_t)y * rw;
+            for (int x = 0; x < rw; x++) {
+                const float a = (float)row[x];
+                const float half = 0.5f * bg[x];
+                const float d = (bg[x] - a) / (half > 1.0f ? half : 1.0f);
+                ink[x] = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
+            }
+            if (y + 1 < rh) {
+                const int in = y + r + 1, out = y - r;
+                const uint8_t *pin = p + (size_t)(in >= rh ? rh - 1 : in) * rw;
+                const uint8_t *pout = p + (size_t)(out < 0 ? 0 : out) * rw;
+                for (int x = 0; x < rw; x++)
+                    col[x] += (uint32_t)pin[x] - (uint32_t)pout[x];
+            }
+        }
+        if (lean_percentile(st->ink, n, 99.5, &st->strongest))
+            return -1;
+        return 0;
+    }
+#endif
     uint8_t *red = f > 1 ? hw_take(&ar, n) : NULL;
     st->a = hw_take(&ar, n * sizeof(float));
     st->bg = hw_take(&ar, n * sizeof(float));

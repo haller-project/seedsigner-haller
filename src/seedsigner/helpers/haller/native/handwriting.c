@@ -2465,8 +2465,28 @@ static inline uint8_t rs_clip8(int32_t v)
 size_t hw_resample_work_size(int w, int h, int ow, int oh, int filter)
 {
     const size_t kh = (size_t)rs_ksize(w, ow, filter), kv = (size_t)rs_ksize(h, oh, filter);
+#ifdef HW_LEAN_RESAMPLE
+    /* the rows of the horizontal pass in a ring of kv rows */
+    (void)h;
+    return (kh * ow + kv * oh) * (sizeof(double) + sizeof(int32_t)) + 2 * (size_t)(ow + oh) * sizeof(int)
+           + (size_t)ow * kv + 16;
+#else
     return (kh * ow + kv * oh) * (sizeof(double) + sizeof(int32_t)) + 2 * (size_t)(ow + oh) * sizeof(int)
            + (size_t)ow * h + 16;
+#endif
+}
+
+/* one row of the horizontal pass */
+static void rs_hrow(const uint8_t *row, int ow, int kh, const int *bh, const int32_t *ikh, uint8_t *out)
+{
+    for (int xx = 0; xx < ow; xx++) {
+        const int xmin = bh[xx * 2], xmax = bh[xx * 2 + 1];
+        const int32_t *k = &ikh[(size_t)xx * kh];
+        int32_t s = 1 << (RS_PRECISION_BITS - 1);
+        for (int x = 0; x < xmax; x++)
+            s += row[x + xmin] * k[x];
+        out[xx] = rs_clip8(s);
+    }
 }
 
 int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out)
@@ -2486,6 +2506,34 @@ int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, v
     rs_coeffs(h, oh, filter, kv, kkv, ikv, bv);
     const uint8_t *src = in;
     int sw = w;
+#ifdef HW_LEAN_RESAMPLE
+    if (ow != w && oh != h) {
+        /* HW_LEAN_RESAMPLE: the same passes, the rows of the horizontal one computed when the vertical one first needs
+           them and kept in a ring of kv rows (the windows of the output rows move down: a row older than the ring is
+           never read again) */
+        int done = 0;
+        for (int yy = 0; yy < oh; yy++) {
+            const int ymin = bv[yy * 2], ymax = bv[yy * 2 + 1];
+            if (ymax > kv || ymin < done - kv)
+                return -1;
+            for (; done < ymin + ymax; done++)
+                rs_hrow(in + (size_t)done * w, ow, kh, bh, ikh, tmp + (size_t)(done % kv) * ow);
+            const int32_t *k = &ikv[(size_t)yy * kv];
+            for (int xx = 0; xx < ow; xx++) {
+                int32_t s = 1 << (RS_PRECISION_BITS - 1);
+                for (int y = 0; y < ymax; y++)
+                    s += tmp[(size_t)((y + ymin) % kv) * ow + xx] * k[y];
+                out[(size_t)yy * ow + xx] = rs_clip8(s);
+            }
+        }
+        return 0;
+    }
+    if (ow != w) {   /* horizontal pass only, row by row */
+        for (int y = 0; y < oh; y++)
+            rs_hrow(in + (size_t)y * w, ow, kh, bh, ikh, out + (size_t)y * ow);
+        return 0;
+    }
+#endif
     if (ow != w) {   /* horizontal pass over the rows used by the vertical one */
         const int first = bv[0], last = bv[oh * 2 - 2] + bv[oh * 2 - 1];
         for (int i = 0; i < oh; i++)

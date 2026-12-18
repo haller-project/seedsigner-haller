@@ -43,6 +43,12 @@
 #define HW8_ERR_SIZE (-2)     /* picture size not supported, or work area too small */
 #define HW8_ERR_CAMERA (-3)   /* the row callback failed */
 
+/* Second core (optional): fn runs job(arg0) and job(arg1) at the same time, one on each core, and returns when both
+ * have finished. The widened kernels then split each row by columns between the two jobs. NULL (default): one core.
+ * The results do not depend on it. */
+typedef void (*hw8_par_fn)(void *ctx, void (*job)(void *arg), void *arg0, void *arg1);
+void hw8_set_parallel(hw8_par_fn fn, void *ctx);
+
 typedef struct {
     const int8_t *w;     /* [O][taps][C] */
     const int32_t *b;    /* [O] */

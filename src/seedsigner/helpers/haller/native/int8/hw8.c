@@ -400,20 +400,19 @@ static int segments3x3(const uint8_t *const *rowa, const uint8_t *const *rowb, i
 /* conv_pool_row with the widened weights (L->ww, ca and cb multiples of 4). Conv pixels are taken two by two: the two
  * columns of a 2 x 2 pooling window, or two neighbouring output pixels without pooling (pw = 1). best: 2 x L->O sums. */
 static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
-                               const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int32_t *best)
+                               const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int xb, int xe)
 {
     const int O = L->O, C = ca + cb, wout = win / pw, G = HW8_GROUP;
     const size_t gw = (size_t)G * 9 * C / 2;   /* words of weights per group */
     int blk = HW8_WEIGHT_BLOCK / (9 * C * 2);
     blk = blk < G ? G : blk - blk % G;
     blk = blk > O ? O : blk;
-    (void)best;
     int32_t s[2 * HW8_GROUP];
     seg sg[2][18];
     int n[2];
     for (int o0 = 0; o0 < O; o0 += blk) {
         const int o1 = o0 + blk < O ? o0 + blk : O;
-        for (int x = 0; x < wout; x += pw == 2 ? 1 : 2) {
+        for (int x = xb; x < xe; x += pw == 2 ? 1 : 2) {
             const int c0 = pw == 2 ? 2 * x : x, c1 = pw == 2 ? 2 * x + 1 : (x + 1 < win ? x + 1 : x);
             for (int dy = 0; dy < ph; dy++)
                 n[dy] = segments3x3(ra + dy, cb ? rb + dy : NULL, ca, cb, win, dil, c0, c1, sg[dy]);
@@ -465,11 +464,10 @@ static inline uint32_t row_word(const uint8_t *row, int x, int win)
 }
 
 static void conv_pool_row_c1(const hw8_layer *L, int win, int ph, int pw, const uint8_t *const *ra, uint8_t *out,
-                             int32_t *best)
+                             int xb, int xe)
 {
-    (void)best;
     const int O = L->O, wout = win / pw;
-    for (int x = 0; x < wout; x += pw == 2 ? 1 : 2) {
+    for (int x = xb; x < xe; x += pw == 2 ? 1 : 2) {
         const int c0 = pw == 2 ? 2 * x : x;
         uint32_t lo[4], hi[4];   /* input rows ra[0 .. ph + 1], zero when outside */
         for (int k = 0; k < ph + 2; k++) {
@@ -504,6 +502,53 @@ static void conv_pool_row_c1(const hw8_layer *L, int win, int ph, int pw, const 
     }
 }
 
+/* ---------- second core ----------
+ * The widened kernels can split a row between two cores by columns (both cores read the same weights block, which
+ * stays in the shared flash cache). hw8_set_parallel gives the function that runs two jobs at once; each job writes
+ * its own columns of the output row, so the results do not depend on the split. */
+static hw8_par_fn par_fn;
+static void *par_ctx;
+
+void hw8_set_parallel(hw8_par_fn fn, void *ctx)
+{
+    par_fn = fn;
+    par_ctx = ctx;
+}
+
+typedef struct {
+    const hw8_layer *L;
+    int ca, cb, win, ph, pw, dil;
+    const uint8_t *const *ra, *const *rb;
+    uint8_t *out;
+    int xb, xe;
+} row_job;
+
+static void job_wide(void *p)
+{
+    const row_job *j = p;
+    conv_pool_row_wide(j->L, j->ca, j->cb, j->win, j->ph, j->pw, j->dil, j->ra, j->rb, j->out, j->xb, j->xe);
+}
+
+static void job_c1(void *p)
+{
+    const row_job *j = p;
+    conv_pool_row_c1(j->L, j->win, j->ph, j->pw, j->ra, j->out, j->xb, j->xe);
+}
+
+/* runs fn on columns [0, n) of j, split in two at a multiple of step when a second core is set */
+static void split_run(void (*fn)(void *), row_job *j, int n, int step)
+{
+    if (!par_fn || n < 2 * step) {
+        j->xb = 0, j->xe = n;
+        fn(j);
+        return;
+    }
+    row_job k = *j;
+    const int mid = (n / 2 + step - 1) / step * step;
+    j->xb = 0, j->xe = mid, k.xb = mid, k.xe = n;
+    par_fn(par_ctx, fn, j, &k);
+}
+
 /* One output row of a 3x3 convolution (zero padding) followed by ph x pw max pooling and requantization.
  * Input: win columns, ca channels from rows ra[], and cb channels from rows rb[] at half the resolution (nearest
  * upsampling by 2, concatenated after the ca channels; cb = 0: none). ra[k] and rb[k] are the input rows
@@ -514,11 +559,13 @@ static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, i
                           int32_t *best)
 {
     if (L->wp && ca == 1 && cb == 0 && dil == 1 && ph <= 2 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
-        conv_pool_row_c1(L, win, ph, pw, ra, out, sum);
+        row_job j = {L, 1, 0, win, ph, pw, 1, ra, NULL, out, 0, 0};
+        split_run(job_c1, &j, win / pw, pw == 2 ? 1 : 2);
         return;
     }
     if (L->ww && ca % 4 == 0 && cb % 4 == 0 && ph <= 2 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
-        conv_pool_row_wide(L, ca, cb, win, ph, pw, dil, ra, rb, out, sum);
+        row_job j = {L, ca, cb, win, ph, pw, dil, ra, rb, out, 0, 0};
+        split_run(job_wide, &j, win / pw, pw == 2 ? 1 : 2);
         return;
     }
     const int O = L->O, C = ca + cb, wout = win / pw, blk = block_of(9 * C, O);
@@ -681,6 +728,35 @@ static void produce(run *R, int ti, int upto)
     }
 }
 
+/* columns [xb, xe) (xb even) of HW8_GROUP output maps from o, widened output layer, into values (HW8_GROUP rows) */
+typedef struct {
+    const hw8_detector *d;
+    const uint8_t *const *ra;
+    int C, W, o;
+    float *values;
+    int xb, xe;
+} head_job;
+
+static void job_head(void *p)
+{
+    const head_job *j = p;
+    const int G = HW8_GROUP, C = j->C, W = j->W, o = j->o;
+    const hw8_detector *d = j->d;
+    const size_t gw = (size_t)G * 9 * C / 2;
+    seg sg[9];
+    int32_t s[2 * HW8_GROUP];
+    for (int x = j->xb; x < j->xe; x += 2) {
+        const int n = segments3x3(j->ra, NULL, C, 0, W, 1, x, x + 1 < W ? x + 1 : x, sg);
+        wide_2xg(sg, n, d->wwo + (size_t)(o / G) * gw, s);
+        for (int k = 0; k < G && o + k < HW8_DETECTOR_OUTPUTS; k++) {
+            float *v = j->values + (size_t)k * W;
+            v[x] = (float)engine_acc(0, s[k]) * d->so[o + k] + d->bo[o + k];
+            if (x + 1 < W)
+                v[x + 1] = (float)engine_acc(0, s[G + k]) * d->so[o + k] + d->bo[o + k];
+        }
+    }
+}
+
 /* row r of the output maps (pass 2), from rows r - 1 .. r + 1 of d1, one channel at a time (given to the caller as
  * soon as it is computed) */
 static void head_row(run *R, int r, float *values, hw8_maps_fn maps, void *ctx)
@@ -702,19 +778,14 @@ static void head_row(run *R, int r, float *values, hw8_maps_fn maps, void *ctx)
     const hw8_detector *d = R->det;
     if (d->wwo) {   /* widened: HW8_GROUP maps at a time, pixels two by two; values holds HW8_GROUP rows */
         const int G = HW8_GROUP;
-        const size_t gw = (size_t)G * 9 * C / 2;
-        seg sg[9];
-        int32_t s[2 * HW8_GROUP];
         for (int o = 0; o < HEAD_PADDED; o += G) {
-            for (int x = 0; x < W; x += 2) {
-                const int n = segments3x3(ra, NULL, C, 0, W, 1, x, x + 1 < W ? x + 1 : x, sg);
-                wide_2xg(sg, n, d->wwo + (size_t)(o / G) * gw, s);
-                for (int k = 0; k < G && o + k < HW8_DETECTOR_OUTPUTS; k++) {
-                    float *v = values + (size_t)k * W;
-                    v[x] = (float)engine_acc(0, s[k]) * d->so[o + k] + d->bo[o + k];
-                    if (x + 1 < W)
-                        v[x + 1] = (float)engine_acc(0, s[G + k]) * d->so[o + k] + d->bo[o + k];
-                }
+            head_job j = {d, ra, C, W, o, values, 0, W};
+            if (!par_fn || W < 4) {
+                job_head(&j);
+            } else {
+                head_job k = j;
+                j.xe = k.xb = (W / 2 + 1) / 2 * 2;
+                par_fn(par_ctx, job_head, &j, &k);
             }
             for (int k = 0; k < G && o + k < HW8_DETECTOR_OUTPUTS; k++)
                 maps(ctx, r, o + k, values + (size_t)k * W);
@@ -1120,39 +1191,66 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
 }
 
 /* kernel 3 along the frames, dilation dil, zero padding; weights [O][3][C] */
-static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out)
+/* conv1d with the widened weights, frames [tb, te) (tb even), two at a time */
+static void conv1d_wide(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out, int tb, int te)
 {
-    if (L->ww && C % 4 == 0) {   /* widened kernel, frames two by two */
-        const int O = L->O, G = HW8_GROUP;
-        const size_t gw = (size_t)G * 3 * C / 2;
-        int blk = HW8_WEIGHT_BLOCK / (3 * C * 2);
-        blk = blk < G ? G : blk - blk % G;
-        blk = blk > O ? O : blk;
-        seg sg[3];
-        int32_t s[2 * HW8_GROUP];
-        for (int o0 = 0; o0 < O; o0 += blk) {
-            const int o1 = o0 + blk < O ? o0 + blk : O;
-            for (int t = 0; t < T; t += 2) {
-                const int t1 = t + 1 < T ? t + 1 : t;
-                int n = 0;
-                if (dil == 1 && t >= 1 && t1 + 1 < T) {
-                    sg[n++] = (seg){in + (size_t)(t - 1) * C, in + (size_t)(t1 - 1) * C, 3 * C / 4};
-                } else {
-                    for (int j = 0; j < 3; j++) {
-                        const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
-                        sg[n++] = (seg){u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS,
-                                        u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS, C / 4};
-                    }
-                }
-                for (int o = o0; o < o1; o += G) {
-                    wide_2xg(sg, n, L->ww + (size_t)(o / G) * gw, s);
-                    for (int k = 0; k < G; k++) {
-                        out[(size_t)t * O + o + k] = requant8(engine_acc(L->b[o + k], s[k]), L->m[o + k]);
-                        if (t + 1 < T)
-                            out[(size_t)(t + 1) * O + o + k] = requant8(engine_acc(L->b[o + k], s[G + k]), L->m[o + k]);
-                    }
+    const int O = L->O, G = HW8_GROUP;
+    const size_t gw = (size_t)G * 3 * C / 2;
+    int blk = HW8_WEIGHT_BLOCK / (3 * C * 2);
+    blk = blk < G ? G : blk - blk % G;
+    blk = blk > O ? O : blk;
+    seg sg[3];
+    int32_t s[2 * HW8_GROUP];
+    for (int o0 = 0; o0 < O; o0 += blk) {
+        const int o1 = o0 + blk < O ? o0 + blk : O;
+        for (int t = tb; t < te; t += 2) {
+            const int t1 = t + 1 < T ? t + 1 : t;
+            int n = 0;
+            if (dil == 1 && t >= 1 && t1 + 1 < T) {
+                sg[n++] = (seg){in + (size_t)(t - 1) * C, in + (size_t)(t1 - 1) * C, 3 * C / 4};
+            } else {
+                for (int j = 0; j < 3; j++) {
+                    const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
+                    sg[n++] = (seg){u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS,
+                                    u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS, C / 4};
                 }
             }
+            for (int o = o0; o < o1; o += G) {
+                wide_2xg(sg, n, L->ww + (size_t)(o / G) * gw, s);
+                for (int k = 0; k < G; k++) {
+                    out[(size_t)t * O + o + k] = requant8(engine_acc(L->b[o + k], s[k]), L->m[o + k]);
+                    if (t + 1 < T)
+                        out[(size_t)(t + 1) * O + o + k] = requant8(engine_acc(L->b[o + k], s[G + k]), L->m[o + k]);
+                }
+            }
+        }
+    }
+}
+
+typedef struct {
+    const hw8_layer *L;
+    const uint8_t *in;
+    int T, C, dil;
+    uint8_t *out;
+    int xb, xe;
+} frame_job;
+
+static void job_conv1d(void *p)
+{
+    const frame_job *j = p;
+    conv1d_wide(j->L, j->in, j->T, j->C, j->dil, j->out, j->xb, j->xe);
+}
+
+static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out)
+{
+    if (L->ww && C % 4 == 0) {   /* widened kernel, frames two by two, split between the cores */
+        frame_job j = {L, in, T, C, dil, out, 0, T};
+        if (!par_fn || T < 4) {
+            job_conv1d(&j);
+        } else {
+            frame_job k = j;
+            j.xe = k.xb = (T / 2 + 1) / 2 * 2;
+            par_fn(par_ctx, job_conv1d, &j, &k);
         }
         return;
     }

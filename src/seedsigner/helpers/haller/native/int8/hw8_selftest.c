@@ -2,7 +2,9 @@
  * Same-bits test across targets: runs the int8 detector and reader on pseudo-random pictures and strips (fixed
  * generator) and prints a hash of every output bit. The host build and a build for the device (or an emulator of its
  * instruction set) must print the same lines.
- *   hw8_selftest WEIGHTS.bin [height width]
+ *   hw8_selftest WEIGHTS.bin [height width [split]]
+ * split: the rows are split between two jobs (hw8_set_parallel), run one after the other, second half first; the
+ * hashes must be those of the run without split.
  */
 #include "hw8.h"
 
@@ -38,8 +40,18 @@ static void maps(void *ctx, int row, int channel, const float *v)
     mix(v, sizeof(float) * (size_t)((const ctx_t *)ctx)->width / 2);
 }
 
+static void two_jobs(void *ctx, void (*job)(void *), void *arg0, void *arg1)
+{
+    ++*(long *)ctx;
+    job(arg1);
+    job(arg0);
+}
+
 int main(int argc, char **argv)
 {
+    static long splits;
+    if (argc > 4 && !strcmp(argv[4], "split"))
+        hw8_set_parallel(two_jobs, &splits);
     if (argc < 2)
         return 2;
     const int H = argc > 3 ? atoi(argv[2]) : 384, W = argc > 3 ? atoi(argv[3]) : 480;

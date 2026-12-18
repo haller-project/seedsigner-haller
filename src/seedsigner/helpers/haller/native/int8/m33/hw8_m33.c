@@ -77,8 +77,21 @@ static int open_pgm(cam *c, const char *path, int w, int h)
     return c->row == NULL;
 }
 
+#ifdef HW8_M33_HALF
+/* instruction count of one core of two: of the two jobs of each split row, run only job HW8_M33_HALF (0 or 1); the
+ * other half of the outputs is not computed, so the hashes differ from the reference (counts only) */
+static void one_half(void *ctx, void (*job)(void *), void *arg0, void *arg1)
+{
+    (void)ctx;
+    job(HW8_M33_HALF ? arg1 : arg0);
+}
+#endif
+
 int main(void)
 {
+#ifdef HW8_M33_HALF
+    hw8_set_parallel(one_half, NULL);
+#endif
     const uint8_t *blob;
     size_t size;
 #if defined(HW8_M33)

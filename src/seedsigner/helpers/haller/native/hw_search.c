@@ -1169,6 +1169,21 @@ void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels)
     hw_give_back(&ctx->search, pixels, (size_t)w * h + 1);
 }
 
+int hw_crop_pixels(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels)
+{
+    if (c->pixels) {
+        *pixels = c->pixels;
+        return 0;
+    }
+    return hw_recut(ctx, c, pixels);
+}
+
+void hw_crop_pixels_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels)
+{
+    if (!c->pixels && pixels)
+        hw_recut_done(ctx, c, pixels);
+}
+
 static long long py_ceil(double v)
 {
     const long long t = (long long)v;

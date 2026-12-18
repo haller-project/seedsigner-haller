@@ -302,6 +302,10 @@ typedef struct hw_crop {
    request: given back by hw_recut_done once read); 0, or < 0 on error */
 int hw_recut(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels);
 void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
+/* the pixels of a crop: its own, or (HW_RECUT_CROPS: a line crop kept without its pixels) cut again from its quad and
+   fill; hw_crop_pixels_done gives the cut back. 0, or < 0 on error */
+int hw_crop_pixels(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels);
+void hw_crop_pixels_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
 
 #ifndef HW_CROP_CAPACITY
 #define HW_CROP_CAPACITY 4096
@@ -481,6 +485,12 @@ typedef struct {
     hw_fp_check *check;
     const hw_line_key *line;
     const hw_pool_entry *candidates[HW_POOL];
+#ifdef HW_RECUT_CROPS
+    /* a crop kept without its pixels (pixels NULL): its quad, fill and first row in the crop cut from them; the same
+       values cut the same bytes */
+    double quad[HW_FP_READINGS][8];
+    int fill[HW_FP_READINGS], top[HW_FP_READINGS];
+#endif
     int ncandidates;
     const int32_t *order;
     double min_seed_probability;

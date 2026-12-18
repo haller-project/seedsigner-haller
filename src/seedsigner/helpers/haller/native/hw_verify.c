@@ -157,10 +157,20 @@ static int same_line(const hw_line_key *a, const hw_line_key *b)
 {
     if (a->n != b->n)
         return 0;
-    for (int i = 0; i < a->n; i++)
-        if (a->w[i] != b->w[i] || a->h[i] != b->h[i]
-            || memcmp(a->pixels[i], b->pixels[i], (size_t)a->w[i] * a->h[i]))
+    for (int i = 0; i < a->n; i++) {
+        if (a->w[i] != b->w[i] || a->h[i] != b->h[i])
             return 0;
+#ifdef HW_RECUT_CROPS
+        if (!a->pixels[i] || !b->pixels[i]) {
+            if (a->pixels[i] || b->pixels[i] || a->fill[i] != b->fill[i] || a->top[i] != b->top[i]
+                || memcmp(a->quad[i], b->quad[i], sizeof a->quad[i]))
+                return 0;
+            continue;
+        }
+#endif
+        if (memcmp(a->pixels[i], b->pixels[i], (size_t)a->w[i] * a->h[i]))
+            return 0;
+    }
     return 1;
 }
 
@@ -243,6 +253,31 @@ static int verified_reading(hw_ctx *ctx, const hw_pending *p, const hw_pool_entr
     return hw_analyze(ctx, out->words, n, out->doubtful, out->min_seed_probability, &out->analysis);
 }
 
+#ifdef HW_RECUT_CROPS
+/* board: the crops of a line read as the fingerprint as parts of the line's crop (from, its first row top, h rows):
+   the crop and, with trim, the crop without fingerprint_trim of its height at the top, then at the bottom; returns
+   their number. No copy: the rows are read from the crop's pixels (cut again when it keeps none). */
+static int line_parts(hw_ctx *ctx, const hw_crop *c, int trim, hw_crop *out, const hw_crop **from, int *top)
+{
+    const int h = c->h;
+    const long long cut = trim ? hw_round_half_even(ctx->s->fingerprint_trim * h) : 0;
+    out[0] = *c;
+    from[0] = c;
+    top[0] = 0;
+    if (!cut)
+        return 1;
+    for (int t = 0; t < 2; t++) {
+        const int rows = h - (int)cut;
+        out[1 + t] = *c;
+        out[1 + t].h = rows > 0 ? rows : 0;
+        out[1 + t].box = -1;
+        out[1 + t].framed = 0;
+        from[1 + t] = c;
+        top[1 + t] = t || rows <= 0 ? 0 : (int)cut;
+    }
+    return 3;
+}
+#else
 /* the crops of a line read as the fingerprint: the crop and, with trim, the crop without fingerprint_trim of its
    height at the top, then at the bottom; returns their number */
 static int line_crops(hw_ctx *ctx, const hw_crop *c, int trim, hw_crop *out)
@@ -267,6 +302,7 @@ static int line_crops(hw_ctx *ctx, const hw_crop *c, int trim, hw_crop *out)
     }
     return 3;
 }
+#endif
 
 /*
  * Check of the fingerprint line of a reading against the seeds of the pool: the reading verified by a seed (a new
@@ -281,10 +317,18 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
     hw_crop crops[6];
     int nc = 0;
     const hw_crop *lines[2] = {reading->fingerprint, reading->fingerprint_other};
+#ifdef HW_RECUT_CROPS
+    const hw_crop *from[6];
+    int top[6];
+#endif
     for (int i = 0; i < 2; i++) {
         if (!lines[i])
             continue;
+#ifdef HW_RECUT_CROPS
+        const int m = line_parts(ctx, lines[i], trim, crops + nc, from + nc, top + nc);
+#else
         const int m = line_crops(ctx, lines[i], trim, crops + nc);
+#endif
         if (m < 0)
             return HW_FAIL;
         nc += m;
@@ -297,10 +341,24 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
     key->n = nc;
     for (int i = 0; i < nc; i++) {
         key->w[i] = crops[i].w, key->h[i] = crops[i].h, key->pixels[i] = crops[i].pixels;
+#ifdef HW_RECUT_CROPS
+        key->pixels[i] = from[i]->pixels ? from[i]->pixels + (size_t)top[i] * crops[i].w : NULL;
+        memcpy(key->quad[i], from[i]->quad, sizeof key->quad[i]);
+        key->fill[i] = from[i]->fill;
+        key->top[i] = top[i];
+#endif
         if (!crops[i].w || !crops[i].h)
             continue;
         hw_line_memo *m;
+#ifdef HW_RECUT_CROPS
+        uint8_t *px;
+        if (hw_crop_pixels(ctx, from[i], &px))
+            return HW_FAIL;
+        const int found = hw_line_outputs(ctx, px + (size_t)top[i] * crops[i].w, crops[i].w, crops[i].h, 0, &m);
+        hw_crop_pixels_done(ctx, from[i], px);
+#else
         const int found = hw_line_outputs(ctx, crops[i].pixels, crops[i].w, crops[i].h, 0, &m);
+#endif
         if (found < 0)
             return HW_FAIL;
         if (found && fp_reading(ctx, m, &c->readings[c->n++]))

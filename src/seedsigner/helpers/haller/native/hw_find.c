@@ -23,7 +23,11 @@ static void stage(hw_ctx *ctx, const char *name, int done, int total)
    the reading is counted for the display */
 static int judge_llr(hw_ctx *ctx, const hw_crop *c, double *llr)
 {
-    const int found = hw_line_llr(ctx, c->pixels, c->w, c->h, llr);
+    uint8_t *px;
+    if (hw_crop_pixels(ctx, c, &px))
+        return HW_FAIL;
+    const int found = hw_line_llr(ctx, px, c->w, c->h, llr);
+    hw_crop_pixels_done(ctx, c, px);
     if (found > 0)
         stage(ctx, "spare", ++ctx->tried_lines, -1);
     return found;
@@ -58,7 +62,12 @@ int hw_judge_code(hw_ctx *ctx, const hw_crop *c)
     if (!ctx->s->check_code)
         return 0;
     double llr, ll, letters[6 * 16];
-    return hw_read_code_line(ctx, c->pixels, c->w, c->h, &llr, &ll, letters);
+    uint8_t *px;
+    if (hw_crop_pixels(ctx, c, &px))
+        return HW_FAIL;
+    const int found = hw_read_code_line(ctx, px, c->w, c->h, &llr, &ll, letters);
+    hw_crop_pixels_done(ctx, c, px);
+    return found;
 }
 
 /* ---------- crops of the lines tried ---------- */
@@ -89,6 +98,12 @@ static hw_crop *crop_of(hw_ctx *ctx, const hw_det *d, int box, const double *mar
     memcpy(c->margins, margins, sizeof c->margins);
     c->framed = 1;
     memcpy(c->quad, q, sizeof c->quad);
+#ifdef HW_RECUT_CROPS
+    /* board: the pixels given back at once, cut again from the quad when read (hw_crop_pixels) */
+    c->fill = ctx->fill;
+    hw_recut_done(ctx, c, c->pixels);
+    c->pixels = NULL;
+#endif
     ctx->ncrops++;
     *err = 0;
     return c;

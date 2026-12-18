@@ -47,6 +47,11 @@ typedef struct {
     const int8_t *w;     /* [O][taps][C] */
     const int32_t *b;    /* [O] */
     const int32_t *m;    /* [O] requantization multipliers (16 fractional bits, as the engine) */
+    const uint32_t *ww;  /* optional, the same weights widened (blob entry <name>.wide<G>, G = HW8_GROUP): by groups
+                          * of G outputs, [O / G][taps][C / 4][G][2] words, each word two int16 weights (channels
+                          * c, c + 2 then c + 1, c + 3 of a group of four); NULL: the int8 kernels are used */
+    const uint32_t *wp;  /* optional, one-channel 3x3 layers (entry <name>.pair): per output and kernel row, the words
+                          * (w0, w2), (w1, 0), (0, w1) of int16 weights */
     int O, C;
 } hw8_layer;
 
@@ -54,6 +59,8 @@ typedef struct {
     int channels[HW8_DETECTOR_LAYERS];
     hw8_layer l[HW8_DETECTOR_LAYERS];   /* e1-e8, d4-d1 */
     const int8_t *wo;                   /* output layer [11][3][3][channels[11]] */
+    const uint32_t *wwo;                /* optional, the output layer widened as the hidden layers, padded to 12
+                                         * outputs (entry D8.head.wide<G>) */
     const float *so, *bo;               /* its scales and biases */
 } hw8_detector;
 

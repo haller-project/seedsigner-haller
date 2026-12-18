@@ -118,6 +118,49 @@ def cmd_pack_student(a):
     print(f"{a.out}: {len(blob)} bytes, {len(layers)} layers")
 
 
+def cmd_widen(a):
+    """adds to an int8 blob the widened weights of every hidden layer whose input channels are a multiple of 4 (at most
+    256) and whose output channels are a multiple of the group: entry <layer>.wide<G>, [O / G][taps][C / 4][G][4] int16
+    in the order of channels c, c + 2, c + 1, c + 3 (the words UXTB16 and UXTB16 ROR #8 make of four activations)"""
+    with open(a.source, "rb") as f:
+        items = unpack(f.read())
+    entries = dict(items)
+    G, out = a.group, [x for x in items if ".wide" not in x[0]]
+    added = 0
+    for name, value in items:
+        if not name.endswith(".weight") or name[:-7] + ".mul" not in entries:
+            continue
+        base = name[:-7]
+        O = len(entries[base + ".bias"]) // 4
+        taps = 3 if base.startswith("R8.t") else 9
+        w = np.frombuffer(value, np.int8)
+        C = len(w) // (O * taps)
+        if C == 1 and taps == 9 and O % 2 == 0:   # one-channel input: words (w0, w2), (w1, 0), (0, w1) per row
+            k = w.reshape(O, 3, 3).astype(np.int16)
+            z = np.zeros_like(k[..., 0])
+            pair = np.stack([k[..., 0], k[..., 2], k[..., 1], z, z, k[..., 1]], -1)
+            out.append((f"{base}.pair", np.ascontiguousarray(pair).astype("<i2").tobytes()))
+            added += 1
+            continue
+        if C * O * taps != len(w) or C % 4 or C > 256 or O % G:
+            continue
+        w = w.reshape(O // G, G, taps, C // 4, 4).transpose(0, 2, 3, 1, 4)[..., [0, 2, 1, 3]]
+        out.append((f"{base}.wide{G}", np.ascontiguousarray(w).astype("<i2").tobytes()))
+        added += 1
+    if "D8.head.weight" in entries:   # detector output layer: 11 outputs padded to 12
+        c = len(entries["D8.d1.bias"]) // 4
+        w = np.frombuffer(entries["D8.head.weight"], np.int8).reshape(11, 9, c)
+        if c % 4 == 0 and c <= 256:
+            w = np.concatenate([w, np.zeros((1, 9, c), np.int8)])
+            w = w.reshape(12 // G, G, 9, c // 4, 4).transpose(0, 2, 3, 1, 4)[..., [0, 2, 1, 3]]
+            out.append((f"D8.head.wide{G}", np.ascontiguousarray(w).astype("<i2").tobytes()))
+            added += 1
+    blob = pack(out)
+    with open(a.out, "wb") as f:
+        f.write(blob)
+    print(f"{a.out}: {len(blob)} bytes, {added} widened layers (group {G})")
+
+
 # ---------- numpy reference ----------
 
 class Model:
@@ -415,6 +458,10 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("source")
         s.add_argument("out")
+    s = sub.add_parser("widen")
+    s.add_argument("source")
+    s.add_argument("out")
+    s.add_argument("--group", type=int, default=4, choices=(2, 4))
     for name in ("check", "sizes", "check-student"):
         s = sub.add_parser(name)
         s.add_argument("model")
@@ -428,7 +475,7 @@ def main():
             s.add_argument("--seed", type=int, default=1)
     a = p.parse_args()
     sys.exit({"pack": cmd_pack, "check": cmd_check, "sizes": cmd_sizes, "pack-student": cmd_pack_student,
-              "check-student": cmd_check_student}[a.cmd](a) or 0)
+              "check-student": cmd_check_student, "widen": cmd_widen}[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":

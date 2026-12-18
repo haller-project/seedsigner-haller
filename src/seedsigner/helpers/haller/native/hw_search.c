@@ -6,6 +6,9 @@
 #if defined(HW8_BENCH)
 #include "int8/hw8_bench.h"   /* bench build only (int8/hw8_bench.c) */
 #endif
+#ifdef HW_DETECTOR_ORIENT
+#include <stdlib.h>
+#endif
 #ifdef HW_MAP_STATS
 #include <stdio.h>
 #endif
@@ -348,7 +351,20 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
        their rows are in the store */
     hw_maps *store = hw_maps_new(&ctx->search, ctx, d->mh, d->mw, HW_MAPS_CAPACITY(d->mh, d->mw));
     const size_t maps_size = (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float);
+#ifdef HW_DETECTOR_ORIENT
+    /* board bench build: the board's detector gives its maps row by row to the store; the float maps of the bench
+       detector are in a buffer of their own, not counted in the block */
+    static float *bench_maps;
+    static size_t bench_maps_size;
+    if (maps_size > bench_maps_size) {
+        free(bench_maps);
+        bench_maps = malloc(maps_size);
+        bench_maps_size = bench_maps ? maps_size : 0;
+    }
+    float *maps = store ? bench_maps : NULL;
+#else
     float *maps = store ? hw_take(&ctx->search, maps_size) : NULL;
+#endif
     hw_arena b = hw_scratch(ctx);
 #ifdef HW_DETECTOR_ORIENT
 #ifndef HW8_BENCH
@@ -380,7 +396,9 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     for (int y = 0; y < d->mh; y++)
         for (int c = 0; c < HW_DETECTOR_OUTPUTS; c++)
             hw_maps_row(store, y, c, maps + ((size_t)c * d->mh + y) * d->mw);
+#ifndef HW_DETECTOR_ORIENT
     hw_give_back(&ctx->search, maps, maps_size);
+#endif
 #ifdef HW_MAP_STATS
     fprintf(stderr, "MAPSTORE %d %d %d\n", d->mh, d->mw, store->used);
 #endif

@@ -7,6 +7,12 @@
  */
 #include "hw_settings.h"
 
+/* the beam of the seed analysis; a board build may set a smaller one (-DHW_BEAM_WIDTH=64: 66 KB of analysis state
+   for 24 words instead of 409 KB) */
+#ifndef HW_BEAM_WIDTH
+#define HW_BEAM_WIDTH 512
+#endif
+
 const hw_settings hw_settings_default = {
 
     /* ---------- decoding of the maps of the detector */
@@ -406,7 +412,7 @@ const hw_settings hw_settings_default = {
      * the two networks of Haller-1, whose second reading caught the words left out of the beam). */
     .min_alternative = 0.001,
     .max_readings = 8,
-    .beam_width = 512,
+    .beam_width = HW_BEAM_WIDTH,
     .max_log_ratio = 13.815510557964274,
     /* A chosen word whose probability given the checksum is below MIN_CONFIDENT_WORD is uncertain. A seed less
      * probable than MIN_SEED_PROBABILITY is not declared valid: if none of its words is uncertain, the least probable

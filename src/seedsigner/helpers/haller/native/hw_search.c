@@ -301,7 +301,18 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         part = copy;
     }
     /* the photo fitted into the input of the detector, aspect kept, padded with its median gray */
+#ifdef HW_DETECTOR_ORIENT
+    /* board build (int8 detector of the bench build, any input size): the input turned to the orientation that
+       fits the part detected at the larger scale, same size */
+    const double s0 = HW_DETECTOR_WIDTH * ph < HW_DETECTOR_HEIGHT * pw ? (double)HW_DETECTOR_WIDTH / pw
+                                                                        : (double)HW_DETECTOR_HEIGHT / ph;
+    const double s1 = HW_DETECTOR_HEIGHT * ph < HW_DETECTOR_WIDTH * pw ? (double)HW_DETECTOR_HEIGHT / pw
+                                                                        : (double)HW_DETECTOR_WIDTH / ph;
+    const int turn = s1 > s0;
+    const int width = turn ? HW_DETECTOR_HEIGHT : HW_DETECTOR_WIDTH, height = turn ? HW_DETECTOR_WIDTH : HW_DETECTOR_HEIGHT;
+#else
     const int width = HW_DETECTOR_WIDTH, height = HW_DETECTOR_HEIGHT;
+#endif
     const double sw = (double)width / pw, sh = (double)height / ph, s = sw < sh ? sw : sh;
     long long w = hw_round_half_even(pw * s), h = hw_round_half_even(ph * s);
     if (w < 1)
@@ -342,7 +353,15 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
     if (!maps || !nwork)
         return HW_FAIL;
+#ifdef HW_DETECTOR_ORIENT
+#ifndef HW8_BENCH
+#error "HW_DETECTOR_ORIENT needs the int8 detector of the bench build (HW8_BENCH)"
+#endif
+    if (!hw8_bench_detector_maps(canvas, height, width, maps))
+        return HW_FAIL;
+#else
     hw_detector_maps(e->detector, canvas, nwork, maps);
+#endif
 #if defined(HW8_BENCH)
     hw8_bench_height_mul(maps, e->channels[HW_CH_HEIGHT], (size_t)d->mh * d->mw);
 #endif

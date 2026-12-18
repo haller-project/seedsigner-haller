@@ -181,6 +181,9 @@ typedef struct {
     struct hw_crop *crops;        /* crops of lines tried as the fingerprint (hw_fp_crop), for one search */
     int ncrops, crop_capacity;
     int32_t *fitted;              /* the fitted box of each box (-1: not yet), for one search */
+#ifdef HW_MEMORY_STATS
+    long reader_runs, reader_columns;   /* bench: runs of the reader and their columns in this reading */
+#endif
     uint16_t search_gen;          /* HW_LEAN_SEARCH: the number of the search (the boxes' stats and fitted box) */
     hw_stats_crop stats_slot;     /* HW_LEAN_SEARCH: the stats crop of the last box asked (stats_crop) */
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */

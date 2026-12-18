@@ -288,6 +288,10 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
 #endif
         if (m.frames != frames)
             return -1;
+#ifdef HW_MEMORY_STATS
+        ctx->reader_runs++;   /* bench: the reader's runs and their columns (the time the memo saves) */
+        ctx->reader_columns += width;
+#endif
         if (e->classes == HW_NUM_CLASSES)
             hw_log_softmax(m.log_probs, frames);
         else

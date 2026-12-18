@@ -474,6 +474,7 @@ void haller_wipe(haller_ctx *ctx)
                 (ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L) + box_bytes);
     fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
     fprintf(stderr, "MEMTOTAL %zu %zu\n", stat_total, stat_total_nomemo);
+    fprintf(stderr, "READER %ld %ld\n", ctx->hw.reader_runs, ctx->hw.reader_columns);
     stat_total = stat_total_nomemo = 0;
     stat_print(ctx);
 #endif

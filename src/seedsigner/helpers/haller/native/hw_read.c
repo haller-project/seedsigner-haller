@@ -258,14 +258,18 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
 #if defined(HW_DETECTOR_ORIENT) && defined(HW8_BENCH)
         /* board bench build: the scratch part holds the work of the int8 reader, as on the board; the reader of the
            bench (int8 or int16) runs in its own buffer */
+        static void *own;   /* bench only: kept between calls, grown when needed */
+        static size_t own_size;
         void *nwork = hw_take(&b, hw8_bench_reader_work(width) + 8);
-        void *own = malloc(hw_network_work_size(e->net, width) + 8);
-        if (!nwork || !own) {
+        const size_t need = hw_network_work_size(e->net, width) + 8;
+        if (need > own_size) {
             free(own);
-            return -1;
+            own = malloc(need);
+            own_size = own ? need : 0;
         }
+        if (!nwork || !own)
+            return -1;
         m.frames = hw_network_logits(e->net, m.ink, width, own, m.log_probs);
-        free(own);
 #else
         void *nwork = hw_take(&b, hw_network_work_size(e->net, width) + 8);
         if (!nwork)

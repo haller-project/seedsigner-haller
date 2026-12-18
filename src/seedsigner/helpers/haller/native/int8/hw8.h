@@ -99,6 +99,38 @@ size_t hw8_detector_work_size(const hw8_detector *det, int height, int width, hw
 int hw8_detector_run(const hw8_detector *det, int height, int width, hw8_rows_fn rows, hw8_maps_fn maps, void *ctx,
                      void *work, size_t work_size);
 
+/* ---------- student detector (one pass) ---------- */
+
+/* A small detector trained from the Haller-2 detector (haller.student_detector): 3x3 convolutions, some with a dilation
+ * along the rows, 2x2 max pooling, one skip connection, then a 1x1 output layer; its 11 maps are at a quarter of the
+ * input resolution. Computed in one pass over the picture rows; each row of maps is given to the caller as soon as it
+ * is computed (hw8_maps_fn, width / 4 values). Blob entries S8.layout (int32 [layers][4]: input a, input b upsampled
+ * by 2 or -1, pooling, dilation; -1 for the picture), S8.l<i>.weight/.bias/.mul, S8.head.weight/.scale/.bias. */
+#define HW8_STUDENT_MAX_LAYERS 12
+
+typedef struct {
+    int layers;
+    int8_t a[HW8_STUDENT_MAX_LAYERS], b[HW8_STUDENT_MAX_LAYERS], pool[HW8_STUDENT_MAX_LAYERS],
+        dil[HW8_STUDENT_MAX_LAYERS];
+    hw8_layer l[HW8_STUDENT_MAX_LAYERS];
+    const int8_t *wo;                   /* output layer [11][channels of the last layer] */
+    const float *so, *bo;
+} hw8_student;
+
+int hw8_open_student(const void *blob, size_t size, hw8_student *s);
+
+/* Work size for a picture of height x width (multiples of 8), or 0. sizes: rows[0][] and pass1 are filled. */
+size_t hw8_student_work_size(const hw8_student *s, int height, int width, hw8_det_sizes *sizes);
+
+/* Maps of (height / 4) x (width / 4), row by row (`rows` is called with pass 1). */
+int hw8_student_run(const hw8_student *s, int height, int width, hw8_rows_fn rows, hw8_maps_fn maps, void *ctx,
+                    void *work, size_t work_size);
+
+/* Maps of an engine at half the input resolution from maps at a quarter: bilinear upsampling by 2 (half-pixel
+ * centers, borders repeated), in float32 without contraction: for each output row, the two nearest input rows
+ * weighted 3/4 and 1/4 (first along the columns, then along the rows). in: h x w, out: 2h x 2w. */
+void hw8_upsample2(const float *in, int h, int w, float *out);
+
 /* ---------- reader ---------- */
 
 /* Padded width of a strip (as the engine: width + 16 empty columns, rounded up to a multiple of 4) and its number of

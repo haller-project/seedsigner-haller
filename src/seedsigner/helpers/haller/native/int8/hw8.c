@@ -72,9 +72,10 @@ static int layer(const uint8_t *blob, size_t size, const char *prefix, const cha
 
 /* Layers of the detector, as the engine: input a (-1: the picture), input b upsampled by 2 and concatenated after a
  * (-1: none), 2x2 max pooling after the convolution. Encoder e1-e8, decoder d4-d1; the output layer reads d1. */
-static const struct { int8_t a, b, pool; } LAYERS[HW8_DETECTOR_LAYERS] = {
-    {-1, -1, 1}, {0, -1, 1}, {1, -1, 1}, {2, -1, 1}, {3, -1, 0}, {4, -1, 0},
-    {5, -1, 1}, {6, -1, 0}, {5, 7, 0}, {2, 8, 0}, {1, 9, 0}, {0, 10, 0},
+typedef struct { int8_t a, b, pool, dil; } layer_desc;   /* dil: dilation of the 3x3 kernel along the rows */
+static const layer_desc LAYERS[HW8_DETECTOR_LAYERS] = {
+    {-1, -1, 1, 1}, {0, -1, 1, 1}, {1, -1, 1, 1}, {2, -1, 1, 1}, {3, -1, 0, 1}, {4, -1, 0, 1},
+    {5, -1, 1, 1}, {6, -1, 0, 1}, {5, 7, 0, 1}, {2, 8, 0, 1}, {1, 9, 0, 1}, {0, 10, 0, 1},
 };
 
 static const char *const DET_NAMES[HW8_DETECTOR_LAYERS] = {"e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8",
@@ -198,9 +199,11 @@ static inline uint8_t requant8(int32_t acc, int32_t mul)
 /* One output row of a 3x3 convolution (zero padding) followed by ph x pw max pooling and requantization.
  * Input: win columns, ca channels from rows ra[], and cb channels from rows rb[] at half the resolution (nearest
  * upsampling by 2, concatenated after the ca channels; cb = 0: none). ra[k] and rb[k] are the input rows
- * ph * r - 1 + k for k = 0 .. ph + 1 (NULL outside the input). Output: win / pw pixels of L->O channels. */
-static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, const uint8_t *const *ra,
-                          const uint8_t *const *rb, uint8_t *out, int32_t *sum, int32_t *best)
+ * ph * r - 1 + k for k = 0 .. ph + 1 (NULL outside the input). dil: dilation of the kernel along the row (taps at
+ * x - dil, x, x + dil). Output: win / pw pixels of L->O channels. */
+static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
+                          const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int32_t *sum,
+                          int32_t *best)
 {
     const int O = L->O, C = ca + cb, wout = win / pw;
     for (int x = 0; x < wout; x++) {
@@ -217,7 +220,7 @@ static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, i
                         continue;
                     const uint8_t *rowb = cb ? rb[dy + ky] : NULL;
                     for (int kx = 0; kx < 3; kx++) {
-                        const int xx = cx + kx - 1;
+                        const int xx = cx + (kx - 1) * dil;
                         if (xx < 0 || xx >= win)
                             continue;
                         const uint8_t *pa = rowa + (size_t)xx * ca;
@@ -265,6 +268,9 @@ typedef struct {
 
 typedef struct {
     const hw8_detector *det;
+    const layer_desc *desc;   /* the layers of the network run (LAYERS, or those of a student) */
+    const hw8_layer *lay;
+    int student;              /* one pass, no copy of e1 */
     tensor t[NT];
     int pass, plan, failed;
     hw8_rows_fn rows;
@@ -299,11 +305,12 @@ static void produce(run *R, int ti, int upto);
 /* computes row r of the output of layer i into tensor ti */
 static void layer_row(run *R, int i, int r, int ti)
 {
-    const hw8_layer *L = &R->det->l[i];
-    const int p = LAYERS[i].pool ? 2 : 1;
-    int ai = LAYERS[i].a < 0 ? 0 : LAYERS[i].a + 1;
-    const int bi = LAYERS[i].b < 0 ? -1 : LAYERS[i].b + 1;
-    if (R->pass == 2 && ai == 1 + 0 && ti == D1)
+    const hw8_layer *L = &R->lay[i];
+    const layer_desc *D = &R->desc[i];
+    const int p = D->pool ? 2 : 1;
+    int ai = D->a < 0 ? 0 : D->a + 1;
+    const int bi = D->b < 0 ? -1 : D->b + 1;
+    if (!R->student && R->pass == 2 && ai == 1 + 0 && ti == D1)
         ai = E1S;
     tensor *A = &R->t[ai], *B = bi >= 0 ? &R->t[bi] : NULL, *T = &R->t[ti];
     const int y0 = p * r - 1, y1 = p * r + p;   /* input rows read (before clamping) */
@@ -327,7 +334,7 @@ static void layer_row(run *R, int i, int r, int ti)
     if (R->plan)
         return;
     uint8_t *out = T->buf + (size_t)(r % T->ring) * row_bytes(T);
-    conv_pool_row(L, A->ch, B ? B->ch : 0, A->cols, p, p, ra, rb, out, R->sum, R->best);
+    conv_pool_row(L, A->ch, B ? B->ch : 0, A->cols, p, p, D->dil, ra, rb, out, R->sum, R->best);
 }
 
 /* computes the rows of tensor ti up to `upto` (those it does not have yet) */
@@ -342,7 +349,7 @@ static void produce(run *R, int ti, int upto)
             if (!R->plan && R->rows(R->ctx, R->pass, r, 1, T->buf + (size_t)(r % T->ring) * row_bytes(T)))
                 R->failed = HW8_ERR_CAMERA;
         } else {
-            layer_row(R, ti == E1S ? 0 : ti - 1, r, ti);
+            layer_row(R, !R->student && ti == E1S ? 0 : ti - 1, r, ti);
         }
         T->hi = r;
     }
@@ -391,6 +398,8 @@ static int setup(run *R, const hw8_detector *det, int height, int width)
         return HW8_ERR_SIZE;
     memset(R, 0, sizeof *R);
     R->det = det;
+    R->desc = LAYERS;
+    R->lay = det->l;
     R->t[0].rows = height, R->t[0].cols = width, R->t[0].ch = 1;
     for (int i = 0; i < HW8_DETECTOR_LAYERS; i++) {
         const tensor *A = &R->t[LAYERS[i].a < 0 ? 0 : LAYERS[i].a + 1];
@@ -528,6 +537,185 @@ int hw8_detector_run(const hw8_detector *det, int height, int width, hw8_rows_fn
     return R.failed ? R.failed : HW8_OK;
 }
 
+/* ---------- student detector (one pass) ---------- */
+
+int hw8_open_student(const void *blob_, size_t size, hw8_student *st)
+{
+    const uint8_t *blob = blob_;
+    if (!blob || ((uintptr_t)blob & 3) || !st)
+        return HW8_ERR_MODEL;
+    memset(st, 0, sizeof *st);
+    const size_t len = length_of(blob, size, "S8.layout");
+    if (len == 0 || len % 16 || len / 16 > HW8_STUDENT_MAX_LAYERS)
+        return HW8_ERR_MODEL;
+    const int n = (int)(len / 16);
+    const int32_t *layout = entry(blob, size, "S8.layout", len);
+    if (!layout)
+        return HW8_ERR_MODEL;
+    st->layers = n;
+    int ch[HW8_STUDENT_MAX_LAYERS];
+    for (int i = 0; i < n; i++) {
+        const int a = layout[4 * i], b = layout[4 * i + 1];
+        if (a < -1 || a >= i || b < -1 || b >= i || layout[4 * i + 3] < 1 || layout[4 * i + 3] > 64)
+            return HW8_ERR_MODEL;
+        st->a[i] = (int8_t)a, st->b[i] = (int8_t)b;
+        st->pool[i] = (int8_t)(layout[4 * i + 2] != 0), st->dil[i] = (int8_t)layout[4 * i + 3];
+        char name[24];
+        name[0] = 'S', name[1] = '8', name[2] = '.', name[3] = 'l';
+        int k = 4;
+        if (i >= 10)
+            name[k++] = (char)('0' + i / 10);
+        name[k++] = (char)('0' + i % 10);
+        name[k] = 0;
+        char bias[32];
+        memcpy(bias, name, (size_t)k);
+        strcpy(bias + k, ".bias");
+        const size_t bl = length_of(blob, size, bias);
+        if (bl == 0 || bl % 4 || bl / 4 > MAX_O)
+            return HW8_ERR_MODEL;
+        ch[i] = (int)(bl / 4);
+        const int C = (a < 0 ? 1 : ch[a]) + (b < 0 ? 0 : ch[b]);
+        if (layer(blob, size, "", name, ch[i], 9 * C, C, &st->l[i]))
+            return HW8_ERR_MODEL;
+    }
+    const int c = ch[n - 1];
+    st->wo = entry(blob, size, "S8.head.weight", (size_t)HW8_DETECTOR_OUTPUTS * c);
+    st->so = entry(blob, size, "S8.head.scale", HW8_DETECTOR_OUTPUTS * 4);
+    st->bo = entry(blob, size, "S8.head.bias", HW8_DETECTOR_OUTPUTS * 4);
+    return st->wo && st->so && st->bo ? HW8_OK : HW8_ERR_MODEL;
+}
+
+static int student_setup(run *R, const hw8_student *st, layer_desc *desc, int height, int width)
+{
+    if (height <= 0 || width <= 0 || height % 8 || width % 8 || st->layers < 1 || st->layers + 1 > NT)
+        return HW8_ERR_SIZE;
+    memset(R, 0, sizeof *R);
+    for (int i = 0; i < st->layers; i++)
+        desc[i] = (layer_desc){st->a[i], st->b[i], st->pool[i], st->dil[i]};
+    R->desc = desc;
+    R->lay = st->l;
+    R->student = 1;
+    R->t[0].rows = height, R->t[0].cols = width, R->t[0].ch = 1;
+    for (int i = 0; i < st->layers; i++) {
+        const tensor *A = &R->t[desc[i].a < 0 ? 0 : desc[i].a + 1];
+        const int p = desc[i].pool ? 2 : 1;
+        R->t[1 + i].rows = A->rows / p;
+        R->t[1 + i].cols = A->cols / p;
+        R->t[1 + i].ch = st->l[i].O;
+        if (desc[i].b >= 0 && R->t[1 + desc[i].b].cols * 2 != A->cols)
+            return HW8_ERR_MODEL;
+        if (st->l[i].O > R->max_o)
+            R->max_o = st->l[i].O;
+    }
+    R->pass = 1;
+    for (int t = 0; t < NT; t++)
+        R->t[t].hi = -1;
+    return HW8_OK;
+}
+
+/* row r of the output maps (1/4) from row r of the last layer: 1x1 output layer, one channel at a time */
+static void student_head_row(run *R, const hw8_student *st, int r, float *values, hw8_maps_fn maps, void *ctx)
+{
+    const int last = 1 + st->layers - 1;
+    tensor *A = &R->t[last];
+    produce(R, last, r);
+    const uint8_t *row = ring_row(R, A, r);
+    if (R->failed)
+        return;
+    const int C = A->ch, W = A->cols;
+    R->macs += (long long)W * HW8_DETECTOR_OUTPUTS * C;
+    if (R->plan)
+        return;
+    for (int o = 0; o < HW8_DETECTOR_OUTPUTS; o++) {
+        for (int x = 0; x < W; x++)
+            values[x] = (float)engine_acc(0, dot8(row + (size_t)x * C, st->wo + (size_t)o * C, C)) * st->so[o]
+                + st->bo[o];
+        maps(ctx, r, o, values);
+    }
+}
+
+static int student_plan(run *R, layer_desc *desc, const hw8_student *st, int height, int width, hw8_det_sizes *s)
+{
+    int e = student_setup(R, st, desc, height, width);
+    if (e)
+        return e;
+    memset(s, 0, sizeof *s);
+    R->plan = 1;
+    const int last = st->layers;
+    for (int r = 0; r < R->t[last].rows && !R->failed; r++)
+        student_head_row(R, st, r, NULL, NULL, NULL);
+    R->plan = 0;
+    if (R->failed)
+        return R->failed;
+    s->macs[0] = R->macs;
+    for (int t = 0; t <= last; t++) {
+        s->rows[0][t] = R->t[t].need;
+        s->pass1 += align4((size_t)R->t[t].need * row_bytes(&R->t[t]));
+    }
+    s->maps_row = (size_t)R->t[last].cols * sizeof(float);
+    s->temp = 2 * (size_t)R->max_o * sizeof(int32_t);
+    s->total = s->pass1 + s->maps_row + s->temp;
+    return HW8_OK;
+}
+
+size_t hw8_student_work_size(const hw8_student *st, int height, int width, hw8_det_sizes *sizes)
+{
+    run R;
+    layer_desc desc[HW8_STUDENT_MAX_LAYERS];
+    hw8_det_sizes s;
+    if (student_plan(&R, desc, st, height, width, &s))
+        return 0;
+    if (sizes)
+        *sizes = s;
+    return s.total;
+}
+
+int hw8_student_run(const hw8_student *st, int height, int width, hw8_rows_fn rows, hw8_maps_fn maps, void *ctx,
+                    void *work, size_t work_size)
+{
+    run R;
+    layer_desc desc[HW8_STUDENT_MAX_LAYERS];
+    hw8_det_sizes s;
+    int e = student_plan(&R, desc, st, height, width, &s);
+    if (e)
+        return e;
+    if (!work || ((uintptr_t)work & 3) || work_size < s.total || !rows || !maps)
+        return HW8_ERR_SIZE;
+    e = student_setup(&R, st, desc, height, width);
+    if (e)
+        return e;
+    uint8_t *w = work;
+    R.sum = (int32_t *)w;
+    R.best = R.sum + R.max_o;
+    w += s.temp;
+    float *values = (float *)w;
+    w += s.maps_row;
+    for (int t = 0; t <= st->layers; t++) {
+        R.t[t].ring = s.rows[0][t];
+        R.t[t].buf = R.t[t].ring ? w : NULL;
+        w += align4((size_t)R.t[t].ring * row_bytes(&R.t[t]));
+    }
+    R.rows = rows;
+    R.ctx = ctx;
+    for (int r = 0; r < R.t[st->layers].rows && !R.failed; r++)
+        student_head_row(&R, st, r, values, maps, ctx);
+    return R.failed ? R.failed : HW8_OK;
+}
+
+void hw8_upsample2(const float *in, int h, int w, float *out)
+{
+    for (int Y = 0; Y < 2 * h; Y++) {
+        const int y = Y / 2, yn = Y % 2 ? (y < h - 1 ? y + 1 : y) : (y > 0 ? y - 1 : 0);
+        const float *ra = in + (size_t)y * w, *rb = in + (size_t)yn * w;
+        float *o = out + (size_t)Y * 2 * w;
+        for (int X = 0; X < 2 * w; X++) {
+            const int x = X / 2, xn = X % 2 ? (x < w - 1 ? x + 1 : x) : (x > 0 ? x - 1 : 0);
+            const float ca = 0.75f * ra[x] + 0.25f * ra[xn], cb = 0.75f * rb[x] + 0.25f * rb[xn];
+            o[X] = 0.75f * ca + 0.25f * cb;
+        }
+    }
+}
+
 /* ---------- reader ---------- */
 
 int hw8_reader_padded_width(int width)
@@ -545,20 +733,24 @@ static size_t max_size(size_t a, size_t b)
     return a > b ? a : b;
 }
 
-/* sizes in bytes of the input and of the two activation buffers */
-static void reader_layout(const hw8_reader *r, int width, size_t *in, size_t *a, size_t *b)
+/* sizes in bytes of the input, of the ring of b1 rows and of the two activation buffers: b1 is computed four rows at a
+ * time as b2 needs them (b2 row r reads b1 rows 2r - 1 .. 2r + 2), then each layer is held whole */
+static void reader_layout(const hw8_reader *r, int width, size_t *in, size_t *ring, size_t *a, size_t *b)
 {
     const size_t W = (size_t)hw8_reader_padded_width(width), W2 = W / 2, W4 = W / 4;
     *in = align4((size_t)HW8_STRIP_HEIGHT * W);
-    *a = align4(max_size(max_size(16 * W2 * r->c1, 4 * W4 * r->c3), max_size(W4 * 2 * r->c3, W4 * r->hidden)));
+    *ring = align4(4 * W2 * r->c1);
+    *a = align4(max_size(4 * W4 * r->c3, max_size(W4 * 2 * r->c3, W4 * r->hidden)));
     *b = align4(max_size(max_size(8 * W4 * r->c2, 2 * W4 * r->c3), W4 * r->hidden));
 }
 
 size_t hw8_reader_work_size(const hw8_reader *r, int width)
 {
-    size_t in, a, b;
-    reader_layout(r, width, &in, &a, &b);
-    return in + a + b + 2 * MAX_O * sizeof(int32_t);
+    size_t in, ring, a, b;
+    reader_layout(r, width, &in, &ring, &a, &b);
+    int o = r->c1 > r->c2 ? r->c1 : r->c2;
+    o = o > r->c3 ? o : r->c3;
+    return in + ring + a + b + 2 * (size_t)o * sizeof(int32_t);
 }
 
 /* rows [0, h) of a layer of h rows (w columns, c channels, in buf) for output row r of a ph x pw pooled layer */
@@ -576,7 +768,7 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
     const uint8_t *ra[4];
     for (int r = 0; r < h / ph; r++) {
         rows_of(in, h, w, c, ph, r, ra);
-        conv_pool_row(L, c, 0, w, ph, pw, ra, NULL, out + (size_t)r * (w / pw) * L->O, sum, best);
+        conv_pool_row(L, c, 0, w, ph, pw, 1, ra, NULL, out + (size_t)r * (w / pw) * L->O, sum, best);
     }
 }
 
@@ -601,21 +793,38 @@ int hw8_reader_logits(const hw8_reader *r, const uint8_t *strip, int width, void
     if (!r || !strip || !out || width < 1 || !work || ((uintptr_t)work & 3) || r->c1 > MAX_O || r->c2 > MAX_O
         || r->c3 > MAX_O || r->hidden > MAX_O)
         return HW8_ERR_SIZE;
-    size_t n_in, n_a, n_b;
-    reader_layout(r, width, &n_in, &n_a, &n_b);
+    size_t n_in, n_ring, n_a, n_b;
+    reader_layout(r, width, &n_in, &n_ring, &n_a, &n_b);
     if (work_size < hw8_reader_work_size(r, width))
         return HW8_ERR_SIZE;
     const int W = hw8_reader_padded_width(width), W2 = W / 2, W4 = W / 4, T = hw8_reader_frames(width);
     const int H = HW8_STRIP_HEIGHT, c1 = r->c1, c2 = r->c2, c3 = r->c3, d = r->hidden;
-    uint8_t *in = work, *a = in + n_in, *b = a + n_a;
-    int32_t *sum = (int32_t *)(b + n_b), *best = sum + MAX_O;
+    uint8_t *in = work, *ring = in + n_in, *a = ring + n_ring, *b = a + n_a;
+    int o = c1 > c2 ? c1 : c2;
+    o = o > c3 ? o : c3;
+    int32_t *sum = (int32_t *)(b + n_b), *best = sum + o;
 
     for (int y = 0; y < H; y++) {
         memcpy(in + (size_t)y * W, strip + (size_t)y * width, (size_t)width);
         memset(in + (size_t)y * W + width, 0, (size_t)(W - width));
     }
-    conv_layer(&r->l[0], in, H, W, 1, 2, 2, a, sum, best);        /* 16 x W2 x c1 */
-    conv_layer(&r->l[1], a, 16, W2, c1, 2, 2, b, sum, best);      /* 8 x W4 x c2 */
+    /* b1 (16 x W2 x c1) four rows at a time in the ring, b2 (8 x W4 x c2) into b */
+    int done = -1;
+    for (int y2 = 0; y2 < 8; y2++) {
+        const int need = 2 * y2 + 2 < 15 ? 2 * y2 + 2 : 15;
+        for (; done < need; done++) {
+            const uint8_t *ra[4];
+            rows_of(in, H, W, 1, 2, done + 1, ra);
+            conv_pool_row(&r->l[0], 1, 0, W, 2, 2, 1, ra, NULL, ring + (size_t)((done + 1) % 4) * W2 * c1, sum,
+                          best);
+        }
+        const uint8_t *rb1[4];
+        for (int k = 0; k < 4; k++) {
+            const int y = 2 * y2 - 1 + k;
+            rb1[k] = y >= 0 && y < 16 ? ring + (size_t)(y % 4) * W2 * c1 : NULL;
+        }
+        conv_pool_row(&r->l[1], c1, 0, W2, 2, 2, 1, rb1, NULL, b + (size_t)y2 * W4 * c2, sum, best);
+    }
     conv_layer(&r->l[2], b, 8, W4, c2, 2, 1, a, sum, best);       /* 4 x W4 x c3 */
     conv_layer(&r->l[3], a, 4, W4, c3, 2, 1, b, sum, best);       /* 2 x W4 x c3 */
     /* frames: a[t][h * c3 + c] = b[h][t][c] */

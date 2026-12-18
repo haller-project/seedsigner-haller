@@ -9,6 +9,10 @@ int8 Haller-2 networks: weights packer, numpy reference and checks of the C impl
         and prints the memory of the streamed detector.
     python hw8_ref.py sizes INT8_BIN LIB --height H --width W
         memory and multiply-accumulates of the streamed detector.
+    python hw8_ref.py pack-student STUDENT_Q.npz OUT_BIN
+        int8 weights blob of a student detector (entries S8.*) from its integer model (haller.student_export).
+    python hw8_ref.py check-student STUDENT_BIN LIB [--pictures N] [--height H --width W]
+        the C student (one pass) against the numpy reference, bit for bit; its memory.
 
 The numpy reference computes every layer whole (no streaming, no ring of rows): an independent formulation of the same
 arithmetic (hw8.h). Sums are computed exactly in float64 (every partial sum stays far below 2^53), then taken modulo
@@ -83,6 +87,37 @@ def cmd_pack(a):
     print(f"{a.out}: {len(blob)} bytes, {len(items)} entries")
 
 
+def cmd_pack_student(a):
+    import json
+    z = np.load(a.source)
+    layers = json.loads(str(np.asarray(z["layers"]).reshape(-1)[0]))
+    head_input = layers[-1][0]
+    layers = layers[:-1]
+    names = [n for n, *_ in layers]
+    if names[-1] != head_input:
+        sys.exit(f"the output layer reads {head_input}, not the last layer")
+    layout, items = [], []
+    for i, (n, inputs, c, pool, dil) in enumerate(layers):
+        ins = [(names.index(x.split(":")[-1]) if x.split(":")[-1] != "x" else -1, x.startswith("up:")) for x in inputs]
+        if ins[0][1] or len(ins) > 2 or (len(ins) == 2 and not ins[1][1]):
+            sys.exit(f"{n}: inputs {inputs} not supported (first input not upsampled, second upsampled)")
+        layout += [ins[0][0], ins[1][0] if len(ins) == 2 else -1, int(bool(pool)), int(dil)]
+        mul = z[f"{n}.mul"]
+        if (mul <= 0).any():
+            sys.exit(f"{n}: a multiplier is not positive")
+        items += [(f"S8.l{i}.weight", quantize(z[f"{n}.weight"]).tobytes()),
+                  (f"S8.l{i}.bias", z[f"{n}.bias"].astype("<i4").tobytes()),
+                  (f"S8.l{i}.mul", mul.astype("<i4").tobytes())]
+    items += [("S8.layout", np.array(layout, "<i4").tobytes()),
+              ("S8.head.weight", quantize(z["head.weight"]).tobytes()),
+              ("S8.head.scale", z["head.scale"].astype("<f4").tobytes()),
+              ("S8.head.bias", z["head.bias"].astype("<f4").tobytes())]
+    blob = pack(items)
+    with open(a.out, "wb") as f:
+        f.write(blob)
+    print(f"{a.out}: {len(blob)} bytes, {len(layers)} layers")
+
+
 # ---------- numpy reference ----------
 
 class Model:
@@ -118,16 +153,17 @@ def wrap32(x):
     return ((x + (1 << 31)) % (1 << 32)) - (1 << 31)
 
 
-def conv3x3_sum(a, w):
-    """exact sum of w8 x a8 of a 3x3 convolution with zero padding: a (H, W, C) uint8, w (O, 3, 3, C) -> (H, W, O)"""
+def conv3x3_sum(a, w, dil=1):
+    """exact sum of w8 x a8 of a 3x3 convolution with zero padding (dilation dil along the rows): a (H, W, C) uint8,
+    w (O, 3, 3, C) -> (H, W, O)"""
     h, wd, c = a.shape
-    pad = np.zeros((h + 2, wd + 2, c), np.float64)
-    pad[1:-1, 1:-1] = a
+    pad = np.zeros((h + 2, wd + 2 * dil, c), np.float64)
+    pad[1:-1, dil:dil + wd] = a
     s = np.zeros((h, wd, w.shape[0]), np.float64)
     wf = w.astype(np.float64)
     for ky in range(3):
         for kx in range(3):
-            s += pad[ky:ky + h, kx:kx + wd] @ wf[:, ky, kx, :].T
+            s += pad[ky:ky + h, kx * dil:kx * dil + wd] @ wf[:, ky, kx, :].T
     return s.astype(np.int64)
 
 
@@ -136,8 +172,8 @@ def requant8(acc, mul):
     return np.where(acc > 0, np.clip(v, 0, 255), 0).astype(np.uint8)
 
 
-def layer(a, L, ph, pw):
-    acc = wrap32(L["b"] + (conv3x3_sum(a, L["w"]) << 7))
+def layer(a, L, ph, pw, dil=1):
+    acc = wrap32(L["b"] + (conv3x3_sum(a, L["w"], dil) << 7))
     h, w, o = acc.shape
     acc = acc.reshape(h // ph, ph, w // pw, pw, o).max(axis=(1, 3))
     return requant8(acc, L["m"])
@@ -197,6 +233,64 @@ def reader_logits(m, strip):
     T = max(width // 4, 1)
     acc = wrap32((f[:T].astype(np.float64) @ m.rdr_wo.astype(np.float64).T).astype(np.int64) << 7).astype(np.int32)
     return np.ascontiguousarray((acc.astype(np.float32) * m.rdr_so + m.rdr_bo).T)
+
+
+class Student:
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            e = dict(unpack(f.read()))
+        lay = np.frombuffer(e["S8.layout"], np.int32).reshape(-1, 4)
+        self.layout = [tuple(int(v) for v in r) for r in lay]
+        self.layers = []
+        ch = []
+        for i, (a, b, pool, dil) in enumerate(self.layout):
+            o = len(e[f"S8.l{i}.bias"]) // 4
+            c = (1 if a < 0 else ch[a]) + (0 if b < 0 else ch[b])
+            ch.append(o)
+            self.layers.append(dict(w=np.frombuffer(e[f"S8.l{i}.weight"], np.int8).reshape(o, 3, 3, c),
+                                    b=np.frombuffer(e[f"S8.l{i}.bias"], np.int32).astype(np.int64),
+                                    m=np.frombuffer(e[f"S8.l{i}.mul"], np.int32).astype(np.int64)))
+        self.wo = np.frombuffer(e["S8.head.weight"], np.int8).reshape(OUTPUTS, ch[-1])
+        self.so = np.frombuffer(e["S8.head.scale"], np.float32)
+        self.bo = np.frombuffer(e["S8.head.bias"], np.float32)
+
+
+def student_maps(m, pic):
+    """maps (11, H/4, W/4) float32 of the student on a picture (H, W) uint8"""
+    outs = []
+    for (a, b, pool, dil), L in zip(m.layout, m.layers):
+        x = pic[:, :, None] if a < 0 else outs[a]
+        if b >= 0:
+            x = np.concatenate([x, up2(outs[b])], axis=2)
+        p = 2 if pool else 1
+        outs.append(layer(x, L, p, p, dil))
+    acc = wrap32((outs[-1].astype(np.float64) @ m.wo.astype(np.float64).T).astype(np.int64) << 7).astype(np.int32)
+    return np.ascontiguousarray((acc.astype(np.float32) * m.so + m.bo).transpose(2, 0, 1))
+
+
+def cmd_check_student(a):
+    m = Student(a.model)
+    lib = Lib(a.lib, a.model)
+    rng = np.random.default_rng(a.seed)
+    bad = 0
+    for i in range(a.pictures):
+        pic = random_picture(rng, a.height, a.width)
+        ref = student_maps(m, pic)
+        got = np.zeros_like(ref)
+        s = Sizes()
+        e = lib.lib.hw8_host_student(lib.buf, ctypes.c_size_t(len(lib.blob)), a.height, a.width,
+                                     np.ascontiguousarray(pic).ctypes.data_as(ctypes.c_void_p),
+                                     got.ctypes.data_as(ctypes.c_void_p), ctypes.byref(s))
+        if e:
+            raise RuntimeError(f"hw8_host_student: {e}")
+        same = np.array_equal(ref.view(np.uint32), got.view(np.uint32))
+        bad += not same
+        print(f"picture {i}: {'identical' if same else 'DIFFERENT'} (max |diff| {np.abs(ref - got).max():.3g})")
+    print(f"student {a.width} x {a.height}: work {s.total} B = rings {s.pass1} + temp {s.temp} + maps row "
+          f"{s.maps_row}; {s.macs[0] / 1e6:.1f} M MACs; rows held: "
+          + ", ".join(f"{'picture' if t == 0 else f'l{t - 1}'} {s.rows[0][t]}" for t in range(len(m.layout) + 1)))
+    print("ALL IDENTICAL" if not bad else f"{bad} DIFFERENT")
+    return 1 if bad else 0
 
 
 # ---------- C library ----------
@@ -317,22 +411,24 @@ def cmd_sizes(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("pack")
-    s.add_argument("source")
-    s.add_argument("out")
-    for name in ("check", "sizes"):
+    for name in ("pack", "pack-student"):
+        s = sub.add_parser(name)
+        s.add_argument("source")
+        s.add_argument("out")
+    for name in ("check", "sizes", "check-student"):
         s = sub.add_parser(name)
         s.add_argument("model")
         s.add_argument("lib")
         s.add_argument("--height", type=int, default=384)
         s.add_argument("--width", type=int, default=480)
-        if name == "check":
+        if name in ("check", "check-student"):
             s.add_argument("--pictures", type=int, default=3)
             s.add_argument("--strips", type=int, default=100)
             s.add_argument("--shift", default="0,0")
             s.add_argument("--seed", type=int, default=1)
     a = p.parse_args()
-    sys.exit({"pack": cmd_pack, "check": cmd_check, "sizes": cmd_sizes}[a.cmd](a) or 0)
+    sys.exit({"pack": cmd_pack, "check": cmd_check, "sizes": cmd_sizes, "pack-student": cmd_pack_student,
+              "check-student": cmd_check_student}[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":

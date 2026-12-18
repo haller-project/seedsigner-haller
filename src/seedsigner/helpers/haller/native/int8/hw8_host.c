@@ -73,3 +73,34 @@ int hw8_host_reader(const void *blob, size_t size, const uint8_t *strip, int wid
     free(work);
     return e;
 }
+
+static void host_student_maps(void *ctx, int row, int channel, const float *values)
+{
+    const host_ctx *c = ctx;
+    memcpy(c->maps + ((size_t)channel * c->mh + row) * c->mw, values, sizeof(float) * c->mw);
+}
+
+/* Maps (11 x height/4 x width/4) of the student detector of a blob with S8.* entries; sizes optional. */
+int hw8_host_student(const void *blob, size_t size, int height, int width, const uint8_t *pic, float *maps,
+                     hw8_det_sizes *sizes)
+{
+    hw8_student st;
+    int e = hw8_open_student(blob, size, &st);
+    if (e)
+        return e;
+    hw8_det_sizes s;
+    const size_t n = hw8_student_work_size(&st, height, width, &s);
+    if (!n)
+        return HW8_ERR_SIZE;
+    if (sizes)
+        *sizes = s;
+    if (!maps)
+        return HW8_OK;
+    void *work = malloc(n);
+    if (!work)
+        return HW8_ERR_SIZE;
+    host_ctx c = {{pic, pic}, width, maps, width / 4, height / 4};
+    e = hw8_student_run(&st, height, width, host_rows, host_student_maps, &c, work, n);
+    free(work);
+    return e;
+}

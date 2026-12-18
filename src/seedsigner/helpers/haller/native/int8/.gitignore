@@ -1,0 +1,4 @@
+libhw8.so
+hw8_selftest_*
+pico/build/
+pico/build.log

@@ -123,7 +123,10 @@ typedef struct {
                                      word paying prefix_cost; NULL until asked */
 } hw_line_memo;
 
+/* memos of word crops a reading keeps (the cache of the reader outputs); a board build sets a smaller table */
+#ifndef HW_LINE_MEMOS
 #define HW_LINE_MEMOS 4096
+#endif
 
 struct hw_layout_s;
 struct hw_word_reading_s;

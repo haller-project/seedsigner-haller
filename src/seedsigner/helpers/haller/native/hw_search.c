@@ -350,16 +350,20 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     const size_t maps_size = (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float);
     float *maps = store ? hw_take(&ctx->search, maps_size) : NULL;
     hw_arena b = hw_scratch(ctx);
-    void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
-    if (!maps || !nwork)
-        return HW_FAIL;
 #ifdef HW_DETECTOR_ORIENT
 #ifndef HW8_BENCH
 #error "HW_DETECTOR_ORIENT needs the int8 detector of the bench build (HW8_BENCH)"
 #endif
+    /* the work of the int8 detector taken in the scratch part, as on the board (the bench runs it in its own buffer) */
+    void *nwork = hw_take(&b, hw8_bench_detector_work(height, width) + 8);
+    if (!maps || !nwork)
+        return HW_FAIL;
     if (!hw8_bench_detector_maps(canvas, height, width, maps))
         return HW_FAIL;
 #else
+    void *nwork = hw_take(&b, hw_detector_work_size(e->detector) + 8);
+    if (!maps || !nwork)
+        return HW_FAIL;
     hw_detector_maps(e->detector, canvas, nwork, maps);
 #endif
 #if defined(HW8_BENCH)

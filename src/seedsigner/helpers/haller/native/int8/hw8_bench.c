@@ -148,6 +148,14 @@ int hw8_bench_height_mul(float *maps, int channel, size_t n)
     return 1;
 }
 
+size_t hw8_bench_detector_work(int height, int width)
+{
+    load();
+    if (use_student)
+        return hw8_student_work_size(&student, height, width, NULL);
+    return use_det ? hw8_detector_work_size(&det, height, width, NULL) : 0;
+}
+
 int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *out)
 {
     load();

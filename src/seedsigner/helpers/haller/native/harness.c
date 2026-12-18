@@ -543,7 +543,7 @@ int hw_locate_word(const uint8_t *gray, int w, int h, const hw_word_settings *s,
     long_runs(faint, rh, rw, rule > 24 ? rule : 24, runs, st.m3);
     for (size_t i = 0; i < n; i++)
         mask[i] &= !runs[i];
-    int y0, y1, c0, c1;
+    int y0, y1, c0 = 0, c1 = 0;
     if (!text_rows(mask, rh, rw, st.profile, &y0, &y1))
         return 0;
     const int height = y1 - y0;

@@ -14,6 +14,7 @@
 
 /* ---------- tables of the CTC lattices of the fingerprint and of the Word Check Code ---------- */
 
+#if !defined(HW_LEAN_SEARCH) || defined(HW_MEMORY_STATS)
 /* class of the reader of a character a-z or 0-9 */
 static int class_of(char c)
 {
@@ -58,6 +59,42 @@ static void lattice_tables(hw_lattice_tables *t, const char *const *prefixes, in
     }
 }
 
+#endif
+
+#ifdef HW_LEAN_SEARCH
+/* the tables as constant data (flash on a microcontroller); bench builds check them against lattice_tables */
+#include "hw_lattice_data.h"
+#ifdef HW_MEMORY_STATS
+static int same_tables(const hw_lattice_tables *a, const hw_lattice_tables *b)
+{
+    return a->count == b->count && a->longest == b->longest && a->length == b->length
+        && !memcmp(a->labels, b->labels, sizeof a->labels) && !memcmp(a->valid, b->valid, sizeof a->valid)
+        && !memcmp(a->differs, b->differs, sizeof a->differs) && !memcmp(a->last, b->last, sizeof a->last)
+        && !memcmp(a->same_as_last, b->same_as_last, sizeof a->same_as_last)
+        && !memcmp(a->classes, b->classes, sizeof a->classes);
+}
+#endif
+
+static void ensure_tables(void)
+{
+#ifdef HW_MEMORY_STATS
+    static int checked;
+    if (!checked) {
+        static hw_lattice_tables t;
+        lattice_tables(&t, FP_PREFIXES, 5, FP_SYMBOLS, FP_LENGTH);
+        int same = same_tables(&t, &FP_TABLES);
+        lattice_tables(&t, CODE_PREFIXES, 6, CODE_SYMBOLS, CODE_LENGTH);
+        same &= same_tables(&t, &CODE_TABLES);
+        lattice_tables(&t, FP_PREFIXES, 5, FP_SYMBOLS, FP_LENGTH - 1);
+        same &= same_tables(&t, &FP7_TABLES);
+        lattice_tables(&t, FP_PREFIXES, 5, FP_SYMBOLS, FP_LENGTH + 1);
+        same &= same_tables(&t, &FP9_TABLES);
+        fprintf(stderr, "LATTICETABLES %s\n", same ? "same" : "DIFFER");
+        checked = 1;
+    }
+#endif
+}
+#else
 static hw_lattice_tables FP_TABLES, CODE_TABLES, FP7_TABLES, FP9_TABLES;
 static int tables_ready;
 
@@ -71,6 +108,8 @@ static void ensure_tables(void)
         tables_ready = 1;
     }
 }
+
+#endif
 
 /* the tables of the fingerprint lattice of `length` digits (7, 8 or 9), or of the Word Check Code (length 6) */
 const hw_lattice_tables *hw_lattice(int length)

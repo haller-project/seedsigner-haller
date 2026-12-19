@@ -1,7 +1,9 @@
 /*
- * Bench build only (make tools with -DHW8_BENCH and EXTRA_SOURCES="int8/hw8.c int8/hw8_bench.c"; never shipped): the
- * engine's detector and reader replaced by the int8 networks of hw8.c, so that the whole reading (harness, decoding,
- * seed search, checks) runs on their outputs.
+ * Bench build (make tools with -DHW8_BENCH and EXTRA_SOURCES="int8/hw8.c int8/hw8_bench.c"), also used by the
+ * experimental device build (-DHW8_IN_PLACE: the microcontroller test program, not part of the SeedSigner
+ * application): the engine's detector and reader replaced by the int8 networks of hw8.c, so that the whole reading
+ * (harness, decoding, seed search, checks) runs on their outputs. HW8_SHIFT, HW8_STUDENT and HW8_HEIGHT_MUL are
+ * bench only: an HW8_IN_PLACE build leaves them out.
  *   HW8_MODEL   path of the int8 weights blob (hw8_ref.py pack); unset: the engine's own networks, unless a blob was
  *               given in memory by hw8_bench_open (a device without files: both networks replaced, no other variable read)
  *   HW8_NETS    "det", "rdr" or "det,rdr" (default): the networks replaced

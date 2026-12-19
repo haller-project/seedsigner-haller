@@ -479,6 +479,16 @@ static int stat_part_of(uint8_t **high)
     return high == &stat_marks->memo ? 0 : high == &stat_marks->scratch ? 1 : high == &stat_marks->search ? 2 : -1;
 }
 
+/* TAKEFAIL part bytes left file:line stage: the first request of an arena that did not fit (part 1 scratch, 2 search,
+   -1 an arena that records no marks; the memo part, a cache emptied when full, is left out) */
+void hw_stat_fail(uint8_t **high, size_t bytes, size_t left, const char *file, int line)
+{
+    if (stat_part_of(high) == 0)
+        return;
+    fprintf(stderr, "TAKEFAIL %d %zu %zu %s:%d %s\n", stat_part_of(high), bytes, left, file, line,
+            stat_stage ? stat_stage : "-");
+}
+
 void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char *file, int line)
 {
     const int k = stat_part_of(high);

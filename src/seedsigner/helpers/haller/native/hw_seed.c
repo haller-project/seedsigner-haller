@@ -172,9 +172,13 @@ static int read_code(hw_ctx *ctx, hw_crop *crop, hw_code_check *c)
     hw_crop_pixels_done(ctx, crop, px);
     if (got <= 0)
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    c->memo = m;   /* board: read only by the check that follows at once (no crop is read in between) */
+#else
     c->memo = hw_memo_keep(ctx, m);   /* kept for the check (the memo may be emptied meanwhile) */
     if (!c->memo)
         return HW_FAIL;
+#endif
     c->crop = crop;
     /* the most probable letter at each position, written in two groups ("RGN KXR") */
     for (int j = 0, at = 0; j < 6; j++) {
@@ -441,6 +445,9 @@ static int try_code(hw_ctx *ctx, hw_seed_reading *r, hw_crop *crop, int wide, co
         return 0;
     if (check_code(ctx, &c, r->analysis.mnemonic, r->n))
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    c.memo = NULL;   /* a memo entry, not kept: never read after the check */
+#endif
     ch->compared++;
     if (c.status == 1) {
         if (!(ch->match = hw_take(&ctx->search, sizeof c)))
@@ -731,27 +738,6 @@ static void keep_crop_list(keeper *K, hw_crop **list, int n)
     }
 }
 
-static void keep_memo(keeper *K, const hw_line_memo *cm)
-{
-    hw_line_memo *m = (hw_line_memo *)cm;
-    if (!keep_first(K, m, K_MEMO) || !keep_in(K, m))
-        return;   /* an entry of the memo part: not moved */
-    keep_span_k(K, K_MEMO, m, sizeof *m);
-    keep_span_k(K, K_MEMO, m->log_probs, (size_t)K->ctx->e->classes * m->frames * sizeof(float));
-    KEEP_FIX(m->log_probs);
-}
-
-static void keep_fpcheck(keeper *K, hw_fp_check *c)
-{
-    if (!keep_first(K, c, K_FPCHECK))
-        return;
-    keep_span_k(K, K_FPCHECK, c, HW_FP_CHECK_SIZE(c->n));
-    for (int i = 0; i < c->n; i++) {
-        keep_memo(K, c->readings[i].memo);
-        KEEP_FIX(c->readings[i].memo);
-    }
-}
-
 static void keep_key(keeper *K, const hw_line_key *ck)
 {
     hw_line_key *k = (hw_line_key *)ck;
@@ -762,6 +748,16 @@ static void keep_key(keeper *K, const hw_line_key *ck)
         keep_span_k(K, K_KEY, k->pixels[i], (size_t)k->w[i] * k->h[i]);
         KEEP_FIX(k->pixels[i]);
     }
+}
+
+static void keep_fpcheck(keeper *K, hw_fp_check *c)
+{
+    if (!keep_first(K, c, K_FPCHECK))
+        return;
+    keep_span_k(K, K_FPCHECK, c, HW_FP_CHECK_SIZE(c->n));
+    /* the readings keep no outputs: they are found again from the crops of the line key */
+    keep_key(K, c->key);
+    KEEP_FIX(c->key);
 }
 
 static void keep_words(keeper *K, const hw_word_reading *cw, int n)
@@ -845,9 +841,7 @@ static void keep_code(keeper *K, hw_code_check *c)
 {
     if (!keep_first(K, c, K_CODE))
         return;
-    keep_span_k(K, K_CODE, c, sizeof *c);
-    keep_memo(K, c->memo);
-    KEEP_FIX(c->memo);
+    keep_span_k(K, K_CODE, c, sizeof *c);   /* c->memo is NULL: read only by the check made with the reading */
     keep_crop(K, c->crop);
     KEEP_FIX(c->crop);
 }

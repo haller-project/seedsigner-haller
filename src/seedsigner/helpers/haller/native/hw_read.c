@@ -451,6 +451,30 @@ const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m)
     return k;
 }
 
+#ifdef HW_LEAN_SEARCH
+int hw_memo_again(hw_ctx *ctx, uint64_t hash, int w, int h, const hw_crop *crop, int top, const hw_line_memo **out)
+{
+    /* by hash and size: an entry kept without its pixels is found too (its outputs are those of the crop) */
+    for (int i = 0; i < ctx->memos; i++) {
+        const hw_line_memo *m = &ctx->memo[i];
+        if (m->hash == hash && m->w == w && m->h == h && m->ink_width) {
+            *out = m;
+            return 0;
+        }
+    }
+    uint8_t *px;
+    if (hw_crop_pixels(ctx, crop, &px))
+        return HW_FAIL;
+    hw_line_memo *m;
+    const int found = hw_line_outputs(ctx, px + (size_t)top * crop->w, w, h, 0, &m);
+    hw_crop_pixels_done(ctx, crop, px);
+    if (found <= 0 || m->hash != hash)
+        return HW_FAIL;   /* not the crop read before */
+    *out = m;
+    return 0;
+}
+#endif
+
 /* ---------- lattices on a memo entry ---------- */
 
 /* the log-probabilities with the space merged into the blank (hw_merge_space), taken from `a` */

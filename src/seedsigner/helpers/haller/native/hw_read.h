@@ -333,6 +333,16 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
  */
 const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m);
 
+#ifdef HW_LEAN_SEARCH
+/*
+ * Board: the outputs of a crop read before, without a copy kept: its memo entry found by the crop's hash and size, or,
+ * when the memo was emptied meanwhile, the crop cut again (rows top .. top + h of `crop`, w columns) and read again.
+ * 0 and *out (valid until the next call that may read a crop), < 0 on error or when the crop has no ink or another hash.
+ */
+int hw_memo_again(hw_ctx *ctx, uint64_t hash, int w, int h, const struct hw_crop *crop, int top,
+                  const hw_line_memo **out);
+#endif
+
 /*
  * The log-likelihood ratio of the crop read as a fingerprint against the other text: 1 and *llr if the crop has ink,
  * 0 if not, -1 on error.
@@ -571,12 +581,27 @@ extern const char *const hw_bip39_words[2048];
 #define HW_PENDING 8
 #define HW_COMPARED 64
 
+/* a line in the budget: the sizes and bytes of its crops */
+typedef struct {
+    int n, w[HW_FP_READINGS], h[HW_FP_READINGS];
+    const uint8_t *pixels[HW_FP_READINGS];
+#ifdef HW_RECUT_CROPS
+    /* a crop kept without its pixels (pixels NULL): its quad, fill and first row in the crop cut from them; the same
+       values cut the same bytes */
+    double quad[HW_FP_READINGS][8];
+    int fill[HW_FP_READINGS], top[HW_FP_READINGS];
+#endif
+} hw_line_key;
+
 /* the reading of a crop as a fingerprint: 8 digits (ll, digits), and with shifts 7 and 9 digits */
 #ifdef HW_LEAN_SEARCH
-/* board: the digit probabilities are not kept (3 KB per reading); they are computed again from the outputs kept
-   (memo) when read, which gives the same values */
+/* board: neither the digit probabilities (3 KB per reading) nor a copy of the reader outputs (classes x frames floats)
+   are kept. The reading holds the hash of its crop and its index in the check's line key: the outputs are found again
+   in the memo by hash and size, or the crop is cut again from the key and read again when the memo was emptied
+   meanwhile (hw_memo_again); the digit probabilities are computed again from them. Same values. */
 typedef struct {
-    const hw_line_memo *memo;
+    uint64_t hash;
+    int part;                     /* the crop's index in the line key of the check */
     double ll;
     int shifts;
     double ll7, ll9;
@@ -598,6 +623,7 @@ enum { HW_FP_UNCHECKED = 0, HW_FP_VERIFIED = 1, HW_FP_MISMATCH = 2 };
    with its n readings only */
 typedef struct hw_fp_check {
     int n;
+    const hw_line_key *key;       /* the crops of the readings */
     double digits[8 * 16];
     char text[9];
     int status, checked, rank;
@@ -618,18 +644,6 @@ typedef struct hw_fp_check {
 } hw_fp_check;
 #define HW_FP_CHECK_SIZE(k) sizeof(hw_fp_check)
 #endif
-
-/* a line in the budget: the sizes and bytes of its crops */
-typedef struct {
-    int n, w[HW_FP_READINGS], h[HW_FP_READINGS];
-    const uint8_t *pixels[HW_FP_READINGS];
-#ifdef HW_RECUT_CROPS
-    /* a crop kept without its pixels (pixels NULL): its quad, fill and first row in the crop cut from them; the same
-       values cut the same bytes */
-    double quad[HW_FP_READINGS][8];
-    int fill[HW_FP_READINGS], top[HW_FP_READINGS];
-#endif
-} hw_line_key;
 
 /* a fingerprint check left pending, its candidates compared when the budget allows */
 typedef struct {

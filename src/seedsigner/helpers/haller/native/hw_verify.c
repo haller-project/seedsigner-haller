@@ -28,11 +28,10 @@ static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll
 #ifdef HW_LEAN_SEARCH
 /* board: the reading of a crop as a fingerprint without its digit probabilities; those of 8 digits are added to sum
    (set by the first reading of the line: the sum in turn of the mean of the readings) */
-static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r, double *sum, int first)
+static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, int part, hw_fp_reading *r, double *sum, int first)
 {
-    r->memo = m = hw_memo_keep(ctx, m);
-    if (!m)
-        return HW_FAIL;
+    r->hash = m->hash;
+    r->part = part;
     hw_arena a = hw_scratch(ctx);
     double *digits = hw_take(&a, 9 * 16 * sizeof(double));
     if (!digits)
@@ -66,10 +65,49 @@ static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r)
 }
 #endif
 
+#ifdef HW_LEAN_SEARCH
+/* board: the outputs of a reading of the check, found in the memo or read again from the crop of its line key */
+static int fp_outputs(hw_ctx *ctx, const hw_line_key *key, const hw_fp_reading *r, const hw_line_memo **out)
+{
+    const int i = r->part;
+    hw_crop crop;
+    memset(&crop, 0, sizeof crop);
+    crop.box = -1;
+    int top = 0;
+    if (key->pixels[i]) {
+        crop.pixels = (uint8_t *)key->pixels[i];
+        crop.w = key->w[i];
+        crop.h = key->h[i];
+    } else {
+#ifdef HW_RECUT_CROPS
+        memcpy(crop.quad, key->quad[i], sizeof crop.quad);
+        crop.fill = key->fill[i];
+        crop.framed = 2;
+        hw_crop_size(crop.quad, &crop.w, &crop.h);
+        top = key->top[i];
+#else
+        return HW_FAIL;
+#endif
+    }
+    return hw_memo_again(ctx, r->hash, key->w[i], key->h[i], &crop, top, out);
+}
+#endif
+
 /* probabilities of `count` fingerprints (8 digits 0-15 each) under one reading of the line (hw_fp_mixture; the scores
    are 0 when the log-likelihood of the line is not finite) */
+#ifdef HW_LEAN_SEARCH
+static int fp_probabilities(hw_ctx *ctx, const hw_line_key *key, const hw_fp_reading *r, const int32_t *fps, int count,
+                            double *out)
+{
+    /* the outputs first: reading the crop again takes the scratch part */
+    const hw_line_memo *m;
+    if (fp_outputs(ctx, key, r, &m))
+        return HW_FAIL;
+#else
 static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *fps, int count, double *out)
 {
+    const hw_line_memo *m = r->memo;
+#endif
     const hw_lattice_tables *t = hw_lattice(8);
     hw_arena a = hw_scratch(ctx);
     double *scores = hw_take(&a, (size_t)(count + 1) * sizeof(double));
@@ -82,7 +120,7 @@ static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *
     memset(digits9, 0, 9 * 16 * sizeof(double));
     if (r->shifts) {
         double ll;
-        if (posteriors_in(ctx, a, r->memo, 7, &ll, digits7) || posteriors_in(ctx, a, r->memo, 9, &ll, digits9))
+        if (posteriors_in(ctx, a, m, 7, &ll, digits7) || posteriors_in(ctx, a, m, 9, &ll, digits9))
             return HW_FAIL;
     }
 #else
@@ -96,11 +134,11 @@ static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *
             for (int j = 0; j < 8; j++)
                 for (int v = 0; v < 16; v++)
                     mask[(b * 8 + j) * 16 + v] = fps[b * 8 + j] == v;
-        const size_t size = hw_fp_forward_work_size(r->memo->frames, count, 8, t->count, t->longest);
+        const size_t size = hw_fp_forward_work_size(m->frames, count, 8, t->count, t->longest);
         double *work = hw_take(&a, size + 8);
         if (!work)
             return HW_FAIL;
-        hw_fp_forward(r->memo->log_probs, ctx->e->classes, r->memo->frames, mask, count, 8, t->count, t->longest,
+        hw_fp_forward(m->log_probs, ctx->e->classes, m->frames, mask, count, 8, t->count, t->longest,
                       t->labels, t->valid, t->differs, t->last, t->same_as_last, t->classes, work, scores);
     } else {
         for (int b = 0; b < count; b++)
@@ -119,7 +157,11 @@ static int check_probabilities(hw_ctx *ctx, const hw_fp_check *c, const int32_t 
     if (count > HW_MAX_GROUP)
         return HW_FAIL;
     for (int i = 0; i < c->n; i++)
+#ifdef HW_LEAN_SEARCH
+        if (fp_probabilities(ctx, c->key, &c->readings[i], fps, count, per[i]))
+#else
         if (fp_probabilities(ctx, &c->readings[i], fps, count, per[i]))
+#endif
             return HW_FAIL;
     for (int b = 0; b < count; b++) {
         double x[HW_FP_READINGS];
@@ -381,6 +423,9 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
     if (!c || !key)
         return HW_FAIL;
     memset(c, 0, HW_FP_CHECK_SIZE(nc));
+#ifdef HW_LEAN_SEARCH
+    c->key = key;
+#endif
     key->n = nc;
     for (int i = 0; i < nc; i++) {
         key->w[i] = crops[i].w, key->h[i] = crops[i].h, key->pixels[i] = crops[i].pixels;
@@ -405,7 +450,7 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
         if (found < 0)
             return HW_FAIL;
 #ifdef HW_LEAN_SEARCH
-        if (found && fp_reading(ctx, m, &c->readings[c->n], c->digits, c->n == 0))
+        if (found && fp_reading(ctx, m, i, &c->readings[c->n], c->digits, c->n == 0))
             return HW_FAIL;
         c->n += found != 0;
 #else

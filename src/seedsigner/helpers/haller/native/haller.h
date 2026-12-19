@@ -128,6 +128,20 @@ typedef struct haller_ctx haller_ctx;
 int haller_init(haller_ctx **ctx, const haller_model *model, void *memory, size_t size);
 void haller_wipe(haller_ctx *ctx);                     /* clears the block; the context must be initialized again */
 
+/* A context whose parts are three blocks of the caller instead of one, for a device that lends buffers it does not
+ * use during a reading (a camera frame, a preview buffer, the heap): `ctx_memory` (haller_ctx_memory_size() bytes)
+ * for the context itself, `memo` for the cache of the outputs of the networks (any size: a smaller cache makes a
+ * reading slower, never different, down to the size of one entry), `scratch` for the work of one call (at least the
+ * size the build sets, SCRATCH_BYTES, or HALLER_ERR_MEMORY), `search` for the objects of the photo (a block too small
+ * for a page makes haller_read return HALLER_ERR_MEMORY). Each block aligned on 16 bytes. haller_read then needs the
+ * rows of the photo contiguous (stride == width). The end of haller_read, haller_confirm and haller_choices work in
+ * the largest of the three blocks (the analysis of the candidates kept, up to REVIEW_BYTES: about 89 KB for 24 words
+ * with a beam of 64); a smaller one makes them return HALLER_ERR_MEMORY. haller_wipe clears what the readings wrote
+ * in the three blocks. */
+size_t haller_ctx_memory_size(void);
+int haller_init_parts(haller_ctx **ctx, const haller_model *model, void *ctx_memory, size_t ctx_size, void *memo,
+                      size_t memo_size, void *scratch, size_t scratch_size, void *search, size_t search_size);
+
 /* The BIP32 fingerprint of the master key of a mnemonic, computed by the host with its own cryptography: the
  * BIP39 words separated by one space (`length` bytes, not NUL-terminated, no passphrase) into the first 4 bytes of
  * HASH160 of the compressed public key. Returns 0, or non-zero on failure (the reading then fails). Called at most

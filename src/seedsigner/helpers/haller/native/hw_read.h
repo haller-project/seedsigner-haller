@@ -233,6 +233,11 @@ typedef struct {
     int ndirs;
 #endif
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
+#ifdef HW_LEAN_SEARCH
+    int analysis_keep;            /* board: hw_analyze keeps the compact state in the search part (read later only to
+                                     put the most probable valid seeds of a layout into its pool); else the state stays
+                                     in the scratch part and out->state is NULL */
+#endif
     int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
                                      first n words of a seed of n + 1 words (haller_read_words): n or n + 1 words
                                      found, no checksum, no fingerprint, no Word Check Code */

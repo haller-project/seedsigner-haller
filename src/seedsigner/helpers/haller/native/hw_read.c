@@ -116,6 +116,9 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->fitted = NULL;
     ctx->search_gen = 1;
     ctx->analysis_whole = 0;
+#ifdef HW_LEAN_SEARCH
+    ctx->analysis_keep = 0;
+#endif
     ctx->tried_lines = 0;
     ctx->fill = 0;
     ctx->nboxes = 0;

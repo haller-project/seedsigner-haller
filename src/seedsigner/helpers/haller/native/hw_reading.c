@@ -55,13 +55,17 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
     if (hw_analysis_run(state, size, n, stride, counts, ids, scores, &as, marked, nd))
         return HW_FAIL;
 #ifdef HW_LEAN_SEARCH
+    /* board: the compact state copied to the search part only when a later step reads it (analysis_keep: the pool of
+       a layout); else the result is read from the compact state in the scratch part and out->state is NULL */
     if (!ctx->analysis_whole) {
         const size_t kept = hw_analysis_compact(state);
-        void *moved = hw_take(&ctx->search, kept + 8);
-        if (!moved)
-            return HW_FAIL;
-        memcpy(moved, state, kept);
-        state = moved;
+        if (ctx->analysis_keep) {
+            void *moved = hw_take(&ctx->search, kept + 8);
+            if (!moved)
+                return HW_FAIL;
+            memcpy(moved, state, kept);
+            state = moved;
+        }
         A = &ctx->search;
     }
 #else
@@ -75,6 +79,10 @@ int hw_analyze(hw_ctx *ctx, const hw_word_reading *words, int n, const uint8_t *
         return HW_FAIL;
     int32_t nmarked;
     out->status = hw_analysis_result(state, out->mnemonic, &out->confidence, &nmarked);
+#ifdef HW_LEAN_SEARCH
+    if (!ctx->analysis_whole && !ctx->analysis_keep)
+        out->state = NULL;
+#endif
     return 0;
 }
 
@@ -459,8 +467,8 @@ static void stage_word(hw_ctx *ctx, const char *name, int done, int total)
 /*
  * Board, layouts of several orders: the seed reading r of one order done. Its most probable valid seeds go to the
  * pool (as in hw_read_layout), then its analysis state is given back when it lies on top of the search part (the
- * mnemonic kept, state NULL): one state at a time instead of one per order. The reading chosen is analysed again from
- * the same words, flags and threshold, which gives the same state.
+ * mnemonic kept, state NULL): one state at a time instead of one per order. The reading chosen keeps its result
+ * (status, confidence, mnemonic): no later step reads its state.
  */
 static int order_done(hw_ctx *ctx, const hw_layout *l, const hw_word_reading *words, hw_seed_reading *r,
                       hw_pool *pool)
@@ -516,8 +524,8 @@ static int order_done(hw_ctx *ctx, const hw_layout *l, const hw_word_reading *wo
  * seeds of its orders (plausible: mnemonics, appended) and, with a fingerprint line, the most probable valid seeds of
  * each order (pool).
  */
-int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability, hw_seed_reading *out, hw_pool *pool,
-                   hw_plausible *plausible)
+static int read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability, hw_seed_reading *out,
+                       hw_pool *pool, hw_plausible *plausible)
 {
     const hw_settings *s = ctx->s;
     const int count = l->count;
@@ -660,6 +668,9 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
                 e->log_p = log_p[r];
             }
         }
+#ifdef HW_LEAN_SEARCH
+    ctx->analysis_keep = 0;   /* the pool made: no later step reads an analysis state */
+#endif
     int any = 0;
     for (int o = 1; o < l->orders.n; o++)
         any |= readings[o].analysis.status != 0;
@@ -672,9 +683,11 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
             *out = readings[o];
             in_order(words, out);
             out->numbered = 1;
+#ifndef HW_LEAN_SEARCH
             if (!out->analysis.state
                 && hw_analyze(ctx, out->words, count, out->doubtful, out->min_seed_probability, &out->analysis))
                 return HW_FAIL;
+#endif
             if (plausible && is_plausible(ctx, &out->analysis) && plausible->n < HW_PLAUSIBLE)
                 plausible->seed[plausible->n++] = out->analysis.mnemonic;
             return 0;
@@ -699,9 +712,25 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
         if (hw_analyze(ctx, out->words, count, out->doubtful, out->min_seed_probability, &out->analysis))
             return HW_FAIL;
     }
+#ifndef HW_LEAN_SEARCH
     if (!out->analysis.state
         && hw_analyze(ctx, out->words, count, out->doubtful, out->min_seed_probability, &out->analysis))
         return HW_FAIL;
+#endif
     return 0;
+}
+
+int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability, hw_seed_reading *out, hw_pool *pool,
+                   hw_plausible *plausible)
+{
+#ifdef HW_LEAN_SEARCH
+    /* board: an analysis state is kept only while the pool of the layout may read it */
+    ctx->analysis_keep = pool && l->fingerprint;
+    const int r = read_layout(ctx, l, min_seed_probability, out, pool, plausible);
+    ctx->analysis_keep = 0;
+    return r;
+#else
+    return read_layout(ctx, l, min_seed_probability, out, pool, plausible);
+#endif
 }
 

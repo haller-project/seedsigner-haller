@@ -16,14 +16,26 @@
  */
 #include "hw8.h"
 #include "hw8_bench.h"
+#ifndef HW8_IN_PLACE
 #include "hw8_motion.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static int loaded, opened, use_det, use_rdr, shift_x, shift_y, shift_rand, use_student;
+#ifdef HW8_IN_PLACE
+/* a device build: no second capture is simulated, so no motion estimate (its state would take 8 KB of RAM) */
+#define MOTION_ADD(pass, y, n, dst) ((void)0)
+#define MOTION_INIT(height, width) ((void)0)
+#define MOTION_SHIFT(ex, ey) (*(ex) = *(ey) = 0)
+#else
 static hw8_motion motion;
+#define MOTION_ADD(pass, y, n, dst) hw8_motion_add(&motion, pass, y, n, dst)
+#define MOTION_INIT(height, width) hw8_motion_init(&motion, height, width)
+#define MOTION_SHIFT(ex, ey) hw8_motion_shift(&motion, 8, ex, ey)
+#endif
 static hw8_student student;
 static float height_mul = 1.0f;
 static hw8_detector det;
@@ -90,11 +102,13 @@ static void load(void)
     const char *nets = getenv("HW8_NETS");
     use_det = !nets || strstr(nets, "det") != NULL;
     use_rdr = !nets || strstr(nets, "rdr") != NULL;
+#ifndef HW8_IN_PLACE   /* a device build simulates no second capture */
     const char *s = getenv("HW8_SHIFT");
     if (s && sscanf(s, "rand:%d", &shift_rand) == 1)
         shift_x = shift_y = 0;
     else if (s && sscanf(s, "%d,%d", &shift_x, &shift_y) != 2)
         shift_x = shift_y = 0;
+#endif
 }
 
 typedef struct {
@@ -120,7 +134,7 @@ static int bench_rows(void *ctx, int pass, int y, int n, uint8_t *dst)
         }
     }
     if (shift_x || shift_y || shift_rand)
-        hw8_motion_add(&motion, pass, y, n, dst);
+        MOTION_ADD(pass, y, n, dst);
     return 0;
 }
 
@@ -191,14 +205,14 @@ int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *ou
         shift_y = (int)((h / 977u) % (uint32_t)(2 * shift_rand + 1)) - shift_rand;
     }
     if (shift_x || shift_y || shift_rand)
-        hw8_motion_init(&motion, height, width);
+        MOTION_INIT(height, width);
     if (!det_work || hw8_detector_run(&det, height, width, bench_rows, bench_maps, &c, det_work, det_work_size)) {
         fprintf(stderr, "hw8_bench: detector failed\n");
         exit(2);
     }
     if (shift_x || shift_y || shift_rand) {
         int ex, ey;
-        hw8_motion_shift(&motion, 8, &ex, &ey);
+        MOTION_SHIFT(&ex, &ey);
         fprintf(stderr, "MOTION %d %d %d %d\n", shift_x, shift_y, ex, ey);
     }
     if (shift_rand)

@@ -515,12 +515,23 @@ extern const char *const hw_bip39_words[2048];
 #define HW_COMPARED 64
 
 /* the reading of a crop as a fingerprint: 8 digits (ll, digits), and with shifts 7 and 9 digits */
+#ifdef HW_LEAN_SEARCH
+/* board: the digit probabilities are not kept (3 KB per reading); they are computed again from the outputs kept
+   (memo) when read, which gives the same values */
+typedef struct {
+    const hw_line_memo *memo;
+    double ll;
+    int shifts;
+    double ll7, ll9;
+} hw_fp_reading;
+#else
 typedef struct {
     const hw_line_memo *memo;
     double ll, digits[8 * 16];
     int shifts;
     double ll7, digits7[7 * 16], ll9, digits9[9 * 16];
 } hw_fp_reading;
+#endif
 
 enum { HW_FP_UNCHECKED = 0, HW_FP_VERIFIED = 1, HW_FP_MISMATCH = 2 };
 

@@ -8,10 +8,9 @@
 
 /* the outputs of a crop read as `length` digits (hw_digit_posteriors): log-likelihood and (length x 16)
    probabilities */
-static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll, double *digits)
+static int posteriors_in(hw_ctx *ctx, hw_arena a, const hw_line_memo *m, int length, double *ll, double *digits)
 {
     const hw_lattice_tables *t = hw_lattice(length);
-    hw_arena a = hw_scratch(ctx);
     const size_t size = hw_digit_posteriors_work_size(m->frames, length, t->count, t->longest);
     double *work = hw_take(&a, size + 8);
     if (!work)
@@ -21,6 +20,34 @@ static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll
     return 0;
 }
 
+static int posteriors(hw_ctx *ctx, const hw_line_memo *m, int length, double *ll, double *digits)
+{
+    return posteriors_in(ctx, hw_scratch(ctx), m, length, ll, digits);
+}
+
+#ifdef HW_LEAN_SEARCH
+/* board: the reading of a crop as a fingerprint without its digit probabilities; those of 8 digits are added to sum
+   (set by the first reading of the line: the sum in turn of the mean of the readings) */
+static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r, double *sum, int first)
+{
+    r->memo = m = hw_memo_keep(ctx, m);
+    if (!m)
+        return HW_FAIL;
+    hw_arena a = hw_scratch(ctx);
+    double *digits = hw_take(&a, 9 * 16 * sizeof(double));
+    if (!digits)
+        return HW_FAIL;
+    if (posteriors_in(ctx, a, m, 8, &r->ll, digits))
+        return HW_FAIL;
+    for (int j = 0; j < 8 * 16; j++)
+        sum[j] = first ? digits[j] : sum[j] + digits[j];
+    r->shifts = ctx->s->shifts;
+    r->ll7 = r->ll9 = -__builtin_inf();
+    if (r->shifts && (posteriors_in(ctx, a, m, 7, &r->ll7, digits) || posteriors_in(ctx, a, m, 9, &r->ll9, digits)))
+        return HW_FAIL;
+    return 0;
+}
+#else
 static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r)
 {
     /* kept after the other crops of the line are read (the memo may be emptied meanwhile) */
@@ -37,6 +64,7 @@ static int fp_reading(hw_ctx *ctx, const hw_line_memo *m, hw_fp_reading *r)
         return HW_FAIL;
     return 0;
 }
+#endif
 
 /* probabilities of `count` fingerprints (8 digits 0-15 each) under one reading of the line (hw_fp_mixture; the scores
    are 0 when the log-likelihood of the line is not finite) */
@@ -45,6 +73,21 @@ static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *
     const hw_lattice_tables *t = hw_lattice(8);
     hw_arena a = hw_scratch(ctx);
     double *scores = hw_take(&a, (size_t)(count + 1) * sizeof(double));
+#ifdef HW_LEAN_SEARCH
+    /* board: the probabilities of 7 and 9 digits computed again from the outputs kept (0 without shifts) */
+    double *digits7 = hw_take(&a, 7 * 16 * sizeof(double)), *digits9 = hw_take(&a, 9 * 16 * sizeof(double));
+    if (a.failed)
+        return HW_FAIL;
+    memset(digits7, 0, 7 * 16 * sizeof(double));
+    memset(digits9, 0, 9 * 16 * sizeof(double));
+    if (r->shifts) {
+        double ll;
+        if (posteriors_in(ctx, a, r->memo, 7, &ll, digits7) || posteriors_in(ctx, a, r->memo, 9, &ll, digits9))
+            return HW_FAIL;
+    }
+#else
+    const double *digits7 = r->digits7, *digits9 = r->digits9;
+#endif
     double *mask = hw_take(&a, (size_t)count * 8 * 16 * sizeof(double) + 8);
     if (a.failed)
         return HW_FAIL;
@@ -64,7 +107,7 @@ static int fp_probabilities(hw_ctx *ctx, const hw_fp_reading *r, const int32_t *
             scores[b] = 0.0;
     }
     const double shift_ll[2] = {r->ll7, r->ll9};
-    hw_fp_mixture(scores, count, 8, r->ll, r->shifts, shift_ll, r->digits7, r->digits9, fps, ctx->s->shift_prior,
+    hw_fp_mixture(scores, count, 8, r->ll, r->shifts, shift_ll, digits7, digits9, fps, ctx->s->shift_prior,
                   ctx->s->compensated_sum, out);
     return 0;
 }
@@ -361,19 +404,30 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
 #endif
         if (found < 0)
             return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+        if (found && fp_reading(ctx, m, &c->readings[c->n], c->digits, c->n == 0))
+            return HW_FAIL;
+        c->n += found != 0;
+#else
         if (found && fp_reading(ctx, m, &c->readings[c->n++]))
             return HW_FAIL;
+#endif
     }
     *out = *reading;
     if (!c->n)
         return 0;
     /* the mean digits of the readings (summed in turn, as np.mean along the first axis) and the text */
+#ifdef HW_LEAN_SEARCH
+    for (int j = 0; j < 8 * 16; j++)
+        c->digits[j] = c->digits[j] / c->n;   /* summed in turn by fp_reading */
+#else
     for (int j = 0; j < 8 * 16; j++) {
         double sum = c->readings[0].digits[j];
         for (int i = 1; i < c->n; i++)
             sum += c->readings[i].digits[j];
         c->digits[j] = sum / c->n;
     }
+#endif
     for (int j = 0; j < 8; j++) {
         int best = 0;
         for (int v = 1; v < 16; v++)

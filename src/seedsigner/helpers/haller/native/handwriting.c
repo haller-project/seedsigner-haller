@@ -2214,10 +2214,11 @@ typedef struct {
 
 size_t hw_seed_beam_work_size(int positions, int stride, int width)
 {
-    /* candidates and merge buffer (width x stride entries each), links of every level (positions x width),
-       log-probabilities of two levels (2 x width), words of one seed */
-    return 2 * (size_t)width * stride * sizeof(beam_entry) + (size_t)positions * width * sizeof(beam_link)
-        + 2 * (size_t)width * sizeof(double) + (size_t)positions * sizeof(int32_t);
+    /* candidates and merge buffer (width x stride entries each), log-probabilities of two levels (2 x width),
+       links of every level (positions x width), words of one seed; the doubles come before the 4-byte links so
+       that they stay 8-byte aligned whatever positions x width is */
+    return 2 * (size_t)width * stride * sizeof(beam_entry) + 2 * (size_t)width * sizeof(double)
+        + (size_t)positions * width * sizeof(beam_link) + (size_t)positions * sizeof(int32_t);
 }
 
 /* stable sort by decreasing logp (bottom-up merge sort, tmp of n entries) */
@@ -2243,9 +2244,9 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
                  uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work)
 {
     beam_entry *cand = work, *tmp = cand + (size_t)width * stride;
-    beam_link *levels = (beam_link *)(tmp + (size_t)width * stride);
-    double *sums = (double *)(levels + (size_t)positions * width);   /* two levels: sums[0..width), [width..2 width) */
-    int32_t *seed = (int32_t *)(sums + 2 * (size_t)width);
+    double *sums = (double *)(tmp + (size_t)width * stride);   /* two levels: sums[0..width), [width..2 width) */
+    beam_link *levels = (beam_link *)(sums + 2 * (size_t)width);   /* after the doubles: no padding needed */
+    int32_t *seed = (int32_t *)(levels + (size_t)positions * width);
     double first = 0.0;
     const double *beam = &first;   /* log-probabilities of the previous level */
     int size = 1;

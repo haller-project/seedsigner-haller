@@ -45,7 +45,7 @@ static void scatter(hw_ctx *ctx, const int32_t *ids, int n, const fields *f)
    has a fixed place and the search objects are given back with the search. Poison builds overwrite what is given
    back. */
 #ifdef HW_LEAN_SEARCH
-static void trial_back(hw_ctx *ctx, uint8_t *mark, int n)
+void hw_trial_back(hw_ctx *ctx, uint8_t *mark, int n)
 {
 #ifdef HW_KEEP_POISON
     if (mark && !ctx->search.failed && mark <= ctx->search.next)
@@ -57,7 +57,7 @@ static void trial_back(hw_ctx *ctx, uint8_t *mark, int n)
     hw_boxes_back(ctx, n);
 }
 #define TRIAL_START uint8_t *const trial_mark = ctx->search.next; const int trial_boxes = ctx->nboxes
-#define TRIAL_BACK() trial_back(ctx, trial_mark, trial_boxes)
+#define TRIAL_BACK() hw_trial_back(ctx, trial_mark, trial_boxes)
 #else
 #define TRIAL_START
 #define TRIAL_BACK() ((void)0)

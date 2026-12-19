@@ -645,6 +645,17 @@ static inline int hw_box_copy_noted(hw_ctx *ctx, int id, const char *file, int l
 }
 #endif
 void hw_boxes_back(hw_ctx *ctx, int n);
+/* a trial dropped (board, HW_LEAN_SEARCH): the search part and the box table cut back to where they were before it
+   (HW_TRIAL_MARK(name) taken before the trial), when nothing kept refers to what the trial made; no-ops on the
+   desktop */
+#ifdef HW_LEAN_SEARCH
+void hw_trial_back(hw_ctx *ctx, uint8_t *mark, int n);
+#define HW_TRIAL_MARK(name) uint8_t *const name##_mark = ctx->search.next; const int name##_boxes = ctx->nboxes
+#define HW_TRIAL_BACK(name) hw_trial_back(ctx, name##_mark, name##_boxes)
+#else
+#define HW_TRIAL_MARK(name)
+#define HW_TRIAL_BACK(name) ((void)0)
+#endif
 void hw_box_quad(const hw_obox *b, const double *margins, double *q);
 void hw_box_center(const hw_obox *b, double *x, double *y);
 hw_ids hw_ids_take(hw_ctx *ctx, int n);

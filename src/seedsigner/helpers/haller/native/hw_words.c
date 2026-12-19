@@ -396,11 +396,13 @@ static int count_document(hw_ctx *ctx, const hw_det *d, documents *docs, int g, 
     const hw_ids numbers = numbers_of(ctx, docs, g);
     if (!hw_valid_count(ctx, n) && numbers.n >= s->min_anchor_numbers) {
         hw_anchored an;
+        HW_TRIAL_MARK(slots);
         const int f = hw_anchored_slots(ctx, d, &boxes, &numbers, 1, fill_slots, &an);
         if (f < 0)
             return HW_FAIL;
         if (f && hw_valid_count(ctx, an.count))
             n = an.count;
+        HW_TRIAL_BACK(slots);   /* only the count is read: the slots and their copies are not kept */
     }
     int cut = 0;
     if (g >= 0) {
@@ -529,6 +531,7 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
     if (numbers->n >= s->min_anchor_numbers) {
         fill_slots = !crossed && !hw_valid_count(ctx, count);
         hw_anchored an;
+        HW_TRIAL_MARK(slots);
         const int f = hw_anchored_slots(ctx, d, boxes, numbers, 1, fill_slots, &an);
         if (f < 0)
             return HW_FAIL;
@@ -538,6 +541,8 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
             layout_of(&l, an.columns, an.count);
             l.anchored = 1;
             l.an = an;
+        } else {
+            HW_TRIAL_BACK(slots);   /* slots not taken: not kept */
         }
     }
     if (l.anchored && !crossed) {
@@ -610,6 +615,7 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
             for (int t = 0; t < 3; t++) {
                 layout o;
                 int have = 0;
+                HW_TRIAL_MARK(other);
                 if (t == 0) {
                     if (numbers->n < s->min_anchor_numbers)
                         continue;
@@ -633,8 +639,10 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
                         have = 1;
                     }
                 }
-                if (!have)
+                if (!have) {
+                    HW_TRIAL_BACK(other);
                     continue;
+                }
                 const int n_other = hw_word_count(&o.columns);
                 if (hw_valid_count(ctx, n_other) && n_other > l.count && o.columns.n > l.columns.n) {
                     const hw_anchored an = o.an;
@@ -644,23 +652,28 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
                     l.an = an;
                     break;
                 }
+                HW_TRIAL_BACK(other);   /* a layout found but not taken: not kept */
             }
         }
     }
     if (!l.anchored && !crossed) {
         /* a title or a fingerprint written across the columns */
         hw_cols bridged, rows;
+        HW_TRIAL_MARK(bridged);
         const int bc = hw_bridged_columns(ctx, boxes, &bridged, &rows);
         if (bc < 0)
             return HW_FAIL;
         if (bc && (!hw_valid_count(ctx, l.count) || bridged.n > l.columns.n)) {
             layout_of(&l, bridged, hw_word_count(&bridged));
             l.bridged_rows = rows;
+        } else {
+            HW_TRIAL_BACK(bridged);   /* not taken: not kept */
         }
     }
     if (g < 0 && !l.anchored && !hw_valid_count(ctx, l.count)) {
         for (int chained = 0; chained < 2; chained++) {
             hw_cols rows;
+            HW_TRIAL_MARK(rows);
             const int rc = hw_row_words_boxes(ctx, boxes, chained, &rows);
             if (rc < 0)
                 return HW_FAIL;
@@ -671,6 +684,7 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
                 l.in_rows = 1;
                 break;
             }
+            HW_TRIAL_BACK(rows);   /* not taken: not kept */
         }
     }
     if (g < 0 && !hw_valid_count(ctx, l.count) && l.columns.n > 1) {
@@ -705,11 +719,14 @@ static int choose_layout(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, cons
     if (!hw_valid_count(ctx, l.count) && numbers->n) {
         /* columns too close for a corridor whose numbers were partly missed */
         hw_cols banded;
+        HW_TRIAL_MARK(banded);
         const int f = hw_numbered_columns(ctx, found && found->n ? found : boxes, numbers, &banded);
         if (f < 0)
             return HW_FAIL;
         if (f && hw_valid_count(ctx, hw_word_count(&banded)))
             layout_of(&l, banded, hw_word_count(&banded));
+        else
+            HW_TRIAL_BACK(banded);   /* columns not taken: not kept */
     }
     *out = l;
     return 0;

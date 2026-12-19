@@ -377,7 +377,33 @@ typedef float hw_link_t;
 static inline hw_link_t hw_link_store(float v) { return v; }
 static inline float hw_link_load(hw_link_t q) { return q; }
 #endif
-double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, double bx, double by,
+/* the link map as the search reads it. Board (HW_LEAN_SEARCH with HW_LINK_Q): the 8-bit codes coded row by row
+ * (hw_link_encode) and decoded on demand, the same codes; otherwise the map itself (h x w hw_link_t) */
+#if defined(HW_LEAN_SEARCH) && defined(HW_LINK_Q)
+#define HW_LINK_CODED
+typedef uint8_t hw_link_map;
+/*
+ * hw_link_encode: the codes of the map (h x w) coded row by row: h offsets (uint16, bytes from the end of the
+ * offsets to the start of each row), then each row from a whole byte: a 4-bit mode, the first code (8 bits), then
+ * the w - 1 differences to the code on the left, as Rice codes of parameter `mode` (0 to 7: quotient in unary, ones
+ * ended by a zero, then `mode` low bits, of the difference mapped to 0, -1, 1, -2, ... -> 0, 1, 2, 3, ...), or with
+ * mode 15 the w - 1 codes as 8 bits each; the mode giving the fewest bits (on a tie: 15, else the lowest parameter). Bits from the high
+ * bit of each byte. Returns the bytes written (out NULL: counted only), at most HW_LINK_CODE_BYTES(h, w), or 0 when
+ * the offsets cannot hold the size (h * (w + 1) > 65535).
+ * hw_link_code_at: the code at (y, x) of a coded map; `cur` keeps the position of the last code decoded, so that
+ * reading along a row from left to right decodes each code once (cur->y = -1 before the first call).
+ */
+#define HW_LINK_CODE_BYTES(h, w) ((size_t)(h) * 2 + (size_t)(h) * ((size_t)(w) + 1))
+size_t hw_link_encode(const hw_link_t *raw, int h, int w, uint8_t *out);
+typedef struct {
+    int y, x, value, mode;
+    size_t bit;
+} hw_link_cursor;
+int hw_link_code_at(const hw_link_map *code, int h, int y, int x, hw_link_cursor *cur);
+#else
+typedef hw_link_t hw_link_map;
+#endif
+double hw_link_score(const hw_link_map *link, int h, int w, double ax, double ay, double bx, double by,
                      void *work);
 
 /*
@@ -391,7 +417,7 @@ double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, 
  *   tmp: nn values.
  */
 int hw_numbers_before(const double *lines, int nl, const double *numbers, int nn, double same_line);
-int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_t *link, int h, int w,
+int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_map *link, int h, int w,
                     int link_channel, double link_threshold, double number_gap, double same_line,
                     int32_t *out, void *work, size_t work_size);
 int hw_split_at_numbers(const double *words, const int64_t *pixels, int nw, const double *numbers, int nn,

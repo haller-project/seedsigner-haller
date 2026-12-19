@@ -42,6 +42,10 @@ int hw_inject_maps(hw_ctx *ctx, const float *maps)
     d->oy = oy;
     if (hw_det_decode(ctx, d))
         return HW_FAIL;
+#ifdef HW_LINK_CODED
+    if (hw_det_code_link(ctx, store))   /* as hw_detect on the board: the search reads the coded link map */
+        return HW_FAIL;
+#endif
     ctx->det = d;
     ctx->det_boxes = ctx->nboxes;   /* as hw_detections: the boxes of the detection, kept by every search */
     return 0;

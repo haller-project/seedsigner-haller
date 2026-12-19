@@ -1383,7 +1383,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
             return HW_FAIL;
         for (int k = 0; k < count; k++)
             values[k] = 0;
-        const hw_link_t *link = d->maps->link;
+        const hw_link_map *link = HW_DET_LINK(d);
         for (int i = 0; i < nr.nread; i++) {
             const int k = nr.order_read[i];
             const double *p = nr.read[k];

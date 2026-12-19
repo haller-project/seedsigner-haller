@@ -39,7 +39,7 @@ int hw_link_numbers_boxes(hw_ctx *ctx, const hw_det *d, const hw_ids *lines, con
     int32_t *out = hw_take(&ctx->search, (size_t)2 * ((size_t)lines->n * numbers->n + 1) * sizeof(int32_t));
     if (!l || !n || !work || !out)
         return HW_FAIL;
-    const int count = hw_link_numbers(l, lines->n, n, numbers->n, d->maps->link,
+    const int count = hw_link_numbers(l, lines->n, n, numbers->n, HW_DET_LINK(d),
                                       d->mh, d->mw, s->link_channel, s->link_threshold, s->number_gap, s->same_line, out, work, size);
     if (count < 0)
         return HW_FAIL;

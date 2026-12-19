@@ -3084,7 +3084,94 @@ int hw_card_of(double x, double y, int count, const double *centers, const int32
     return -1;
 }
 
-double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, double bx, double by,
+#ifdef HW_LINK_CODED
+static unsigned link_zigzag(int d) { return d >= 0 ? 2u * (unsigned)d : 2u * (unsigned)(-d) - 1u; }
+
+static void link_put(uint8_t *out, size_t *bit, unsigned v, int n)
+{
+    for (int i = n - 1; i >= 0; i--, (*bit)++)
+        if (out && ((v >> i) & 1u))
+            out[*bit >> 3] |= (uint8_t)(0x80u >> (*bit & 7));
+}
+
+size_t hw_link_encode(const hw_link_t *raw, int h, int w, uint8_t *out)
+{
+    if (h <= 0 || w <= 0 || (size_t)h * ((size_t)w + 1) > 65535)
+        return 0;
+    size_t at = 0;   /* bytes of the rows written */
+    for (int y = 0; y < h; y++) {
+        const hw_link_t *r = raw + (size_t)y * w;
+        /* the mode with the fewest bits: Rice 0 to 7, else 15 (8 bits per code) */
+        int mode = 15;
+        size_t best = (size_t)8 * (w - 1);
+        for (int k = 0; k < 8; k++) {
+            size_t bits = 0;
+            for (int x = 1; x < w; x++)
+                bits += (link_zigzag(r[x] - r[x - 1]) >> k) + 1 + (size_t)k;
+            if (bits < best)
+                best = bits, mode = k;
+        }
+        const size_t bytes = (4 + 8 + best + 7) / 8;
+        if (out) {
+            out[2 * (size_t)y] = (uint8_t)(at & 0xFF);
+            out[2 * (size_t)y + 1] = (uint8_t)(at >> 8);
+            uint8_t *row = out + 2 * (size_t)h + at;
+            memset(row, 0, bytes);
+            size_t bit = 0;
+            link_put(row, &bit, (unsigned)mode, 4);
+            link_put(row, &bit, (uint8_t)r[0], 8);
+            for (int x = 1; x < w; x++) {
+                if (mode == 15) {
+                    link_put(row, &bit, (uint8_t)r[x], 8);
+                    continue;
+                }
+                const unsigned u = link_zigzag(r[x] - r[x - 1]);
+                for (unsigned q = u >> mode; q; q--)
+                    link_put(row, &bit, 1u, 1);
+                link_put(row, &bit, 0u, 1);
+                link_put(row, &bit, u & ((1u << mode) - 1u), mode);
+            }
+        }
+        at += bytes;
+    }
+    return 2 * (size_t)h + at;
+}
+
+static unsigned link_get(const uint8_t *row, size_t *bit, int n)
+{
+    unsigned v = 0;
+    for (int i = 0; i < n; i++, (*bit)++)
+        v = (v << 1) | ((row[*bit >> 3] >> (7 - (*bit & 7))) & 1u);
+    return v;
+}
+
+int hw_link_code_at(const hw_link_map *code, int h, int y, int x, hw_link_cursor *cur)
+{
+    const uint8_t *row = code + 2 * (size_t)h + (code[2 * (size_t)y] | (size_t)code[2 * (size_t)y + 1] << 8);
+    if (cur->y != y || x < cur->x) {
+        cur->y = y;
+        cur->x = 0;
+        cur->bit = 0;
+        cur->mode = (int)link_get(row, &cur->bit, 4);
+        cur->value = (int8_t)link_get(row, &cur->bit, 8);
+    }
+    while (cur->x < x) {
+        if (cur->mode == 15)
+            cur->value = (int8_t)link_get(row, &cur->bit, 8);
+        else {
+            unsigned q = 0;
+            while (link_get(row, &cur->bit, 1))
+                q++;
+            const unsigned u = (q << cur->mode) | link_get(row, &cur->bit, cur->mode);
+            cur->value += u & 1u ? -(int)((u + 1) / 2) : (int)(u / 2);
+        }
+        cur->x++;
+    }
+    return cur->value;
+}
+#endif
+
+double hw_link_score(const hw_link_map *link, int h, int w, double ax, double ay, double bx, double by,
                      void *work)
 {
     int ok;
@@ -3092,7 +3179,16 @@ double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, 
     float *values = work;
     const int div = n - 1;
     const double dx = bx - ax, dy = by - ay, sx = dx / div, sy = dy / div;
+#ifdef HW_LINK_CODED
+    /* the points taken by increasing column (from b to a when b is on the left), so that each row is decoded once
+       from its start; each value goes to its own place, the sum below is the same */
+    hw_link_cursor cur = {-1, 0, 0, 0, 0};
+    const int back = bx < ax;
+    for (int t = 0; t < n; t++) {
+        const int i = back ? n - 1 - t : t;
+#else
     for (int i = 0; i < n; i++) {
+#endif
         /* n points evenly spaced from a to b (np.linspace: i * step + start, the last one exactly b), truncated
          * toward zero, clipped to the map */
         double px = sx == 0 ? ((double)i / div) * dx + ax : i * sx + ax;
@@ -3102,7 +3198,11 @@ double hw_link_score(const hw_link_t *link, int h, int w, double ax, double ay, 
         int okx, oky, ix = py_int(px, &okx), iy = py_int(py, &oky);
         ix = !okx ? (px < 0 ? 0 : w - 1) : ix < 0 ? 0 : ix > w - 1 ? w - 1 : ix;
         iy = !oky ? (py < 0 ? 0 : h - 1) : iy < 0 ? 0 : iy > h - 1 ? h - 1 : iy;
+#ifdef HW_LINK_CODED
+        values[i] = hw_link_load((hw_link_t)hw_link_code_at(link, h, iy, ix, &cur));
+#else
         values[i] = hw_link_load(link[(size_t)iy * w + ix]);
+#endif
     }
     hw_sigmoid_f(values, (size_t)n, values);
     return (double)(float)((double)hw_sum_f_np(values, (size_t)n) / (double)n);
@@ -3157,7 +3257,7 @@ static int nb_cmp_pair(const void *pa, const void *pb, const void *context)
     return a->j < b->j ? -1 : a->j > b->j;
 }
 
-int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_t *link, int h, int w,
+int hw_link_numbers(const double *lines, int nl, const double *numbers, int nn, const hw_link_map *link, int h, int w,
                     int link_channel, double link_threshold, double number_gap, double same_line,
                     int32_t *out, void *work, size_t work_size)
 {

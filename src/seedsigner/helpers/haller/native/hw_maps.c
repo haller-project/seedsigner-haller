@@ -5,6 +5,19 @@
 
 static int words_per_row(int mw) { return (mw + 31) / 32; }
 
+/* the place of the link map: the map, or (HW_LINK_CODED) the larger of the map and its coded form, which is
+   written over it after the decoding */
+static size_t link_bytes(int mh, int mw)
+{
+    const size_t raw = (size_t)mh * mw * sizeof(hw_link_t);
+#ifdef HW_LINK_CODED
+    const size_t coded = HW_LINK_CODE_BYTES(mh, mw);
+    return coded > raw ? coded : raw;
+#else
+    return raw;
+#endif
+}
+
 size_t hw_maps_size(int mh, int mw, int capacity)
 {
     const size_t wpr = (size_t)words_per_row(mw);
@@ -13,7 +26,7 @@ size_t hw_maps_size(int mh, int mw, int capacity)
     n += ((size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t) + 7) & ~(size_t)7;
     n += ((size_t)HW_MV_LISTS * mh * sizeof(int32_t) + 7) & ~(size_t)7;
     n += ((size_t)capacity * sizeof(float) + 7) & ~(size_t)7;
-    n += ((size_t)mh * mw * sizeof(hw_link_t) + 7) & ~(size_t)7;
+    n += (link_bytes(mh, mw) + 7) & ~(size_t)7;
     n += ((size_t)HW_DETECTOR_OUTPUTS * mw * sizeof(float) + 7) & ~(size_t)7;
     return n;
 }
@@ -36,7 +49,7 @@ hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacit
     m->start = hw_take(a, (size_t)HW_MV_LISTS * mh * sizeof(int32_t));
 #ifdef HW_LEAN_SEARCH
     /* board: the values and the row last, so that hw_maps_done can give the row back and the values not written */
-    m->link = hw_take(a, (size_t)mh * mw * sizeof(hw_link_t));
+    m->link = hw_take(a, link_bytes(mh, mw));
     m->values = hw_take(a, (size_t)capacity * sizeof(float));
 #else
     m->values = hw_take(a, (size_t)capacity * sizeof(float));

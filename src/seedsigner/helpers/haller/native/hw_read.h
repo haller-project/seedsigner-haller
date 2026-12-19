@@ -106,7 +106,11 @@ typedef struct {
     int32_t *start;               /* HW_MV_LISTS x mh: first value of each list on each row */
     float *values;
     int capacity, used, peak, overflow;
-    hw_link_t *link;              /* mh x mw */
+    hw_link_t *link;              /* mh x mw; HW_LINK_CODED: given back once coded (NULL) */
+#ifdef HW_LINK_CODED
+    hw_link_map *link_code;       /* board: the link map coded by hw_link_encode after the decoding, or NULL */
+    size_t link_code_bytes;
+#endif
     float *row;                   /* HW_DETECTOR_OUTPUTS x mw: the row being received */
     int rows;                     /* rows complete */
 #ifdef HW_LEAN_SEARCH
@@ -777,6 +781,15 @@ int hw_card_label(const hw_det *d, int y, int x);
    words are too small to be read, 0 if not, < 0 on error */
 void hw_maps_keep_masks(hw_maps *m);
 int hw_det_too_small(hw_ctx *ctx, const hw_det *d);
+#endif
+/* the link map of a detection as the search reads it. HW_LINK_CODED (board): hw_det_code_link codes the link map of a
+   store over its own place (hw_link_encode, through the scratch part) once the maps are decoded, and gives the map
+   back (m->link NULL); 0, or HW_FAIL */
+#ifdef HW_LINK_CODED
+int hw_det_code_link(hw_ctx *ctx, hw_maps *m);
+#define HW_DET_LINK(d) ((const hw_link_map *)(d)->maps->link_code)
+#else
+#define HW_DET_LINK(d) ((const hw_link_map *)(d)->maps->link)
 #endif
 /* hw_card_of on the cards of the detection */
 int hw_det_card_of(const hw_det *d, double x, double y, double shrink);

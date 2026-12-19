@@ -458,16 +458,56 @@ typedef struct {
     size_t bytes;
 } det_object;
 
+#ifdef HW_LINK_CODED
+int hw_det_code_link(hw_ctx *ctx, hw_maps *m)
+{
+    const size_t bytes = hw_link_encode(m->link, m->mh, m->mw, NULL);
+    hw_arena a = hw_scratch(ctx);
+    uint8_t *code = bytes ? hw_take(&a, bytes) : NULL;
+    if (!code)
+        return HW_FAIL;
+    hw_link_encode(m->link, m->mh, m->mw, code);
+#ifdef HW_MAP_STATS
+    {   /* bench: runs of equal codes along the rows (LINKRUNS runs codes), the coded size and every code decoded
+           again against the map (LINKCODE bytes codes differing) */
+        long runs = 0, differ = 0;
+        hw_link_cursor cur = {-1, 0, 0, 0, 0};
+        for (int y = 0; y < m->mh; y++)
+            for (int x = 0; x < m->mw; x++) {
+                const hw_link_t v = m->link[(size_t)y * m->mw + x];
+                runs += x == 0 || v != m->link[(size_t)y * m->mw + x - 1];
+                differ += hw_link_code_at(code, m->mh, y, x, &cur) != v;
+            }
+        fprintf(stderr, "LINKRUNS %ld %ld\n", runs, (long)m->mh * m->mw);
+        fprintf(stderr, "LINKCODE %ld %ld\n", (long)bytes, differ);
+    }
+#endif
+    memcpy(m->link, code, bytes);
+    m->link_code = (hw_link_map *)m->link;
+    m->link_code_bytes = bytes;
+    m->link = NULL;
+    return 0;
+}
+#endif
+
 static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
 {
     d->too_small = hw_det_too_small(ctx, d);
+#ifdef HW_LINK_CODED
+    if (hw_det_code_link(ctx, m))
+        return HW_FAIL;
+#endif
     uint8_t *base = (uint8_t *)m, *top = ctx->search.next;
     det_object o[9 + HW_LINE_ROLES];
     int n = 0;
 #define DET_OBJECT(field, size) (o[n].at = (void **)&(field), o[n++].bytes = (size))
     const int runs = d->cards ? d->card_ends[d->cards - 1] : 0;
     DET_OBJECT(d->maps, sizeof(hw_maps));
+#ifdef HW_LINK_CODED
+    DET_OBJECT(m->link_code, m->link_code_bytes);
+#else
     DET_OBJECT(m->link, (size_t)m->mh * m->mw * sizeof(hw_link_t));
+#endif
     DET_OBJECT(m->mask, 2 * (size_t)m->mh * m->wpr * sizeof(uint32_t));
     DET_OBJECT(d->words.id, (size_t)(d->words.n > 0 ? d->words.n : 1) * sizeof(int32_t));
     DET_OBJECT(d->numbers.id, (size_t)(d->numbers.n > 0 ? d->numbers.n : 1) * sizeof(int32_t));
@@ -492,7 +532,7 @@ static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
     }
     if ((uint8_t *)*o[0].at != base)
         return 0;
-#ifdef HW_MAP_STATS
+#if defined(HW_MAP_STATS) && !defined(HW_LINK_CODED)
     {   /* bench: runs of equal codes along the rows of the link map, and its values (LINKRUNS runs values) */
         long runs = 0;
         for (int y = 0; y < m->mh; y++)
@@ -510,10 +550,19 @@ static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
         if (o[i].at == (void **)&d->maps)
             moved = (hw_maps *)dest;
         memmove(dest, p, o[i].bytes);
-        if (o[i].at != (void **)&m->link && o[i].at != (void **)&m->mask)
+#ifdef HW_LINK_CODED
+        void **link = (void **)&m->link_code;
+#else
+        void **link = (void **)&m->link;
+#endif
+        if (o[i].at != link && o[i].at != (void **)&m->mask)
             *o[i].at = dest;
-        else if (o[i].at == (void **)&m->link)
+        else if (o[i].at == link)
+#ifdef HW_LINK_CODED
+            moved->link_code = (hw_link_map *)dest;
+#else
             moved->link = (hw_link_t *)dest;
+#endif
         else
             moved->mask = (uint32_t *)dest;
         to = dest + ((o[i].bytes + 7) & ~(size_t)7);

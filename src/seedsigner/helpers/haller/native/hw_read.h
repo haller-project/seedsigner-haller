@@ -413,14 +413,21 @@ typedef struct hw_layout_s {
 
 #define HW_CANDIDATES 30          /* bound of the setting candidates: readings kept per word */
 
+/* a word of the dictionary in a word reading: its BIP39 index (0 to 2047); 16 bits on the board */
+#ifdef HW_LEAN_SEARCH
+typedef int16_t hw_word_id;
+#else
+typedef int32_t hw_word_id;
+#endif
+
 /* the reading of a word: candidates (BIP39 indices, calibrated scores), abbreviated ones, fit, the crop */
 typedef struct hw_word_reading_s {
     int ink;
     int n;
-    int32_t word[HW_CANDIDATES];
-    double score[HW_CANDIDATES];
     int nabbreviated;
-    int32_t abbreviated[2 * HW_CANDIDATES];
+    hw_word_id word[HW_CANDIDATES];
+    double score[HW_CANDIDATES];
+    hw_word_id abbreviated[2 * HW_CANDIDATES];
     double fit;
     hw_crop image;
 } hw_word_reading;

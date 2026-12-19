@@ -320,6 +320,15 @@ static int find(const int32_t *words, int n, int32_t w)
     return -1;
 }
 
+/* position of word w among the n words of a reading, or -1 */
+static int find_word(const hw_word_id *words, int n, int32_t w)
+{
+    for (int i = 0; i < n; i++)
+        if (words[i] == w)
+            return i;
+    return -1;
+}
+
 /* fusion of two readings of a word: the sum of their log-probabilities (fusion_floor for a word missing from one),
    the `candidates` best (ties: a, then b) */
 static void combine(hw_ctx *ctx, const hw_word_reading *a, const hw_word_reading *b, hw_word_reading *out)
@@ -331,12 +340,12 @@ static void combine(hw_ctx *ctx, const hw_word_reading *a, const hw_word_reading
     int n = 0;
     const double floor = ctx->s->fusion_floor;
     for (int i = 0; i < a->n; i++) {
-        const int j = find(b->word, b->n, a->word[i]);
+        const int j = find_word(b->word, b->n, a->word[i]);
         c[n].word = a->word[i];
         c[n++].value = la[i] + (j >= 0 ? lb[j] : floor);
     }
     for (int j = 0; j < b->n; j++)
-        if (find(a->word, a->n, b->word[j]) < 0) {
+        if (find_word(a->word, a->n, b->word[j]) < 0) {
             c[n].word = b->word[j];
             c[n++].value = floor + lb[j];
         }
@@ -538,8 +547,8 @@ int hw_read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probability,
             combine(ctx, &words[k], &best, &merged);
             /* abbreviated: those of the word, and those of the other crop that were not among its candidates */
             for (int j = 0; j < best.nabbreviated; j++)
-                if (find(words[k].word, words[k].n, best.abbreviated[j]) < 0
-                    && find(merged.abbreviated, merged.nabbreviated, best.abbreviated[j]) < 0)
+                if (find_word(words[k].word, words[k].n, best.abbreviated[j]) < 0
+                    && find_word(merged.abbreviated, merged.nabbreviated, best.abbreviated[j]) < 0)
                     merged.abbreviated[merged.nabbreviated++] = best.abbreviated[j];
             merged.fit = best.fit > words[k].fit ? best.fit : words[k].fit;
             words[k] = merged;

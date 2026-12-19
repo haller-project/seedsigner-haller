@@ -1384,8 +1384,16 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     int incoherent = 0, checked = 0;
     if (nr.nread) {
         /* numbers read, sure of their value and linked by the link map, that contradict every order left */
-        int *values = hw_take(&ctx->search, (size_t)(count + 1) * sizeof(int));
-        float *work = hw_take(&ctx->search, 2048 * sizeof(float));
+#ifdef HW_LEAN_SEARCH
+        /* board: the values and the link work are read only here: taken from the scratch part, not left in the
+           search part under the layout */
+        hw_arena scratch = hw_scratch(ctx);
+        hw_arena *in = &scratch;
+#else
+        hw_arena *in = &ctx->search;
+#endif
+        int *values = hw_take(in, (size_t)(count + 1) * sizeof(int));
+        float *work = hw_take(in, 2048 * sizeof(float));
         if (!values || !work)
             return HW_FAIL;
         for (int k = 0; k < count; k++)

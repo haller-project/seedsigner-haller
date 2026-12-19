@@ -191,8 +191,14 @@ static int word_scores(hw_ctx *ctx, const float *lp, int frames, float *out)
     hw_arena a = hw_scratch(ctx);
     const int n = e->words;
     float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
+#ifdef HW_LEAN_SEARCH
+    /* board: the forms and leads taken once the decoder is done, in place of its work */
+    uint8_t *after_raw = a.next;
+    float *shortf = NULL, *lead = NULL;
+#else
     float *shortf = hw_take(&a, (size_t)n * sizeof(float));
     float *lead = hw_take(&a, (size_t)n * sizeof(float));
+#endif
     void *work = hw_take(&a, hw_decoder_work_size(e->trie) + 8);
     if (a.failed)
         return -1;
@@ -210,6 +216,13 @@ static int word_scores(hw_ctx *ctx, const float *lp, int frames, float *out)
         hw_word_scores(e->trie, in, frames, e->beam, work, raw);
     else
         hw_word_scores_classes(e->trie, in, classes, frames, e->beam, work, raw);
+#ifdef HW_LEAN_SEARCH
+    hw_rewind(&a, after_raw);
+    shortf = hw_take(&a, (size_t)n * sizeof(float));
+    lead = hw_take(&a, (size_t)n * sizeof(float));
+    if (a.failed)
+        return -1;
+#endif
     for (int i = 0; i < n; i++)
         shortf[i] = -__builtin_inff();
     for (int k = 0; k < e->abbreviated; k++)

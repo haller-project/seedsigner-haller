@@ -130,8 +130,9 @@ void haller_wipe(haller_ctx *ctx);                     /* clears the block; the 
 
 /* A context whose parts are three blocks of the caller instead of one, for a device that lends buffers it does not
  * use during a reading (a camera frame, a preview buffer, the heap): `ctx_memory` (haller_ctx_memory_size() bytes)
- * for the context itself, `memo` for the cache of the outputs of the networks (any size: a smaller cache makes a
- * reading slower, never different, down to the size of one entry), `scratch` for the work of one call (at least the
+ * for the context itself, `memo` for the cache of the outputs of the networks (a smaller cache makes a reading
+ * slower, down to a floor set by the build, MEMO_FLOOR, measured: below it some pages return HALLER_ERR_MEMORY, so
+ * haller_init_parts refuses a smaller one with HALLER_ERR_MEMORY), `scratch` for the work of one call (at least the
  * size the build sets, SCRATCH_BYTES, or HALLER_ERR_MEMORY), `search` for the objects of the photo (a block too small
  * for a page makes haller_read return HALLER_ERR_MEMORY). Each block aligned on 16 bytes. haller_read then needs the
  * rows of the photo contiguous (stride == width). The end of haller_read, haller_confirm and haller_choices work in

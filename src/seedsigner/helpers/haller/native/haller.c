@@ -60,6 +60,12 @@ _Static_assert((uint64_t)HALLER_MAX_SIDE * HALLER_MAX_SIDE <= INT32_MAX && HALLE
 #define REVIEW_BYTES ((size_t)512 << 10)
 #endif
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
+/* the smallest cache haller_init_parts takes: a word entry needs its outputs, its two score arrays and the table of
+   the entries at once; below the floor measured on the benches some pages return HALLER_ERR_MEMORY. A build that
+   measured a smaller floor sets it (-DMEMO_FLOOR=...). */
+#ifndef MEMO_FLOOR
+#define MEMO_FLOOR MEMO_BYTES
+#endif
 
 size_t haller_review_memory_size(void)
 {
@@ -344,7 +350,7 @@ int haller_init_parts(haller_ctx **ctx, const haller_model *model, void *ctx_mem
     if (!ctx || !model || !ctx_memory || !memo || !scratch || !search
         || (((uintptr_t)ctx_memory | (uintptr_t)memo | (uintptr_t)scratch | (uintptr_t)search) & 15))
         return HALLER_ERR_ARGUMENT;
-    if (ctx_size < haller_ctx_memory_size() || scratch_size < SCRATCH_BYTES)
+    if (ctx_size < haller_ctx_memory_size() || memo_size < MEMO_FLOOR || scratch_size < SCRATCH_BYTES)
         return HALLER_ERR_MEMORY;
     haller_ctx *c = ctx_memory;
     memset(c, 0, sizeof *c);

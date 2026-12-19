@@ -3367,6 +3367,42 @@ int hw_split_at_numbers(const double *words, const int64_t *pixels, int nw, cons
 #define CC_POLY 0x1053
 #define CC_VERSION_TAG 0x5C1
 
+#ifdef HW_LEAN_SEARCH
+/* board: the field computed without tables (the code has 2 parity symbols and a few dozen positions, so a few hundred
+   products per decoding; the tables would take 24 KB of RAM). The same values as the tables below: a product by
+   shifts reduced by CC_POLY, powers of the generator 2 by squaring; the quotient by 0 gives a, as the tables do
+   (log of 0 left at 0) */
+static void cc_init(void) {}
+static int cc_mul(int a, int b)
+{
+    int r = 0;
+    while (a && b) {
+        if (b & 1)
+            r ^= a;
+        b >>= 1;
+        a <<= 1;
+        if (a & CC_Q)
+            a ^= CC_POLY;
+    }
+    return r;
+}
+static int cc_mod(long v) { v %= CC_Q - 1; return (int)(v < 0 ? v + CC_Q - 1 : v); }   /* modulo, never negative */
+static int cc_pow(int a, int k)   /* a^k for k taken modulo the order of the group, as by the logarithms */
+{
+    if (a == 0)
+        return 0;
+    int r = 1, e = cc_mod(k);
+    while (e) {
+        if (e & 1)
+            r = cc_mul(r, a);
+        a = cc_mul(a, a);
+        e >>= 1;
+    }
+    return r;
+}
+#define CC_EXP(j) cc_pow(2, (j))
+static int cc_div(int a, int b) { return a == 0 ? 0 : b == 0 ? a : cc_mul(a, cc_pow(b, CC_Q - 2)); }
+#else
 static uint16_t cc_exp[2 * CC_Q], cc_log[CC_Q];
 static int cc_ready;
 
@@ -3387,10 +3423,12 @@ static void cc_init(void)
     cc_ready = 1;
 }
 
+#define CC_EXP(j) cc_exp[j]
 static int cc_mul(int a, int b) { return a == 0 || b == 0 ? 0 : cc_exp[cc_log[a] + cc_log[b]]; }
 static int cc_mod(long v) { v %= CC_Q - 1; return (int)(v < 0 ? v + CC_Q - 1 : v); }   /* modulo, never negative */
 static int cc_pow(int a, int k) { return a == 0 ? 0 : cc_exp[cc_mod((long)cc_log[a] * k)]; }
 static int cc_div(int a, int b) { return a == 0 ? 0 : cc_exp[cc_mod((long)cc_log[a] - cc_log[b])]; }
+#endif
 
 /* the message: version tag, number of words, word indices; then the symbols */
 static int cc_codeword(const int32_t *idx, int n, const int32_t *sym, int r, int32_t *c)
@@ -3412,7 +3450,7 @@ int hw_cc_parity(const int32_t *idx, int n, int r, int32_t *out)
     int32_t g[9] = {1}, ng[9], rem[2 + 64 + 8];   /* g: r + 1 coefficients */
     int gl = 1;
     for (int j = 1; j <= r; j++) {   /* g(x) = (x - a)...(x - a^r) */
-        const int root = cc_exp[j];
+        const int root = CC_EXP(j);
         for (int i = 0; i <= gl; i++)
             ng[i] = (i < gl ? g[i] : 0) ^ cc_mul(root, i > 0 ? g[i - 1] : 0);
         gl++;
@@ -3432,7 +3470,7 @@ int hw_cc_parity(const int32_t *idx, int n, int r, int32_t *out)
 static void cc_syndromes(const int32_t *c, int len, int r, int32_t *out)
 {
     for (int j = 1; j <= r; j++) {
-        const int a = cc_exp[j];
+        const int a = CC_EXP(j);
         int s = 0;
         for (int i = 0; i < len; i++)
             s = cc_mul(s, a) ^ c[i];
@@ -3547,7 +3585,7 @@ int hw_cc_decode(const int32_t *idx, int n, const int32_t *symbols_in, int r, co
             continue;
         int32_t X[8], e[8], a[8][9];
         for (int i = 0; i < np_; i++)
-            X[i] = cc_exp[N - 1 - pos[i]];
+            X[i] = CC_EXP(N - 1 - pos[i]);
         for (int j = 1; j <= np_; j++) {
             for (int i = 0; i < np_; i++)
                 a[j - 1][i] = cc_pow(X[i], j);

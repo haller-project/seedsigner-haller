@@ -36,7 +36,9 @@ static hw8_motion motion;
 #define MOTION_INIT(height, width) hw8_motion_init(&motion, height, width)
 #define MOTION_SHIFT(ex, ey) hw8_motion_shift(&motion, 8, ex, ey)
 #endif
+#ifndef HW8_IN_PLACE   /* a device build has no student detector */
 static hw8_student student;
+#endif
 static float height_mul = 1.0f;
 static hw8_detector det;
 static hw8_reader rdr;
@@ -56,6 +58,7 @@ static void load(void)
     if (loaded)
         return;
     loaded = 1;
+#ifndef HW8_IN_PLACE
     const char *sp = getenv("HW8_STUDENT");
     if (sp && *sp) {
         FILE *g = fopen(sp, "rb");
@@ -79,6 +82,7 @@ static void load(void)
         if (hm && *hm)
             height_mul = (float)atof(hm);
     }
+#endif
     const char *path = getenv("HW8_MODEL");
     if (!path || !*path)
         return;
@@ -144,6 +148,7 @@ static void bench_maps(void *ctx, int row, int channel, const float *values)
     memcpy(c->out + ((size_t)channel * c->mh + row) * c->mw, values, sizeof(float) * (size_t)c->mw);
 }
 
+#ifndef HW8_IN_PLACE
 /* the student's maps at a quarter of the input, upsampled into the engine's maps at half of it */
 static int student_maps(const uint8_t *img, int height, int width, float *out)
 {
@@ -162,6 +167,7 @@ static int student_maps(const uint8_t *img, int height, int width, float *out)
     free(work);
     return 1;
 }
+#endif
 
 int hw8_bench_height_mul(float *maps, int channel, size_t n)
 {
@@ -175,16 +181,20 @@ int hw8_bench_height_mul(float *maps, int channel, size_t n)
 size_t hw8_bench_detector_work(int height, int width)
 {
     load();
+#ifndef HW8_IN_PLACE
     if (use_student)
         return hw8_student_work_size(&student, height, width, NULL);
+#endif
     return use_det ? hw8_detector_work_size(&det, height, width, NULL) : 0;
 }
 
 int hw8_bench_detector_maps(const uint8_t *img, int height, int width, float *out)
 {
     load();
+#ifndef HW8_IN_PLACE
     if (use_student)
         return student_maps(img, height, width, out);
+#endif
     if (!use_det)
         return 0;
     const size_t n = hw8_detector_work_size(&det, height, width, NULL);

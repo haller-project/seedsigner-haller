@@ -43,6 +43,8 @@ static inline hw_arena hw_arena_of(void *buffer, size_t size)
    requests live at the peak of each part of the block can be printed */
 void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char *file, int line);
 void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept);
+void hw_stat_box(void);
+void hw_stat_rewind(uint8_t **high, const uint8_t *mark);
 #define HW_SITE_ARGS , const char *file, int line
 #define HW_SITE_PASS , file, line
 #define hw_take(a, bytes) hw_take_at((a), (bytes), __FILE__, __LINE__)
@@ -109,6 +111,10 @@ static inline void hw_rewind(hw_arena *a, uint8_t *mark)
     if (mark && !a->failed && mark <= a->next) {
         a->left += (size_t)(a->next - mark);
         a->next = mark;
+#ifdef HW_MEMORY_STATS
+        if (a->high)
+            hw_stat_rewind(a->high, mark);   /* the records of the requests given back removed */
+#endif
     }
 }
 

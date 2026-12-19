@@ -43,6 +43,7 @@ int hw_inject_maps(hw_ctx *ctx, const float *maps)
     if (hw_det_decode(ctx, d))
         return HW_FAIL;
     ctx->det = d;
+    ctx->det_boxes = ctx->nboxes;   /* as hw_detections: the boxes of the detection, kept by every search */
     return 0;
 }
 

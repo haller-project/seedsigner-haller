@@ -122,6 +122,7 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->det_boxes = 0;
     ctx->box_capacity = HW_BOX_CAPACITY;
 #ifdef HW_LEAN_SEARCH
+    ctx->ndirs = 0;
     /* box 0 in the last slot of the search part; the slots are taken from the arena's end by hw_box_new */
     if (!ctx->search_base || ctx->search_size < sizeof(hw_obox))
         return -1;

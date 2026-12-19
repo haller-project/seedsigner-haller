@@ -940,7 +940,7 @@ static int cut_card(hw_ctx *ctx, const hw_det *d, int g, const hw_ids *lines, in
     if (ns <= 0)
         return ns;
     static const int normal[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
-    const double ux = HW_BOX(ctx, lines->id[0]).ux, uy = HW_BOX(ctx, lines->id[0]).uy;
+    const double ux = HW_UX(&HW_BOX(ctx, lines->id[0])), uy = HW_UY(&HW_BOX(ctx, lines->id[0]));
     const double h = hw_median_height(ctx, lines);
     double longest = 0;
     for (int i = 0; i < s->seed_lengths_count; i++)
@@ -1004,7 +1004,11 @@ static hw_ids line_boxes(hw_ctx *ctx, const hw_det *d)
                 v.n = -1;
                 return v;
             }
+#ifdef HW_LEAN_SEARCH
+            HW_BOX(ctx, c).on_line = 0;
+#else
             memset(HW_BOX(ctx, c).cover, 0, sizeof HW_BOX(ctx, c).cover);
+#endif
             v.id[v.n++] = c;
         }
     return v;
@@ -1111,7 +1115,11 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
     for (int i = 0; i < d->words.n; i++) {
         const hw_obox *b = &HW_BOX(ctx, d->words.id[i]);
         for (int r = 0; r < HW_LINE_ROLES; r++)
+#ifdef HW_LEAN_SEARCH
+            if ((b->on_line >> r) & 1) {
+#else
             if (b->cover[r] > s->cover_share) {
+#endif
                 ids_append(&optional, d->words.id[i]);
                 break;
             }
@@ -1374,7 +1382,7 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
                 double nx, ny, bx, by;
                 hw_box_center(n, &nx, &ny);
                 if ((n->a0 + n->a1) / 2 < b->a0)
-                    bx = b->a0 * b->ux - b->c * b->uy, by = b->a0 * b->uy + b->c * b->ux;   /* start of the box */
+                    bx = b->a0 * HW_UX(b) - b->c * HW_UY(b), by = b->a0 * HW_UY(b) + b->c * HW_UX(b);   /* start of the box */
                 else
                     hw_box_center(b, &bx, &by);
                 linked = hw_link_score(link, d->mh, d->mw, nx, ny, bx, by, work)

@@ -41,12 +41,20 @@ enum { HW_LINE_FINGERPRINT, HW_LINE_CODE, HW_LINE_OTHER_TEXT, HW_LINE_ROLES };
 
 /* A box of the search, identified by its index in the table of the context (ctx->boxes). */
 typedef struct {
-    double ux, uy, a0, a1, c, h, score;
+#ifndef HW_LEAN_SEARCH
+    double ux, uy;                /* direction of the text (the detection's) */
+#else
+    const double *u;              /* board: the direction of the text (ux, uy), shared by the boxes of a detection
+                                     (ctx->dirs) */
+#endif
+    double a0, a1, c, h, score;
 #ifndef HW_LEAN_SEARCH
     int64_t pixels;
 #endif
     double ink;                   /* length of the ink along the text when the span was widened past it, else NaN */
+#ifndef HW_LEAN_SEARCH
     double cover[HW_LINE_ROLES];  /* share of the kernel on each line channel (0 for a channel absent) */
+#endif
     double k;                     /* slope of the center line of a slanted box (slanted = 1) */
 #ifndef HW_LEAN_SEARCH
     int slanted;
@@ -61,8 +69,21 @@ typedef struct {
     int16_t stats_rows, stats_cols, fitted;
     uint16_t stats_gen, fitted_gen;
     uint8_t slanted;
+    uint8_t on_line;              /* bit r: share of the kernel on line channel r above cover_share (the only test
+                                     made on the share, computed when the box is decoded) */
 #endif
 } hw_obox;
+
+/* the direction of the text of a box */
+#ifdef HW_LEAN_SEARCH
+#define HW_UX(b) ((b)->u[0])
+#define HW_UY(b) ((b)->u[1])
+#else
+#define HW_UX(b) ((b)->ux)
+#define HW_UY(b) ((b)->uy)
+#endif
+/* HW_LEAN_SEARCH: detections decoded per photo (the whole photo, then the region of the document); one more fails */
+#define HW_DIRS 4
 
 /* a list of boxes (or of other indices), in the arena */
 typedef struct {
@@ -208,6 +229,10 @@ typedef struct {
     long reader_runs, reader_columns;   /* bench: runs of the reader and their columns in this reading */
 #endif
     uint16_t search_gen;          /* HW_LEAN_SEARCH: the number of the search (the boxes' stats and fitted box) */
+#ifdef HW_LEAN_SEARCH
+    double dirs[HW_DIRS][2];      /* the direction of the text of each detection decoded (read by its boxes) */
+    int ndirs;
+#endif
     hw_stats_crop stats_slot;     /* HW_LEAN_SEARCH: the stats crop of the last box asked (stats_crop) */
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
     int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
@@ -273,7 +298,7 @@ void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(v
 #endif
 #ifdef HW_LEAN_SEARCH
 _Static_assert(HW_BOX_CAPACITY <= 32767, "HW_LEAN_SEARCH keeps box indices in 16 bits");
-_Static_assert(sizeof(hw_obox) <= 120, "hw_obox of HW_LEAN_SEARCH: 120 bytes");
+_Static_assert(sizeof(hw_obox) <= 88, "hw_obox of HW_LEAN_SEARCH: 88 bytes");
 #endif
 
 /* the value returned by a function of the harness that fails (memory exhausted, invalid input) */

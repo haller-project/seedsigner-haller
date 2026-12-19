@@ -13,7 +13,7 @@ static double *rows6(hw_ctx *ctx, hw_arena *a, const hw_ids *boxes)
     for (int i = 0; i < boxes->n; i++) {
         const hw_obox *b = &HW_BOX(ctx, boxes->id[i]);
         r[6 * i] = b->a0, r[6 * i + 1] = b->a1, r[6 * i + 2] = b->c, r[6 * i + 3] = b->h;
-        r[6 * i + 4] = b->ux, r[6 * i + 5] = b->uy;
+        r[6 * i + 4] = HW_UX(b), r[6 * i + 5] = HW_UY(b);
     }
     return r;
 }

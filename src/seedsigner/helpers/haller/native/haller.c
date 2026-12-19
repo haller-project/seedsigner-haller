@@ -384,6 +384,9 @@ static hw_marks *stat_marks;
 static const uint8_t *stat_base[3];
 static const hw_ctx *stat_hw;
 static size_t stat_total, stat_total_nomemo;
+/* the search part's exact need: the highest sum, at one time, of its live requests and of the box table */
+static size_t stat_search_need, stat_need_boxes;
+static const char *stat_need_stage = "-";
 static const char *stat_stage = "start";
 
 static int stat_part_of(uint8_t **high)
@@ -418,6 +421,11 @@ void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char
         if (stat_hw)
             sum[2] += (size_t)stat_hw->nboxes * sizeof(hw_obox);
 #endif
+        if (sum[2] > stat_search_need) {
+            stat_search_need = sum[2];
+            stat_need_boxes = stat_hw ? (size_t)stat_hw->nboxes : 0;
+            stat_need_stage = stat_stage;
+        }
         if (sum[0] + sum[1] + sum[2] > stat_total)
             stat_total = sum[0] + sum[1] + sum[2];
         if (sum[1] + sum[2] > stat_total_nomemo)
@@ -429,6 +437,38 @@ void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char
         P->npeak = P->nlive;
         P->peak_stage = stat_stage;
     }
+}
+
+/* a box added to the table (HW_LEAN_SEARCH): the search part's need with the live requests of the search */
+void hw_stat_box(void)
+{
+#ifdef HW_LEAN_SEARCH
+    if (!stat_hw || !stat_base[2])
+        return;
+    size_t need = (size_t)stat_hw->nboxes * sizeof(hw_obox);
+    if (stat_part[2].nlive) {
+        const stat_req *t = &stat_part[2].live[stat_part[2].nlive - 1];
+        if (t->start + t->bytes > stat_base[2])
+            need += (size_t)(t->start + t->bytes - stat_base[2]);
+    }
+    if (need > stat_search_need) {
+        stat_search_need = need;
+        stat_need_boxes = (size_t)stat_hw->nboxes;
+        stat_need_stage = stat_stage;
+    }
+#endif
+}
+
+void hw_stat_rewind(uint8_t **high, const uint8_t *mark)
+{
+    const int k = stat_part_of(high);
+    if (k < 0)
+        return;
+    stat_stack *P = &stat_part[k];
+    while (P->nlive && P->live[P->nlive - 1].start >= mark)
+        P->nlive--;
+    if (P->nlive && P->live[P->nlive - 1].start + P->live[P->nlive - 1].bytes > mark)
+        P->live[P->nlive - 1].bytes = (size_t)(mark - P->live[P->nlive - 1].start);
 }
 
 void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept)
@@ -496,6 +536,10 @@ void haller_wipe(haller_ctx *ctx)
                 (ctx->marks.search ? (long)(ctx->marks.search - (ctx->memory + PHOTO_AT)) : 0L) + box_bytes);
     fprintf(stderr, "BOXES %d MEMOS %d CROPS %d\n", ctx->hw.nboxes, ctx->hw.memos, ctx->hw.ncrops);
     fprintf(stderr, "MEMTOTAL %zu %zu\n", stat_total, stat_total_nomemo);
+    /* the search part's need, the process, the boxes in the table and the stage of the reading at that time */
+    fprintf(stderr, "SEARCHNEED %zu %ld %zu %s\n", stat_search_need, (long)getpid(), stat_need_boxes, stat_need_stage);
+    stat_search_need = stat_need_boxes = 0;
+    stat_need_stage = "-";
     fprintf(stderr, "READER %ld %ld\n", ctx->hw.reader_runs, ctx->hw.reader_columns);
     stat_total = stat_total_nomemo = 0;
     stat_print(ctx);

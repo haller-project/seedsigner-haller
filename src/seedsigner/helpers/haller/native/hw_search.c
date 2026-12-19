@@ -31,7 +31,13 @@ int hw_box_new(hw_ctx *ctx)
     hw_obox *b = &HW_BOX(ctx, ctx->nboxes);
     memset(b, 0, sizeof *b);
     b->ink = __builtin_nan("");
+#if defined(HW_MEMORY_STATS) && defined(HW_LEAN_SEARCH)
+    ctx->nboxes++;
+    hw_stat_box();
+    return ctx->nboxes - 1;
+#else
     return ctx->nboxes++;
+#endif
 }
 
 #ifdef HW_LEAN_SEARCH
@@ -62,8 +68,8 @@ int hw_box_copy(hw_ctx *ctx, int id)
 /* the point at `a` along the text and `across` across it, in map coordinates */
 static void point(const hw_obox *b, double a, double across, double *x, double *y)
 {
-    *x = a * b->ux - across * b->uy;
-    *y = a * b->uy + across * b->ux;
+    *x = a * HW_UX(b) - across * HW_UY(b);
+    *y = a * HW_UY(b) + across * HW_UX(b);
 }
 
 /* the quad of the box widened by margins (along, top, bottom, in heights), its center line following the slope k
@@ -231,6 +237,11 @@ static int text_angle(hw_ctx *ctx, const hw_kernels *k, double *out)
 /* boxes of the kernels (hw_box_init on the probabilities of value list v and the height map), listed in `out` */
 static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, double ux, double uy, hw_ids *out)
 {
+#ifdef HW_LEAN_SEARCH
+    /* the direction of the detection decoded last (hw_det_decode), equal to (ux, uy) */
+    (void)ux;
+    const double *dir = ctx->dirs[ctx->ndirs - 1];
+#endif
     *out = hw_ids_take(ctx, k->count);
     if (out->n < 0)
         return HW_FAIL;
@@ -271,8 +282,13 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, d
         if (id < 0)
             return HW_FAIL;
         hw_obox *box = &HW_BOX(ctx, id);
+#ifdef HW_LEAN_SEARCH
+        (void)uy;
+        box->u = dir;
+#else
         box->ux = ux;
         box->uy = uy;
+#endif
         box->h = f[0];
         box->a0 = f[1];
         box->a1 = f[2];
@@ -298,6 +314,13 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
     if (text_angle(ctx, &wk, &angle))
         return HW_FAIL;
     const double ux = hw_cos(angle), uy = hw_sin(angle);
+#ifdef HW_LEAN_SEARCH
+    if (ctx->ndirs >= HW_DIRS)
+        return HW_FAIL;
+    ctx->dirs[ctx->ndirs][0] = ux;
+    ctx->dirs[ctx->ndirs][1] = uy;
+    ctx->ndirs++;
+#endif
     if (boxes_of(ctx, &wk, m, HW_MV_WORD, ux, uy, &d->words) || boxes_of(ctx, &nk, m, HW_MV_NUMBER, ux, uy, &d->numbers))
         return HW_FAIL;
     if (kernels_of(ctx, m, HW_MS_CARD_KERNEL, s->min_card_kernel, &ck))
@@ -352,7 +375,12 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
                 for (int32_t j = b; j < e; j++)
                     on += hw_maps_bit(m, HW_MS_LINE + r, (int)wk.pixels[2 * (size_t)j], (int)wk.pixels[2 * (size_t)j + 1]);
 #endif
+#ifdef HW_LEAN_SEARCH
+                if ((double)on / (double)(e - b) > s->cover_share)   /* the test of hw_words.c, made here */
+                    HW_BOX(ctx, d->words.id[i]).on_line |= (uint8_t)(1u << r);
+#else
                 HW_BOX(ctx, d->words.id[i]).cover[r] = (double)on / (double)(e - b);
+#endif
             }
         }
     }
@@ -808,7 +836,7 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
    heights of its center line across it */
 int hw_covers(const hw_obox *line, double x, double y, double margin, double across)
 {
-    const double a = x * line->ux + y * line->uy, b = -x * line->uy + y * line->ux;
+    const double a = x * HW_UX(line) + y * HW_UY(line), b = -x * HW_UY(line) + y * HW_UX(line);
     const double d = b - line->c;
     return line->a0 - margin * line->h <= a && a <= line->a1 + margin * line->h
            && (d < 0 ? -d : d) <= across * line->h;

@@ -7,8 +7,8 @@
  */
 #include "hw_settings.h"
 
-/* the beam of the seed analysis; a board build may set a smaller one (-DHW_BEAM_WIDTH=64: 66 KB of analysis state
-   for 24 words instead of 409 KB) */
+/* the beam of the seed analysis; a board build may set a smaller one (-DHW_BEAM_WIDTH=64: 49 KB of analysis state
+   for 24 words instead of 270 KB) */
 #ifndef HW_BEAM_WIDTH
 #define HW_BEAM_WIDTH 512
 #endif

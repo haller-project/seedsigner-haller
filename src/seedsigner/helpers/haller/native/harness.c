@@ -2026,7 +2026,8 @@ static int an_cmp_p(const void *a, const void *b, const void *context)
 int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *counts, const int32_t *ids,
                     const double *scores, const hw_analysis_settings *s, const int32_t *doubtful, int ndoubtful)
 {
-    if ((s->no_checksum ? n < 1 : n < 3 || n % 3) || n > 24 || stride < 1 || s->max_readings < 1 || s->width < 1)
+    if ((s->no_checksum ? n < 1 : n < 3 || n % 3) || n > 24 || stride < 1 || s->max_readings < 1 || s->width < 1
+        || s->width > 32767 || stride > 32767)   /* the links of the beam hold a parent and a reading in 16 bits */
         return -1;
     for (int k = 0; k < n; k++)
         if (counts[k] < 1 || counts[k] > stride)

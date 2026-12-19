@@ -2206,11 +2206,18 @@ typedef struct {
     int32_t parent, option;
 } beam_entry;
 
+/* a beam entry once its level is kept: its parent in the previous level and its reading, the log-probability of
+   the last two levels only (the sums of a level are read by the next one alone, those of the last one at the end) */
+typedef struct {
+    int16_t parent, option;   /* width and stride at most 32,767 (hw_analysis_run) */
+} beam_link;
+
 size_t hw_seed_beam_work_size(int positions, int stride, int width)
 {
-    /* levels (positions x width), candidates and merge buffer (width x stride each), words of one seed */
-    return ((size_t)positions * width + 2 * (size_t)width * stride) * sizeof(beam_entry)
-        + (size_t)positions * sizeof(int32_t);
+    /* candidates and merge buffer (width x stride entries each), links of every level (positions x width),
+       log-probabilities of two levels (2 x width), words of one seed */
+    return 2 * (size_t)width * stride * sizeof(beam_entry) + (size_t)positions * width * sizeof(beam_link)
+        + 2 * (size_t)width * sizeof(double) + (size_t)positions * sizeof(int32_t);
 }
 
 /* stable sort by decreasing logp (bottom-up merge sort, tmp of n entries) */
@@ -2235,18 +2242,20 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
                  int width, double max_log_ratio, int checksum, double *out_logp, double *out_p, int32_t *out_options,
                  uint8_t *out_valid, double *valid_sums, double *beam_sums, void *work)
 {
-    beam_entry *levels = work, *cand = levels + (size_t)positions * width, *tmp = cand + (size_t)width * stride;
-    int32_t *seed = (int32_t *)(tmp + (size_t)width * stride);
-    beam_entry first = {0.0, -1, -1};
-    const beam_entry *beam = &first;
+    beam_entry *cand = work, *tmp = cand + (size_t)width * stride;
+    beam_link *levels = (beam_link *)(tmp + (size_t)width * stride);
+    double *sums = (double *)(levels + (size_t)positions * width);   /* two levels: sums[0..width), [width..2 width) */
+    int32_t *seed = (int32_t *)(sums + 2 * (size_t)width);
+    double first = 0.0;
+    const double *beam = &first;   /* log-probabilities of the previous level */
     int size = 1;
     for (int k = 0; k < positions; k++) {
         const double *v = logq + (size_t)k * stride;
-        const double floor = beam[0].logp + v[0] - max_log_ratio;
+        const double floor = beam[0] + v[0] - max_log_ratio;
         int m = 0;
         for (int i = 0; i < size; i++)
             for (int j = 0; j < counts[k]; j++) {
-                const double s = beam[i].logp + v[j];
+                const double s = beam[i] + v[j];
                 if (s >= floor) {
                     cand[m].logp = s;
                     cand[m].parent = i;
@@ -2256,22 +2265,27 @@ int hw_seed_beam(int positions, int stride, const int32_t *counts, const int32_t
             }
         sort_desc(cand, tmp, m);
         size = m < width ? m : width;
-        beam_entry *level = levels + (size_t)k * width;
-        memcpy(level, cand, (size_t)size * sizeof *level);
-        beam = level;
+        beam_link *level = levels + (size_t)k * width;
+        double *level_sums = sums + (size_t)(k & 1) * width;   /* not the previous level's half, read above */
+        for (int i = 0; i < size; i++) {
+            level[i].parent = (int16_t)cand[i].parent;
+            level[i].option = (int16_t)cand[i].option;
+            level_sums[i] = cand[i].logp;
+        }
+        beam = level_sums;
     }
     memset(valid_sums, 0, (size_t)positions * stride * sizeof(double));
     memset(beam_sums, 0, (size_t)positions * stride * sizeof(double));
     for (int i = 0; i < size; i++) {
         int at = i;
         for (int k = positions - 1; k >= 0; k--) {
-            const beam_entry *e = levels + (size_t)k * width + at;
+            const beam_link *e = levels + (size_t)k * width + at;
             out_options[(size_t)i * positions + k] = e->option;
             seed[k] = words[(size_t)k * stride + e->option];
             at = e->parent;
         }
-        const double p = hw_exp(beam[i].logp);   /* correctly rounded, independent of the C library */
-        out_logp[i] = beam[i].logp;
+        const double p = hw_exp(beam[i]);   /* correctly rounded, independent of the C library */
+        out_logp[i] = beam[i];
         out_p[i] = p;
         out_valid[i] = (uint8_t)(checksum ? checksum_ok(seed, positions) : 1);
         for (int k = 0; k < positions; k++) {

@@ -583,6 +583,9 @@ static int set_aside_code_lines(hw_ctx *ctx, hw_seed_reading *r)
 
 enum { K_CROP, K_MEMO, K_FPCHECK, K_KEY, K_LAYOUT, K_ENTRY, K_POOL, K_PENDING, K_CODE, K_WORDS, K_READING, K_BUDGET,
        K_KINDS };
+/* arrays of pointers reached from several objects (a crop list shared by a reading and its pending check, a word array
+   shared by the entries of a pool), recorded in `seen` with the number of their elements already followed */
+enum { K_CROP_LIST = K_KINDS, K_WORD_ARRAY };
 
 typedef struct {
     const uint8_t *start;
@@ -593,6 +596,7 @@ typedef struct {
 typedef struct {
     const void *at;
     int type;
+    int n;                        /* arrays: the elements followed so far */
 } keep_seen;
 
 typedef struct {
@@ -652,8 +656,32 @@ static int keep_first(keeper *K, const void *p, int type)
         return 0;
     }
     K->seen[K->nseen].at = p;
+    K->seen[K->nseen].n = 0;
     K->seen[K->nseen++].type = type;
     return 1;
+}
+
+/* the first element of the array (p, type) of n elements not followed yet in this pass (n: all followed). An array
+   reached twice has its pointers rewritten once: a pointer rewritten again would be moved by its own offset. */
+static int keep_from(keeper *K, const void *p, int type, int n)
+{
+    if (!p || K->failed)
+        return n;
+    for (int i = 0; i < K->nseen; i++)
+        if (K->seen[i].at == p && K->seen[i].type == type) {
+            const int from = K->seen[i].n < n ? K->seen[i].n : n;
+            if (n > K->seen[i].n)
+                K->seen[i].n = n;
+            return from;
+        }
+    if (K->nseen == K->seen_cap) {
+        K->failed = 1;
+        return n;
+    }
+    K->seen[K->nseen].at = p;
+    K->seen[K->nseen].type = type;
+    K->seen[K->nseen++].n = n;
+    return 0;
 }
 
 /* second pass: the new address of p (p itself outside the region) */
@@ -697,7 +725,7 @@ static void keep_crop_list(keeper *K, hw_crop **list, int n)
     if (!list)
         return;
     keep_span_k(K, K_CROP, list, (size_t)(n > 0 ? n : 1) * sizeof(hw_crop *));
-    for (int i = 0; i < n; i++) {
+    for (int i = keep_from(K, list, K_CROP_LIST, n); i < n; i++) {
         keep_crop(K, list[i]);
         KEEP_FIX(list[i]);
     }
@@ -742,7 +770,7 @@ static void keep_words(keeper *K, const hw_word_reading *cw, int n)
     if (!w)
         return;
     keep_span_k(K, K_WORDS, w, (size_t)(n > 0 ? n : 1) * sizeof *w);
-    for (int k = 0; k < n; k++) {
+    for (int k = keep_from(K, w, K_WORD_ARRAY, n); k < n; k++) {
 #ifdef HW_WORD_CROP_QUAD
         keep_span_k(K, K_CROP, w[k].image.quad, 8 * sizeof(double));   /* within the layout's quads */
         KEEP_FIX(w[k].image.quad);

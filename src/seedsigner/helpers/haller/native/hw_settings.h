@@ -20,6 +20,10 @@ typedef struct {
     double zoom_margin;
     double cut_after_gap;
     double beyond_text;
+    int numbers_beyond;
+    double hidden_slot_length;
+    int photo_edge_rows;
+    double number_room;
     double same_line;
     double same_word;
     double min_height_share;

@@ -55,6 +55,22 @@ const hw_settings hw_settings_default = {
     .cut_after_gap = 2.5,
     /* writing of a card farther than this beyond its text: the card is cut there */
     .beyond_text = 0.3,
+    /* line numbers beyond the text of fewer words than the longest seed, on its card (or across its rows without a
+     * card), whose slot is hidden (out of the photo, or ending in one flat gray: outside the photo in a framed
+     * picture): this many or more mark the layout incomplete, whether or not the card reaches the frame (0: off)
+     * (s-safety-half-card-framed). A slot left empty on visible paper does not count: a 12-word seed written on a
+     * 24-word card keeps its trust */
+    .numbers_beyond = 2,
+    /* the space for the word of such a slot: from the end of its number to this many word heights after it */
+    .hidden_slot_length = 3.0,
+    /* the photo may end inside the picture (a framed picture, one gray added outside the photo): a card whose text
+     * is followed, within CUT_AFTER_GAP word heights, by one and the same flat gray on at least this share (in percent)
+     * of its rows is cut after its text, as when the frame passes there (0: off)
+     * (s-safety-half-card-framed-no-number) */
+    .photo_edge_rows = 50,
+    /* the same before the text of a card, within CUT_AFTER_GAP plus this many word heights (the line numbers written
+     * before the words): its first number read must then be 1 (s-safety-half-card-framed-before) */
+    .number_room = 1.5,
 
     /* ---------- lines and columns */
     /* two boxes closer than this across the text are on one line (r-numbered-bands, r-rows-of-five,

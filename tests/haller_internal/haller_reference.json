@@ -285,6 +285,30 @@
   "status": "MEDIUM",
   "words": "thing penalty salt magnet loyal atom upper fiber raccoon fluid offer insect"
  },
+ "s-safety-half-card-framed-before.png": {
+  "choices": "92110f302e1be0fe",
+  "confirm": "1f0819cf34c36723",
+  "images": "498dceeb60065f71",
+  "result": "7e836998aeca3066",
+  "status": "MEDIUM",
+  "words": "market believe cloud cat ill monster major setup quote tip employ achieve"
+ },
+ "s-safety-half-card-framed-no-number.png": {
+  "choices": "221084ecc26665de",
+  "confirm": "0f020f054e986fa9",
+  "images": "82f7887ebc8f2f99",
+  "result": "f3f4800026160520",
+  "status": "LOW",
+  "words": "crane excuse nut spoon oven calm library leader naive notice fluid absorb"
+ },
+ "s-safety-half-card-framed.png": {
+  "choices": "66373997239a8a9e",
+  "confirm": "1e8e180235e56a31",
+  "images": "6c53e61ebdbb8f7c",
+  "result": "6e0cae7dcd7fe705",
+  "status": "MEDIUM",
+  "words": "crumble power length airport hurry old candy dismiss title autumn slot system"
+ },
  "s-safety-half-card-high-trust.jpg": {
   "choices": "35e8e682985a860f",
   "confirm": "fd4d6bc595250bc3",

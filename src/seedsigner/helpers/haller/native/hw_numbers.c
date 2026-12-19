@@ -409,7 +409,16 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
     int32_t *flat = hw_take(A, (size_t)(nn + 1) * sizeof(int32_t)), *column_of = hw_take(A, (size_t)(nn + 1) * sizeof(int32_t));
     double *fol = hw_take(A, (size_t)(nn + 1) * sizeof(double));
     double *w4 = hw_take(A, (size_t)(4 * nw + 4) * sizeof(double)), *n4 = hw_take(A, (size_t)(4 * nn + 4) * sizeof(double));
+#ifdef HW_LEAN_SEARCH
+    /* board: the gaps are read only until the pairs are listed (no other use of the scratch part meanwhile): in the
+       scratch part when they fit there */
+    hw_arena gap_arena = hw_scratch(ctx);
+    double *gap = hw_take(&gap_arena, ((size_t)nw * nn + 1) * sizeof(double));
+    if (!gap)
+        gap = hw_take(A, ((size_t)nw * nn + 1) * sizeof(double));
+#else
     double *gap = hw_take(A, ((size_t)nw * nn + 1) * sizeof(double));
+#endif
     uint8_t *on = hw_take(A, 2 * (size_t)nw * nn + 2);
     if (!followings || !flat || !column_of || !fol || !w4 || !n4 || !gap || !on)
         return HW_FAIL;
@@ -515,9 +524,18 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
     const uint8_t *on1 = on, *slack = on + (size_t)nw * nn;
     /* words on the line of their number; a word left over goes to the nearest number with no word on its line */
     uint8_t *taken = hw_take(A, (size_t)nw + 1), *freen = hw_take(A, (size_t)nn + 1), *placed = hw_take(A, (size_t)nw + 1);
+#ifdef HW_LEAN_SEARCH
+    /* board: the pairs counted first, their table taken at its size (nw x nn at most) after the flags are set */
+    pair *pairs = NULL;
+#else
     pair *pairs = hw_take(A, ((size_t)nw * nn + 1) * sizeof(pair));
+#endif
     int32_t *extra_of = hw_take(A, (size_t)(nw + 1) * sizeof(int32_t));   /* number of each word placed */
+#ifdef HW_LEAN_SEARCH
+    if (!taken || !freen || !placed || !extra_of)
+#else
     if (!taken || !freen || !placed || !pairs || !extra_of)
+#endif
         return HW_FAIL;
     for (int k = 0; k < nw; k++) {
         taken[k] = 0;
@@ -533,6 +551,16 @@ int hw_anchored_slots(hw_ctx *ctx, const hw_det *d, const hw_ids *words_in, cons
                 freen[j] = 0;
     }
     int np = 0;
+#ifdef HW_LEAN_SEARCH
+    for (int k = 0; k < nw; k++)
+        if (!taken[k])
+            for (int j = 0; j < nn; j++)
+                np += slack[(size_t)k * nn + j] && freen[j];
+    pairs = hw_take(A, ((size_t)np + 1) * sizeof(pair));
+    if (!pairs)
+        return HW_FAIL;
+    np = 0;
+#endif
     for (int k = 0; k < nw; k++)
         if (!taken[k])
             for (int j = 0; j < nn; j++)

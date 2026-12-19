@@ -434,8 +434,12 @@ void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char
 void hw_stat_shrink(uint8_t **high, const uint8_t *start, size_t kept)
 {
     const int k = stat_part_of(high);
-    if (k >= 0 && stat_part[k].nlive && stat_part[k].live[stat_part[k].nlive - 1].start == start)
-        stat_part[k].live[stat_part[k].nlive - 1].bytes = kept;
+    if (k >= 0 && stat_part[k].nlive && stat_part[k].live[stat_part[k].nlive - 1].start == start) {
+        if (kept)
+            stat_part[k].live[stat_part[k].nlive - 1].bytes = kept;
+        else
+            stat_part[k].nlive--;   /* given back */
+    }
 }
 
 /* one line per call site live at the peak of each part (requests of the same site that follow each other are

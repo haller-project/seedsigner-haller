@@ -81,6 +81,10 @@ static inline void hw_give_back(hw_arena *a, void *p, size_t bytes)
     if (p && !a->failed && (uint8_t *)p + bytes == a->next) {
         a->next = p;
         a->left += bytes;
+#ifdef HW_MEMORY_STATS
+        if (a->high)
+            hw_stat_shrink(a->high, p, 0);   /* the record of the request removed */
+#endif
     }
 }
 

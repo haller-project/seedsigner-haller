@@ -390,8 +390,24 @@ static size_t stat_search_need, stat_need_boxes;
 static const char *stat_need_stage = "-";
 static stat_req stat_need_live[STAT_DEPTH];   /* the live requests of the search part at its need's peak */
 static int stat_need_n;
+#ifdef HW_LEAN_SEARCH
+typedef struct { const char *file; int line; } stat_site;
+static stat_site stat_box_site[HW_BOX_CAPACITY], stat_need_box[HW_BOX_CAPACITY];
+static int stat_need_nbox;
+void hw_stat_box_site(int box, const char *file, int line)
+{
+    if (box >= 0 && box < HW_BOX_CAPACITY)
+        stat_box_site[box].file = file, stat_box_site[box].line = line;
+}
+#endif
 static void stat_need_keep(size_t need)
 {
+#ifdef HW_LEAN_SEARCH
+    stat_need_nbox = stat_hw ? stat_hw->nboxes : 0;
+    for (int b = 0; b < stat_need_nbox; b++)
+        stat_need_box[b] = b < stat_hw->det_boxes || !stat_box_site[b].file ? (stat_site){"detection", 0}
+                                                                              : stat_box_site[b];
+#endif
     stat_search_need = need;
     stat_need_boxes = stat_hw ? (size_t)stat_hw->nboxes : 0;
     stat_need_stage = stat_stage;
@@ -553,6 +569,24 @@ void haller_wipe(haller_ctx *ctx)
         fprintf(stderr, "NEEDSITE %zu %s:%d %ld\n", sum, stat_need_live[i].file, stat_need_live[i].line, (long)getpid());
         i = j;
     }
+#ifdef HW_LEAN_SEARCH
+    /* NEEDBOX count file:line pid: the boxes in the table at the need's peak, per call site of their copy */
+    for (int i = 0; i < stat_need_nbox; i++) {
+        if (!stat_need_box[i].file)
+            continue;
+        int count = 0;
+        const char *f = stat_need_box[i].file;
+        const int l = stat_need_box[i].line;
+        for (int j = i; j < stat_need_nbox; j++)
+            if (stat_need_box[j].file && stat_need_box[j].line == l && !strcmp(stat_need_box[j].file, f)) {
+                count++;
+                if (j > i)
+                    stat_need_box[j].file = NULL;
+            }
+        fprintf(stderr, "NEEDBOX %d %s:%d %ld\n", count, f, l, (long)getpid());
+    }
+    stat_need_nbox = 0;
+#endif
     stat_search_need = stat_need_boxes = 0;
     stat_need_n = 0;
     stat_need_stage = "-";

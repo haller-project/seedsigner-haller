@@ -40,8 +40,31 @@ static void scatter(hw_ctx *ctx, const int32_t *ids, int n, const fields *f)
         }
 }
 
+/* a trial of the layout dropped: the search part and the box table cut back to where they were before it (mark, n
+   boxes), when nothing kept refers to what the trial made. Board only (HW_LEAN_SEARCH): on the desktop the box table
+   has a fixed place and the search objects are given back with the search. Poison builds overwrite what is given
+   back. */
+#ifdef HW_LEAN_SEARCH
+static void trial_back(hw_ctx *ctx, uint8_t *mark, int n)
+{
+#ifdef HW_KEEP_POISON
+    if (mark && !ctx->search.failed && mark <= ctx->search.next)
+        memset(mark, 0xA5, (size_t)(ctx->search.next - mark));
+    for (int b = n; b < ctx->nboxes; b++)
+        memset(&HW_BOX(ctx, b), 0xA5, sizeof(hw_obox));
+#endif
+    hw_rewind(&ctx->search, mark);
+    hw_boxes_back(ctx, n);
+}
+#define TRIAL_START uint8_t *const trial_mark = ctx->search.next; const int trial_boxes = ctx->nboxes
+#define TRIAL_BACK() trial_back(ctx, trial_mark, trial_boxes)
+#else
+#define TRIAL_START
+#define TRIAL_BACK() ((void)0)
+#endif
+
 /* copies of the boxes, in a new list */
-int hw_copies(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out)
+int (hw_copies)(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out)
 {
     *out = hw_ids_take(ctx, boxes->n);
     if (out->n < 0)
@@ -54,6 +77,17 @@ int hw_copies(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out)
     }
     return 0;
 }
+
+#if defined(HW_MEMORY_STATS) && defined(HW_LEAN_SEARCH)
+int hw_copies_noted(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out, const char *file, int line)
+{
+    const int done = (hw_copies)(ctx, boxes, out);
+    if (!done)
+        for (int i = 0; i < out->n; i++)
+            hw_stat_box_site(out->id[i], file, line);
+    return done;
+}
+#endif
 
 int hw_word_count(const hw_cols *cols)
 {
@@ -211,6 +245,7 @@ int hw_grid_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     const hw_settings *s = ctx->s;
     if (boxes->n < 4)
         return 0;
+    TRIAL_START;
     hw_ids copies;
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
@@ -224,8 +259,11 @@ int hw_grid_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
         return HW_FAIL;
     const int m = hw_grid_columns(n, f.a0, f.a1, f.c, f.h, f.px, s->grid_word_gap, s->min_grid_rows_share,
                                          s->same_line, cells, &rows, work, wsize);
-    if (m <= 0)
+    if (m <= 0) {
+        if (!m)
+            TRIAL_BACK();   /* no grid: the copies are not kept */
         return m;
+    }
     scatter(ctx, copies.id, n, &f);
     return grid_cols(ctx, cells, rows, m, copies.id, out) ? -1 : 1;
 }
@@ -236,6 +274,7 @@ int hw_aligned_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
     const hw_settings *s = ctx->s;
     if (boxes->n < 4)
         return 0;
+    TRIAL_START;
     hw_ids copies;
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
@@ -276,8 +315,11 @@ int hw_aligned_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out)
                            s->min_grid_rows_share, s->min_cut_length, s->min_word_length, s->same_line, cells,
                            &rows, &records, work, wsize);
 #endif
-    if (m <= 0)
+    if (m <= 0) {
+        if (!m)
+            TRIAL_BACK();   /* no aligned columns: the copies are not kept */
         return m;
+    }
     /* the boxes, then the pieces cut (copies of the box they come from, with their own fields) */
     int32_t *objects = hw_take(&ctx->search, (size_t)(records + 1) * sizeof(int32_t));
     if (!objects)
@@ -304,6 +346,7 @@ int hw_row_words_boxes(hw_ctx *ctx, const hw_ids *boxes, int chained, hw_cols *o
     const hw_settings *s = ctx->s;
     if (boxes->n < s->min_row_words)
         return 0;
+    TRIAL_START;
     hw_ids copies;
     if (hw_copies(ctx, boxes, &copies))
         return HW_FAIL;
@@ -317,8 +360,11 @@ int hw_row_words_boxes(hw_ctx *ctx, const hw_ids *boxes, int chained, hw_cols *o
         return HW_FAIL;
     const int rows = hw_row_words(n, f.a0, f.a1, f.c, f.h, f.px, chained, s->min_row_words,
                                          s->min_row_word_length, s->grid_word_gap, s->same_line, words, lengths, work, wsize);
-    if (rows <= 0)
+    if (rows <= 0) {
+        if (!rows)
+            TRIAL_BACK();   /* no rows: the copies are not kept */
         return rows;
+    }
     scatter(ctx, copies.id, n, &f);
     if (cols_take(ctx, rows, out))
         return HW_FAIL;
@@ -428,7 +474,10 @@ int hw_bridged_columns(hw_ctx *ctx, const hw_ids *boxes, hw_cols *columns, hw_co
         return HW_FAIL;
     const int n = rows.n;
     const int sets[5][2] = {{0, -1}, {n - 1, -1}, {0, 1}, {n - 2, n - 1}, {0, n - 1}};
+    TRIAL_START;
     for (int t = 0; t < 5; t++) {
+        if (t)
+            TRIAL_BACK();   /* the trial before found nothing (it would have returned): nothing of it is kept */
         const int k = sets[t][1] == -1 ? 1 : 2;
         const int distinct = k == 1 || sets[t][0] != sets[t][1] ? k : 1;
         if (n - distinct < 2 || distinct < k)

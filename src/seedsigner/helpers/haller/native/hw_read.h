@@ -593,6 +593,18 @@ typedef struct {
 /* boxes and detections (hw_search.c) */
 int hw_box_new(hw_ctx *ctx);
 int hw_box_copy(hw_ctx *ctx, int id);
+#if defined(HW_MEMORY_STATS) && defined(HW_LEAN_SEARCH)
+/* bench builds: the call site of each copy noted (the boxes live at the search need's peak, per site: NEEDBOX) */
+void hw_stat_box_site(int box, const char *file, int line);
+#define hw_box_copy(ctx, id) hw_box_copy_noted((ctx), (id), __FILE__, __LINE__)
+static inline int hw_box_copy_noted(hw_ctx *ctx, int id, const char *file, int line)
+{
+    const int c = (hw_box_copy)(ctx, id);
+    if (c >= 0)
+        hw_stat_box_site(c, file, line);
+    return c;
+}
+#endif
 void hw_boxes_back(hw_ctx *ctx, int n);
 void hw_box_quad(const hw_obox *b, const double *margins, double *q);
 void hw_box_center(const hw_obox *b, double *x, double *y);
@@ -624,6 +636,11 @@ int hw_ink_extend(hw_ctx *ctx, const hw_det *d, const hw_cols *cols, const hw_id
 
 /* lines, columns, grids of the boxes (hw_layout.c) */
 int hw_copies(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out);
+#if defined(HW_MEMORY_STATS) && defined(HW_LEAN_SEARCH)
+/* bench builds: the copies of hw_copies noted with the call site of hw_copies */
+int hw_copies_noted(hw_ctx *ctx, const hw_ids *boxes, hw_ids *out, const char *file, int line);
+#define hw_copies(ctx, boxes, out) hw_copies_noted((ctx), (boxes), (out), __FILE__, __LINE__)
+#endif
 int hw_word_count(const hw_cols *cols);
 int hw_valid_count(const hw_ctx *ctx, int n);
 int hw_group_boxes(hw_ctx *ctx, const hw_ids *boxes, hw_cols *out);

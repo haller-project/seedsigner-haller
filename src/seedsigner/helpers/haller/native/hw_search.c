@@ -53,7 +53,7 @@ void hw_boxes_back(hw_ctx *ctx, int n)
 #endif
 
 /* a copy of box id appended to the table, or -1 when the table is full */
-int hw_box_copy(hw_ctx *ctx, int id)
+int (hw_box_copy)(hw_ctx *ctx, int id)
 {
     const int c = hw_box_new(ctx);
     if (c >= 0) {
@@ -492,6 +492,15 @@ static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
     }
     if ((uint8_t *)*o[0].at != base)
         return 0;
+#ifdef HW_MAP_STATS
+    {   /* bench: runs of equal codes along the rows of the link map, and its values (LINKRUNS runs values) */
+        long runs = 0;
+        for (int y = 0; y < m->mh; y++)
+            for (int x = 0; x < m->mw; x++)
+                runs += x == 0 || m->link[(size_t)y * m->mw + x] != m->link[(size_t)y * m->mw + x - 1];
+        fprintf(stderr, "LINKRUNS %ld %ld\n", runs, (long)m->mh * m->mw);
+    }
+#endif
     hw_maps_keep_masks(m);   /* before the moves: the masks kept go to the start of `mask` */
     uint8_t *to = base;
     hw_maps *moved = m;
@@ -807,6 +816,9 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
         if (!d || hw_detect(ctx, NULL, d))
             return HW_FAIL;
         int region[4];
+#ifdef HW_MAP_STATS
+        const int first_boxes = ctx->nboxes;   /* bench: boxes of the first detection */
+#endif
         const int found = document_region(ctx, d, region);
         if (found < 0)
             return HW_FAIL;
@@ -825,6 +837,9 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
         }
         ctx->det = d;
         ctx->det_boxes = ctx->nboxes;
+#ifdef HW_MAP_STATS
+        fprintf(stderr, "DETBOXES %d %d\n", found ? first_boxes : ctx->nboxes, ctx->nboxes);
+#endif
     }
     *out = ctx->det;
     return 0;

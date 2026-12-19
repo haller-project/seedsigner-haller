@@ -1790,6 +1790,7 @@ void hw_number_ctc(const float *lp, int frames, int count, const int32_t *labels
 
 typedef struct {
     int n, rs, os, width, compensated, m, nvalid, status, nmarked;
+    int compacted;   /* HW_LEAN_SEARCH: 1 once made compact, the arrays read only by the run left out */
     double min_alternative, chance, total, confidence;
 } an_head;
 
@@ -1803,10 +1804,16 @@ typedef struct {
 } an_view;
 
 /* the arrays of the state, cut in the same order for the same sizes from `base` (offsets only if base is NULL);
-   returns the bytes needed */
-static size_t an_layout(uint8_t *base, int n, int rs, int os, int width, an_view *v)
+   returns the bytes needed. compacted (HW_LEAN_SEARCH): oj, ologq, p and valid, read only by the run, take no room */
+static size_t an_layout(uint8_t *base, int n, int rs, int os, int width, int compacted, an_view *v)
 {
     size_t at = 0;
+#ifdef HW_LEAN_SEARCH
+    const size_t run = compacted ? 0 : 1;
+#else
+    const size_t run = 1;
+    (void)compacted;
+#endif
 #define AN_TAKE(member, bytes) (v->member = base ? (void *)(base + at) : NULL, at += ((size_t)(bytes) + 7) & ~(size_t)7)
     const size_t nr = (size_t)n * rs, no = (size_t)n * os, cand = (size_t)rs + 1;
     const size_t scratch = (size_t)(rs > width ? rs : width) > (size_t)n ? (size_t)(rs > width ? rs : width) : (size_t)n;
@@ -1817,12 +1824,12 @@ static size_t an_layout(uint8_t *base, int n, int rs, int os, int width, an_view
     AN_TAKE(best, n * sizeof(int32_t));
     AN_TAKE(ocount, n * sizeof(int32_t));
     AN_TAKE(oid, no * sizeof(int32_t));
-    AN_TAKE(oj, no * sizeof(int32_t));
-    AN_TAKE(ologq, no * sizeof(double));
+    AN_TAKE(oj, run * no * sizeof(int32_t));
+    AN_TAKE(ologq, run * no * sizeof(double));
     AN_TAKE(logp, width * sizeof(double));
-    AN_TAKE(p, width * sizeof(double));
+    AN_TAKE(p, run * width * sizeof(double));
     AN_TAKE(opt, (size_t)width * n * sizeof(int32_t));
-    AN_TAKE(valid, width);
+    AN_TAKE(valid, run * width);
     AN_TAKE(vsum, no * sizeof(double));
     AN_TAKE(bsum, no * sizeof(double));
     AN_TAKE(vidx, width * sizeof(int32_t));
@@ -1847,7 +1854,7 @@ size_t hw_analysis_size(int n, int stride, int max_readings, int width)
     if (n < 1 || stride < 1 || max_readings < 1 || width < 1)
         return 0;
     an_view v;
-    return an_layout(NULL, n, stride, max_readings < stride ? max_readings : stride, width, &v);
+    return an_layout(NULL, n, stride, max_readings < stride ? max_readings : stride, width, 0, &v);
 }
 
 
@@ -2024,9 +2031,9 @@ int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *
             return -1;
     const int os = s->max_readings < stride ? s->max_readings : stride;
     an_view v;
-    if (!state || an_layout(NULL, n, stride, os, s->width, &v) > size)
+    if (!state || an_layout(NULL, n, stride, os, s->width, 0, &v) > size)
         return -1;
-    an_layout(state, n, stride, os, s->width, &v);
+    an_layout(state, n, stride, os, s->width, 0, &v);
     double *work = v.w;
     an_head *h = v.h;
     memset(h, 0, sizeof *h);
@@ -2137,7 +2144,7 @@ int hw_analysis_run(void *state, size_t size, int n, int stride, const int32_t *
 static void an_view_of(void *state, an_view *v)
 {
     const an_head *h = state;
-    an_layout(state, h->n, h->rs, h->os, h->width, v);
+    an_layout(state, h->n, h->rs, h->os, h->width, h->compacted, v);
 }
 
 /* the state of a run made compact in place: the beams that are not valid seeds left out of logp, p, opt,
@@ -2148,18 +2155,25 @@ size_t hw_analysis_compact(void *state)
 {
     an_head *h = state;
     an_view src, dst;
-    an_layout(state, h->n, h->rs, h->os, h->width, &src);
+    an_layout(state, h->n, h->rs, h->os, h->width, h->compacted, &src);
     const int n = h->n, nvalid = h->nvalid, width = nvalid > 0 ? nvalid : 1;
     const size_t no = (size_t)n * h->os, cand = (size_t)h->rs + 1;
-    an_layout(state, n, h->rs, h->os, width, &dst);
+#ifdef HW_LEAN_SEARCH
+    const int lean = 1;
+#else
+    const int lean = 0;
+#endif
+    an_layout(state, n, h->rs, h->os, width, lean, &dst);
     for (int i = 0; i < nvalid; i++)
         dst.logp[i] = src.logp[src.vidx[i]];
-    for (int i = 0; i < nvalid; i++)
-        dst.p[i] = src.p[src.vidx[i]];
+    if (!lean)
+        for (int i = 0; i < nvalid; i++)
+            dst.p[i] = src.p[src.vidx[i]];
     for (int i = 0; i < nvalid; i++)
         memmove(dst.opt + (size_t)i * n, src.opt + (size_t)src.vidx[i] * n, (size_t)n * sizeof(int32_t));
-    for (int i = 0; i < nvalid; i++)
-        dst.valid[i] = src.valid[src.vidx[i]];
+    if (!lean)
+        for (int i = 0; i < nvalid; i++)
+            dst.valid[i] = src.valid[src.vidx[i]];
     memmove(dst.vsum, src.vsum, no * sizeof(double));
     memmove(dst.bsum, src.bsum, no * sizeof(double));
     for (int i = 0; i < nvalid; i++)
@@ -2176,6 +2190,7 @@ size_t hw_analysis_compact(void *state)
     memmove(dst.q_out, src.q_out, cand * sizeof(double));
     h->width = width;
     h->m = nvalid;
+    h->compacted = lean;
     return (size_t)((uint8_t *)dst.w - (uint8_t *)state);
 }
 

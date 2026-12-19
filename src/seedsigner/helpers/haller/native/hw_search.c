@@ -59,7 +59,7 @@ int hw_box_copy(hw_ctx *ctx, int id)
     if (c >= 0) {
         HW_BOX(ctx, c) = HW_BOX(ctx, id);
 #ifdef HW_LEAN_SEARCH
-        HW_BOX(ctx, c).stats_gen = HW_BOX(ctx, c).fitted_gen = 0;   /* kept by box index on the desktop: none */
+        HW_BOX(ctx, c).fitted_gen = 0;   /* kept by box index on the desktop: none */
 #endif
     }
     return c;
@@ -1115,12 +1115,13 @@ int hw_band_written(hw_ctx *ctx, const hw_det *d, int box)
 enum { HW_SINGULAR = -2 };
 
 /* the rectified crop of the photo reduced by factor (quad in reduced pixels, reduced pixels cached per factor) into
-   the search arena: 0, HW_SINGULAR for a singular perspective system, -1 */
-int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols)
+   the arena `a`: 0, HW_SINGULAR for a singular perspective system, -1 */
+static int crop_reduced_in(hw_ctx *ctx, hw_arena *a, int factor, const double *quad, int fill, uint8_t **out,
+                           int *rows, int *cols)
 {
     int w, h;
     hw_crop_size(quad, &w, &h);
-    uint8_t *px = hw_take(&ctx->search, (size_t)w * h + 1);
+    uint8_t *px = hw_take(a, (size_t)w * h + 1);
     if (!px)
         return HW_FAIL;
     int size[2], done;
@@ -1161,6 +1162,12 @@ int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uin
     return 0;
 }
 
+/* the same into the search arena */
+int (hw_crop_reduced)(hw_ctx *ctx, int factor, const double *quad, int fill, uint8_t **out, int *rows, int *cols)
+{
+    return crop_reduced_in(ctx, &ctx->search, factor, quad, fill, out, rows, cols);
+}
+
 /* q-th percentile of n bytes, interpolated in float64 as np.percentile does (linear method) */
 static double percentile_bytes(const uint8_t *a, size_t n, double q)
 {
@@ -1194,36 +1201,117 @@ static double percentile_bytes(const uint8_t *a, size_t n, double q)
 
 /* ---------- ink statistics of the boxes: levels of their crops ---------- */
 
-static int stats_crop(hw_ctx *ctx, const hw_det *d, int box, hw_stats_crop **out)
-{
 #ifdef HW_LEAN_SEARCH
-    /* board: the crop kept in the box for this search; *out points to a slot of the context (one box at a time) */
-    hw_obox *o = &HW_BOX(ctx, box);
-    hw_stats_crop *slot = &ctx->stats_slot;   /* read by the caller before any other stats_crop */
-    if (o->stats_gen != ctx->search_gen) {
-        const double margins[3] = {0.0, ctx->s->stats_margin, ctx->s->stats_margin};
-        double q[8];
-        hw_box_quad(o, margins, q);
-        for (int j = 0; j < 4; j++) {
-            double x, y;
-            hw_to_photo(d, q[2 * j], q[2 * j + 1], &x, &y);
-            q[2 * j] = x / ctx->s->stats_reduce;
-            q[2 * j + 1] = y / ctx->s->stats_reduce;
-        }
-        int rows, cols;
-        uint8_t *px;
-        const int done = hw_crop_reduced(ctx, ctx->s->stats_reduce, q, 0, &px, &rows, &cols);
+/* board: the crop of the ink statistics of a box cut again into `a` (a copy of the scratch arena) at each use, not
+   kept in the search part: the same bytes as a crop kept */
+static int stats_crop_in(hw_ctx *ctx, hw_arena *a, const hw_det *d, int box, uint8_t **px, size_t *n)
+{
+    const double margins[3] = {0.0, ctx->s->stats_margin, ctx->s->stats_margin};
+    double q[8];
+    hw_box_quad(&HW_BOX(ctx, box), margins, q);
+    for (int j = 0; j < 4; j++) {
+        double x, y;
+        hw_to_photo(d, q[2 * j], q[2 * j + 1], &x, &y);
+        q[2 * j] = x / ctx->s->stats_reduce;
+        q[2 * j + 1] = y / ctx->s->stats_reduce;
+    }
+    int rows, cols;
+    const int done = crop_reduced_in(ctx, a, ctx->s->stats_reduce, q, 0, px, &rows, &cols);
+    if (done)
+        return done;
+    *n = (size_t)rows * cols;
+    return 0;
+}
+
+static int background_in(hw_ctx *ctx, hw_arena a, const hw_det *d, int box, double *out)
+{
+    uint8_t *px;
+    size_t n;
+    const int done = stats_crop_in(ctx, &a, d, box, &px, &n);
+    if (done)
+        return done;
+    *out = n ? percentile_bytes(px, n, ctx->s->off_sheet_percentile) : 0.0;
+    return 0;
+}
+
+int hw_stats_background(hw_ctx *ctx, const hw_det *d, int box, double *out)
+{
+    return background_in(ctx, hw_scratch(ctx), d, box, out);
+}
+
+int hw_off_sheet(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags)
+{
+    hw_arena a = hw_scratch(ctx);
+    double *levels = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
+    double *work = hw_take(&a, (size_t)(2 * boxes->n + 1) * sizeof(double));
+    if (a.failed)
+        return HW_FAIL;
+    for (int i = 0; i < boxes->n; i++) {
+        const int done = background_in(ctx, a, d, boxes->id[i], &levels[i]);
         if (done)
             return done;
-        if (rows > INT16_MAX || cols > INT16_MAX)   /* never with crops of a photo of HALLER_MAX_SIDE */
-            return HW_FAIL;
-        o = &HW_BOX(ctx, box);
-        o->stats_pixels = px, o->stats_rows = rows, o->stats_cols = cols, o->stats_gen = ctx->search_gen;
     }
-    slot->pixels = o->stats_pixels, slot->rows = o->stats_rows, slot->cols = o->stats_cols, slot->known = 1;
-    *out = slot;
-    return 0;
-#endif
+    const double median = hw_median(levels, boxes->n, work);
+    int count = 0;
+    for (int i = 0; i < boxes->n; i++) {
+        flags[i] = levels[i] < ctx->s->off_sheet * median;
+        count += flags[i];
+    }
+    return count;
+}
+
+int hw_crossed_out(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *flags)
+{
+    memset(flags, 0, (size_t)boxes->n);
+    if (boxes->n < ctx->s->min_group_words)
+        return 0;
+    hw_arena a = hw_scratch(ctx);
+    double *inks = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
+    double *bgs = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
+    double *shares = hw_take(&a, (size_t)(boxes->n + 1) * sizeof(double));
+    double *work = hw_take(&a, (size_t)(2 * boxes->n + 1) * sizeof(double));
+    if (a.failed)
+        return HW_FAIL;
+    /* ink and background of each crop, then the crop cut again for its share of dark pixels */
+    for (int i = 0; i < boxes->n; i++) {
+        hw_arena b = a;
+        uint8_t *px;
+        size_t n;
+        const int done = stats_crop_in(ctx, &b, d, boxes->id[i], &px, &n);
+        if (done)
+            return done;
+        inks[i] = n ? percentile_bytes(px, n, 5) : 0.0;
+        bgs[i] = n ? percentile_bytes(px, n, ctx->s->off_sheet_percentile) : 0.0;
+    }
+    const double ink = hw_median(inks, boxes->n, work);
+    for (int i = 0; i < boxes->n; i++) {
+        hw_arena b = a;
+        uint8_t *px;
+        size_t n;
+        const int done = stats_crop_in(ctx, &b, d, boxes->id[i], &px, &n);
+        if (done)
+            return done;
+        if (!n) {
+            shares[i] = 0.0;
+            continue;
+        }
+        const double level = bgs[i] - 0.5 * (bgs[i] - ink);
+        size_t dark = 0;
+        for (size_t j = 0; j < n; j++)
+            dark += (double)px[j] < level;
+        shares[i] = (double)dark / (double)n;
+    }
+    const double median = hw_median(shares, boxes->n, work);
+    int count = 0;
+    for (int i = 0; i < boxes->n; i++) {
+        flags[i] = median > 0 && shares[i] >= ctx->s->crossed_out * median;
+        count += flags[i];
+    }
+    return count;
+}
+#else
+static int stats_crop(hw_ctx *ctx, const hw_det *d, int box, hw_stats_crop **out)
+{
     if (!ctx->stats) {
         ctx->stats = hw_take(&ctx->search, (size_t)ctx->box_capacity * sizeof(hw_stats_crop));
         if (!ctx->stats)
@@ -1341,6 +1429,8 @@ int hw_crossed_out(hw_ctx *ctx, const hw_det *d, const hw_ids *boxes, uint8_t *f
     }
     return count;
 }
+
+#endif
 
 /* ---------- reach of the ink along a row ---------- */
 

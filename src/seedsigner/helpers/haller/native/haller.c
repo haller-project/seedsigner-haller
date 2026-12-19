@@ -385,9 +385,19 @@ static const uint8_t *stat_base[3];
 static const hw_ctx *stat_hw;
 static size_t stat_total, stat_total_nomemo;
 /* the search part's exact need: the highest sum, at one time, of its live requests and of the box table */
+static const char *stat_stage = "start";
 static size_t stat_search_need, stat_need_boxes;
 static const char *stat_need_stage = "-";
-static const char *stat_stage = "start";
+static stat_req stat_need_live[STAT_DEPTH];   /* the live requests of the search part at its need's peak */
+static int stat_need_n;
+static void stat_need_keep(size_t need)
+{
+    stat_search_need = need;
+    stat_need_boxes = stat_hw ? (size_t)stat_hw->nboxes : 0;
+    stat_need_stage = stat_stage;
+    stat_need_n = stat_part[2].nlive;
+    memcpy(stat_need_live, stat_part[2].live, (size_t)stat_need_n * sizeof(stat_req));
+}
 
 static int stat_part_of(uint8_t **high)
 {
@@ -421,11 +431,8 @@ void hw_stat_take(uint8_t **high, const uint8_t *start, size_t bytes, const char
         if (stat_hw)
             sum[2] += (size_t)stat_hw->nboxes * sizeof(hw_obox);
 #endif
-        if (sum[2] > stat_search_need) {
-            stat_search_need = sum[2];
-            stat_need_boxes = stat_hw ? (size_t)stat_hw->nboxes : 0;
-            stat_need_stage = stat_stage;
-        }
+        if (sum[2] > stat_search_need)
+            stat_need_keep(sum[2]);
         if (sum[0] + sum[1] + sum[2] > stat_total)
             stat_total = sum[0] + sum[1] + sum[2];
         if (sum[1] + sum[2] > stat_total_nomemo)
@@ -451,11 +458,8 @@ void hw_stat_box(void)
         if (t->start + t->bytes > stat_base[2])
             need += (size_t)(t->start + t->bytes - stat_base[2]);
     }
-    if (need > stat_search_need) {
-        stat_search_need = need;
-        stat_need_boxes = (size_t)stat_hw->nboxes;
-        stat_need_stage = stat_stage;
-    }
+    if (need > stat_search_need)
+        stat_need_keep(need);
 #endif
 }
 
@@ -538,7 +542,19 @@ void haller_wipe(haller_ctx *ctx)
     fprintf(stderr, "MEMTOTAL %zu %zu\n", stat_total, stat_total_nomemo);
     /* the search part's need, the process, the boxes in the table and the stage of the reading at that time */
     fprintf(stderr, "SEARCHNEED %zu %ld %zu %s\n", stat_search_need, (long)getpid(), stat_need_boxes, stat_need_stage);
+    /* NEEDSITE bytes file:line pid: the search requests live at the need's peak (requests of the same site that
+       follow each other summed) */
+    for (int i = 0; i < stat_need_n;) {
+        int j = i + 1;
+        size_t sum = stat_need_live[i].bytes;
+        while (j < stat_need_n && stat_need_live[j].line == stat_need_live[i].line
+               && !strcmp(stat_need_live[j].file, stat_need_live[i].file))
+            sum += stat_need_live[j++].bytes;
+        fprintf(stderr, "NEEDSITE %zu %s:%d %ld\n", sum, stat_need_live[i].file, stat_need_live[i].line, (long)getpid());
+        i = j;
+    }
     stat_search_need = stat_need_boxes = 0;
+    stat_need_n = 0;
     stat_need_stage = "-";
     fprintf(stderr, "READER %ld %ld\n", ctx->hw.reader_runs, ctx->hw.reader_columns);
     stat_total = stat_total_nomemo = 0;

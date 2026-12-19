@@ -59,15 +59,14 @@ typedef struct {
 #ifndef HW_LEAN_SEARCH
     int slanted;
 #else
-    /* board: the same values in narrower fields (120 bytes per box instead of 136): the pixels of a box are at most
+    /* board (80 bytes per box instead of 136): the same values in narrower fields: the pixels of a box are at most
        those of the photo (HALLER_MAX_SIDE squared fits in 32 bits), box indices are below HW_BOX_CAPACITY (at most
-       32,767 here), crop sides below HALLER_MAX_SIDE. What the search keeps per box in tables of the box capacity on
-       the desktop (ctx->stats, ctx->fitted), valid when its generation is the search's (ctx->search_gen); a copy of a
-       box starts with none. */
-    uint8_t *stats_pixels;        /* the crop of the ink statistics */
+       32,767 here). The fitted box, kept in a table of the box capacity on the desktop (ctx->fitted), is kept in the
+       box, valid when its generation is the search's (ctx->search_gen); a copy of a box starts with none. The crops
+       of the ink statistics are cut again at each use (hw_search.c), not kept. */
     int32_t pixels;
-    int16_t stats_rows, stats_cols, fitted;
-    uint16_t stats_gen, fitted_gen;
+    int16_t fitted;
+    uint16_t fitted_gen;
     uint8_t slanted;
     uint8_t on_line;              /* bit r: share of the kernel on line channel r above cover_share (the only test
                                      made on the share, computed when the box is decoded) */
@@ -233,7 +232,6 @@ typedef struct {
     double dirs[HW_DIRS][2];      /* the direction of the text of each detection decoded (read by its boxes) */
     int ndirs;
 #endif
-    hw_stats_crop stats_slot;     /* HW_LEAN_SEARCH: the stats crop of the last box asked (stats_crop) */
     int analysis_whole;           /* hw_analyze keeps the whole state of an analysis (the memory of a review) */
     int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
                                      first n words of a seed of n + 1 words (haller_read_words): n or n + 1 words
@@ -298,7 +296,7 @@ void hw_ctx_callbacks(hw_ctx *ctx, void (*step)(void *, double), void (*stage)(v
 #endif
 #ifdef HW_LEAN_SEARCH
 _Static_assert(HW_BOX_CAPACITY <= 32767, "HW_LEAN_SEARCH keeps box indices in 16 bits");
-_Static_assert(sizeof(hw_obox) <= 88, "hw_obox of HW_LEAN_SEARCH: 88 bytes");
+_Static_assert(sizeof(hw_obox) <= 80, "hw_obox of HW_LEAN_SEARCH: 80 bytes");
 #endif
 
 /* the value returned by a function of the harness that fails (memory exhausted, invalid input) */

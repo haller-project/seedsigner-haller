@@ -2397,11 +2397,19 @@ int hw_principal_moments(const hw_px *pixels, int n, double *work, double *out)
 {
     if (n < 1)
         return -1;
-    double *x = work, *y = work + n, *t = work + 2 * (size_t)n;
+    double *x = work, *y = work + n;
     for (int i = 0; i < n; i++) {
         y[i] = (double)pixels[2 * i];
         x[i] = (double)pixels[2 * i + 1];
     }
+    return hw_principal_moments_filled(n, work, out);
+}
+
+int hw_principal_moments_filled(int n, double *work, double *out)
+{
+    if (n < 1)
+        return -1;
+    double *x = work, *y = work + n, *t = work + 2 * (size_t)n;
     const double mx = hw_mean_np(x, n), my = hw_mean_np(y, n);
     for (int i = 0; i < n; i++) {
         x[i] -= mx;

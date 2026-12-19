@@ -21,6 +21,11 @@ typedef int16_t hw_px;
 typedef intptr_t hw_px;
 #endif
 
+/* one run of a connected component: the pixels (y, x0) to (y, x1) of a row (board builds keep components as runs) */
+typedef struct {
+    int16_t y, x0, x1;
+} hw_run;
+
 /*
  * A grayscale image (h x w bytes) reduced by a square factor >= 1: each block
  * averaged with the rounding of Image.reduce(factor) of Pillow 9.4 to 13.0
@@ -241,6 +246,8 @@ void hw_sigmoid_f(const float *z, size_t n, float *out);
  * y, covariance), means by pairwise sums. work: 3 * n doubles. Returns 0, or -1 without pixel.
  */
 int hw_principal_moments(const hw_px *pixels, int n, double *work, double *out);
+/* the same with the columns already in work[0, n) and the rows in work[n, 2n) (work: 3n doubles) */
+int hw_principal_moments_filled(int n, double *work, double *out);
 
 /*
  * Gap and line test of every word with every number: words and numbers as (a0, a1, c, h)

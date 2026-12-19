@@ -115,6 +115,32 @@ void hw_to_photo(const hw_det *d, double u, double v, double *x, double *y)
 }
 
 /* connected components of a map > 0 with at least `least` pixels: pixels (y, x) and cumulated ends */
+#ifdef HW_LEAN_SEARCH
+/* board: the kernels as runs (6 B per run instead of 4 B per pixel), their pixels listed in the same order */
+typedef struct {
+    int count;
+    hw_run *runs;
+    int32_t *run_ends;   /* cumulated, without a leading 0 */
+    int32_t *ends;       /* pixels, cumulated, without a leading 0 */
+} hw_kernels;
+
+static int kernels_of(hw_ctx *ctx, const hw_maps *m, int k, int least, hw_kernels *out)
+{
+    hw_arena a = hw_scratch(ctx);
+    const int kept = hw_maps_component_runs(m, k, least, &a, &ctx->search, &out->runs, &out->run_ends, &out->ends);
+    if (kept < 0)
+        return HW_FAIL;
+    out->count = kept;
+    return 0;
+}
+
+/* calls body with (y, x) set to each pixel of kernel i of k, in order */
+#define FOR_KERNEL_PIXELS(k, i, y, x, body) \
+    for (int32_t r_ = (i) ? (k)->run_ends[(i) - 1] : 0; r_ < (k)->run_ends[i]; r_++) { \
+        const int y = (k)->runs[r_].y; \
+        for (int x = (k)->runs[r_].x0; x <= (k)->runs[r_].x1; x++) { body } \
+    }
+#else
 typedef struct {
     int count;
     hw_px *pixels;
@@ -130,15 +156,29 @@ static int kernels_of(hw_ctx *ctx, const hw_maps *m, int k, int least, hw_kernel
     out->count = kept;
     return 0;
 }
+#endif
 
-/* angle of the principal axis of n pixels and their elongation (ratio of the eigenvalues of their covariance, the
-   smaller one at least 0.05) */
-static int principal_angle(hw_ctx *ctx, const hw_px *pixels, int n, double *angle, double *elongation)
+/* angle of the principal axis of the n pixels of kernel i and their elongation (ratio of the eigenvalues of their
+   covariance, the smaller one at least 0.05) */
+static int principal_angle(hw_ctx *ctx, const hw_kernels *k, int i, int n, double *angle, double *elongation)
 {
     hw_arena a = hw_scratch(ctx);
     double *work = hw_take(&a, 3 * (size_t)n * sizeof(double)), m[3];
-    if (!work || hw_principal_moments(pixels, n, work, m))
+    if (!work)
         return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+    int j = 0;
+    FOR_KERNEL_PIXELS(k, i, y, x, {
+        work[j] = (double)x;
+        work[n + j] = (double)y;
+        j++;
+    })
+    if (hw_principal_moments_filled(n, work, m))
+        return HW_FAIL;
+#else
+    if (hw_principal_moments(k->pixels + 2 * (size_t)(i ? k->ends[i - 1] : 0), n, work, m))
+        return HW_FAIL;
+#endif
     const double cxx = m[0], cyy = m[1], cxy = m[2];
     *angle = 0.5 * hw_atan2(2 * cxy, cxx - cyy);
     const double trace = cxx + cyy, det = cxx * cyy - cxy * cxy;
@@ -168,7 +208,7 @@ static int text_angle(hw_ctx *ctx, const hw_kernels *k, double *out)
         if (len < 6)
             continue;
         double angle = 0, elongation = 0;
-        if (principal_angle(ctx, k->pixels + 2 * (size_t)b, len, &angle, &elongation))
+        if (principal_angle(ctx, k, i, len, &angle, &elongation))
             return HW_FAIL;
         if (elongation > 6) {
             /* weighted means sum(cos * w) / sum(w), each sum pairwise as numpy computes np.average */
@@ -196,6 +236,9 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, d
         return HW_FAIL;
     for (int i = 0; i < k->count; i++) {
         const int b = i ? k->ends[i - 1] : 0, len = k->ends[i] - b;
+#ifdef HW_LEAN_SEARCH
+        (void)b;
+#endif
         hw_arena a = hw_scratch(ctx);
         int64_t *p = hw_take(&a, 2 * (size_t)len * sizeof(int64_t));
         float *prob = hw_take(&a, (size_t)len * sizeof(float)), *height = hw_take(&a, (size_t)len * sizeof(float));
@@ -203,6 +246,16 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, d
         void *work = hw_take(&a, size);
         if (a.failed)
             return HW_FAIL;
+#ifdef HW_LEAN_SEARCH
+        int j = 0;
+        FOR_KERNEL_PIXELS(k, i, y, x, {
+            p[2 * j] = y;
+            p[2 * j + 1] = x;
+            prob[j] = hw_maps_value(m, v, y, x);
+            height[j] = hw_maps_value(m, HW_MV_HEIGHT, y, x);
+            j++;
+        })
+#else
         for (int j = 0; j < len; j++) {
             const int y = (int)k->pixels[2 * (size_t)(b + j)], x = (int)k->pixels[2 * (size_t)(b + j) + 1];
             p[2 * j] = y;
@@ -210,6 +263,7 @@ static int boxes_of(hw_ctx *ctx, const hw_kernels *k, const hw_maps *m, int v, d
             prob[j] = hw_maps_value(m, v, y, x);
             height[j] = hw_maps_value(m, HW_MV_HEIGHT, y, x);
         }
+#endif
         double f[5];
         if (hw_box_init_f(p, len, prob, height, ux, uy, ctx->s->height_scale, work, size, f))
             return HW_FAIL;
@@ -249,12 +303,32 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
     if (kernels_of(ctx, m, HW_MS_CARD_KERNEL, s->min_card_kernel, &ck))
         return HW_FAIL;
     d->cards = ck.count;
+#ifdef HW_LEAN_SEARCH
+    d->card_runs = ck.runs;
+    d->card_ends = ck.run_ends;
+    d->card_centers = hw_take(&ctx->search, (size_t)(2 * ck.count + 1) * sizeof(double));
+    if (!d->card_centers)
+        return HW_FAIL;
+    /* hw_card_centers from the runs: the same exact integer sums */
+    for (int k = 0; k < ck.count; k++) {
+        int64_t sy = 0, sx = 0;
+        for (int32_t r = k ? ck.run_ends[k - 1] : 0; r < ck.run_ends[k]; r++) {
+            const int64_t n = ck.runs[r].x1 - ck.runs[r].x0 + 1;
+            sy += (int64_t)ck.runs[r].y * n;
+            sx += ((int64_t)ck.runs[r].x0 + ck.runs[r].x1) * n / 2;
+        }
+        const double np = (double)(ck.ends[k] - (k ? ck.ends[k - 1] : 0));
+        d->card_centers[2 * k] = (double)sx / np;       /* mean column */
+        d->card_centers[2 * k + 1] = (double)sy / np;   /* mean row */
+    }
+#else
     d->card_pixels = ck.pixels;
     d->card_ends = ck.ends;
     d->card_centers = hw_take(&ctx->search, (size_t)(2 * ck.count + 1) * sizeof(double));
     if (!d->card_centers)
         return HW_FAIL;
     hw_card_centers(ck.pixels, ck.ends, ck.count, d->card_centers);
+#endif
     d->set_aside = hw_ids_take(ctx, 0);
     for (int r = 0; r < HW_LINE_ROLES; r++)
         d->lines[r] = hw_ids_take(ctx, 0);
@@ -272,8 +346,12 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d)
             for (int i = 0; i < wk.count; i++) {
                 const int32_t b = i ? wk.ends[i - 1] : 0, e = wk.ends[i];
                 int64_t on = 0;
+#ifdef HW_LEAN_SEARCH
+                FOR_KERNEL_PIXELS(&wk, i, y, x, { on += hw_maps_bit(m, HW_MS_LINE + r, y, x); })
+#else
                 for (int32_t j = b; j < e; j++)
                     on += hw_maps_bit(m, HW_MS_LINE + r, (int)wk.pixels[2 * (size_t)j], (int)wk.pixels[2 * (size_t)j + 1]);
+#endif
                 HW_BOX(ctx, d->words.id[i]).cover[r] = (double)on / (double)(e - b);
             }
         }
@@ -557,6 +635,15 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
     }
     for (int k = 0; k < d->cards; k++) {
         intptr_t cx0 = 0, cx1 = 0, cy0 = 0, cy1 = 0;
+#ifdef HW_LEAN_SEARCH
+        for (int i = k ? d->card_ends[k - 1] : 0; i < d->card_ends[k]; i++) {
+            const hw_run *r = &d->card_runs[i];
+            if (i == (k ? d->card_ends[k - 1] : 0) || r->x0 < cx0) cx0 = r->x0;
+            if (i == (k ? d->card_ends[k - 1] : 0) || r->x1 > cx1) cx1 = r->x1;
+            if (i == (k ? d->card_ends[k - 1] : 0) || r->y < cy0) cy0 = r->y;
+            if (i == (k ? d->card_ends[k - 1] : 0) || r->y > cy1) cy1 = r->y;
+        }
+#else
         for (int i = k ? d->card_ends[k - 1] : 0; i < d->card_ends[k]; i++) {
             const intptr_t y = d->card_pixels[2 * (size_t)i], x = d->card_pixels[2 * (size_t)i + 1];
             if (i == (k ? d->card_ends[k - 1] : 0) || x < cx0) cx0 = x;
@@ -564,6 +651,7 @@ static int document_region(hw_ctx *ctx, const hw_det *d, int *region)
             if (i == (k ? d->card_ends[k - 1] : 0) || y < cy0) cy0 = y;
             if (i == (k ? d->card_ends[k - 1] : 0) || y > cy1) cy1 = y;
         }
+#endif
         add_point(&e, d, (double)cx0, (double)cy0);
         add_point(&e, d, (double)(cx1 + 1), (double)(cy1 + 1));
     }

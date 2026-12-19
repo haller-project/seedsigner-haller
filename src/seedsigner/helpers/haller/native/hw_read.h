@@ -101,9 +101,15 @@ typedef struct hw_det {
     int frame_side[4];            /* 0: (0, -1), 1: (0, 1), 2: (-1, 0), 3: (1, 0) */
     double frame_at[4];
     hw_ids words, numbers, set_aside, lines[HW_LINE_ROLES];
+#ifdef HW_LEAN_SEARCH
+    int cards;                    /* card kernels: runs in raster order, run ends (cumulated, without a leading 0) */
+    hw_run *card_runs;
+    int32_t *card_ends;
+#else
     int cards;                    /* card kernels: pixels ((y, x) pairs), ends (cumulated, without a leading 0) */
     hw_px *card_pixels;
     int32_t *card_ends;
+#endif
     double *card_centers;         /* hw_card_centers */
     int reassigned;
     struct hw_det *first;         /* detection on the whole photo when this one is on the document region */
@@ -645,7 +651,9 @@ int hw_det_decode(hw_ctx *ctx, hw_det *d);
    hw_maps_value: the value of list v at (y, x) (its mask set there); hw_maps_components: the connected components
    (8 neighbours) of mask k with at least `least` pixels, numbered by their first pixel in raster order, their (y, x)
    pixels one after the other in raster order and their cumulated ends (without a leading 0) in out_arena, work in
-   scratch; their count or -1. hw_card_label: 1 + the card kernel of the detection holding pixel (y, x), else 0. */
+   scratch; their count or -1. hw_maps_component_runs: the same components as runs (each component's runs in raster
+   order, which lists its pixels in the same order), run ends and pixel ends (both cumulated, without a leading 0) in
+   out_arena. hw_card_label: 1 + the card kernel of the detection holding pixel (y, x), else 0. */
 #if !defined(HW_MAPS_CAPACITY) && defined(HW_MAPS_VALUES)   /* a board build: a fixed number of values */
 #define HW_MAPS_CAPACITY(mh, mw) ((void)(mh), (void)(mw), (int)(HW_MAPS_VALUES))
 #endif
@@ -664,6 +672,8 @@ int hw_maps_bit(const hw_maps *m, int k, int y, int x);
 float hw_maps_value(const hw_maps *m, int v, int y, int x);
 int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
                        hw_px **pixels, int32_t **ends);
+int hw_maps_component_runs(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena, hw_run **runs,
+                           int32_t **run_ends, int32_t **ends);
 int hw_card_label(const hw_det *d, int y, int x);
 /* hw_card_of on the cards of the detection */
 int hw_det_card_of(const hw_det *d, double x, double y, double shrink);

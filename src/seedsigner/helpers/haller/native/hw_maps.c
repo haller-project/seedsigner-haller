@@ -205,8 +205,16 @@ static int32_t find(int32_t *parent, int32_t i)
     return i;
 }
 
-int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
-                       hw_px **pixels, int32_t **ends)
+/* the components of mask k: runs in raster order, the component of each run (renumbered among the kept ones, -1
+   for the others), the pixels of each kept component, all in scratch; the number of runs, -1 on failure */
+typedef struct {
+    run *runs;
+    int32_t *label;   /* component of each run, then its kept number (or -1) */
+    int32_t *size;    /* pixels of each kept component */
+    int kept;
+} comps;
+
+static int components_of(const hw_maps *m, int k, int least, hw_arena *scratch, comps *c)
 {
     const int h = m->mh, w = m->mw;
     /* runs in raster order */
@@ -260,32 +268,54 @@ int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw
         label[i] = label[r];
         size[label[i]] += runs[i].x1 - runs[i].x0 + 1;
     }
-    /* kept components (at least `least` pixels), renumbered; their pixels one after the other in raster order */
+    /* kept components (at least `least` pixels), renumbered in order */
     int32_t *kept = hw_take(scratch, (size_t)(count + 1) * sizeof(int32_t));
-    int32_t *at = hw_take(scratch, (size_t)(count + 1) * sizeof(int32_t));
-    if (!kept || !at)
+    if (!kept)
         return -1;
-    int nk = 0, total = 0;
-    for (int c = 0; c < count; c++) {
-        kept[c] = size[c] >= least ? nk++ : -1;
-        if (kept[c] >= 0)
-            at[c] = total, total += size[c];
+    int nk = 0;
+    for (int i = 0; i < count; i++) {
+        kept[i] = size[i] >= least ? nk : -1;
+        if (kept[i] >= 0)
+            size[nk++] = size[i];   /* nk <= i: the sizes of the kept ones moved down in order */
     }
+    for (int i = 0; i < nr; i++)
+        label[i] = kept[label[i]];
+    c->runs = runs;
+    c->label = label;
+    c->size = size;
+    c->kept = nk;
+    return nr;
+}
+
+int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena,
+                       hw_px **pixels, int32_t **ends)
+{
+    comps c;
+    const int nr = components_of(m, k, least, scratch, &c);
+    if (nr < 0)
+        return -1;
+    const int nk = c.kept;
+    /* their pixels one after the other in raster order */
+    int32_t *at = hw_take(scratch, (size_t)(nk + 1) * sizeof(int32_t));
+    if (!at)
+        return -1;
+    int total = 0;
+    for (int i = 0; i < nk; i++)
+        at[i] = total, total += c.size[i];
     hw_px *px = hw_take(out_arena, (size_t)(2 * total + 2) * sizeof(hw_px));
     int32_t *en = hw_take(out_arena, (size_t)(nk + 1) * sizeof(int32_t));
     if (!px || !en)
         return -1;
-    for (int c = 0; c < count; c++)
-        if (kept[c] >= 0)
-            en[kept[c]] = at[c] + size[c];
+    for (int i = 0; i < nk; i++)
+        en[i] = at[i] + c.size[i];
     for (int i = 0; i < nr; i++) {
-        const int c = label[i];
-        if (kept[c] < 0)
+        const int l = c.label[i];
+        if (l < 0)
             continue;
-        for (int x = runs[i].x0; x <= runs[i].x1; x++) {
-            px[2 * (size_t)at[c]] = runs[i].y;
-            px[2 * (size_t)at[c] + 1] = x;
-            at[c]++;
+        for (int x = c.runs[i].x0; x <= c.runs[i].x1; x++) {
+            px[2 * (size_t)at[l]] = c.runs[i].y;
+            px[2 * (size_t)at[l] + 1] = x;
+            at[l]++;
         }
     }
     *pixels = px;
@@ -293,8 +323,70 @@ int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw
     return nk;
 }
 
+int hw_maps_component_runs(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena, hw_run **runs,
+                           int32_t **run_ends, int32_t **ends)
+{
+    comps c;
+    const int nr = components_of(m, k, least, scratch, &c);
+    if (nr < 0)
+        return -1;
+    const int nk = c.kept;
+    /* runs of each kept component */
+    int32_t *at = hw_take(scratch, (size_t)(nk + 1) * sizeof(int32_t));
+    if (!at)
+        return -1;
+    memset(at, 0, (size_t)(nk + 1) * sizeof(int32_t));
+    int total = 0;
+    for (int i = 0; i < nr; i++)
+        if (c.label[i] >= 0)
+            at[c.label[i]]++, total++;
+    hw_run *out = hw_take(out_arena, (size_t)(total + 1) * sizeof(hw_run));
+    int32_t *re = hw_take(out_arena, (size_t)(nk + 1) * sizeof(int32_t));
+    int32_t *en = hw_take(out_arena, (size_t)(nk + 1) * sizeof(int32_t));
+    if (!out || !re || !en)
+        return -1;
+    int32_t r = 0, p = 0;
+    for (int i = 0; i < nk; i++) {
+        const int32_t n = at[i];
+        at[i] = r;
+        re[i] = r += n;
+        en[i] = p += c.size[i];
+    }
+    for (int i = 0; i < nr; i++) {
+        const int l = c.label[i];
+        if (l < 0)
+            continue;
+        hw_run *o = &out[at[l]++];
+        o->y = (int16_t)c.runs[i].y, o->x0 = (int16_t)c.runs[i].x0, o->x1 = (int16_t)c.runs[i].x1;
+    }
+    *runs = out;
+    *run_ends = re;
+    *ends = en;
+    return nk;
+}
+
 /* ---------- the card kernels of a detection ---------- */
 
+#ifdef HW_LEAN_SEARCH
+int hw_card_label(const hw_det *d, int y, int x)
+{
+    for (int k = 0; k < d->cards; k++) {
+        /* the last run of the card starting at or before (y, x) in raster order: runs in raster order, disjoint */
+        int lo = k ? d->card_ends[k - 1] : 0, hi = d->card_ends[k] - 1, at = -1;
+        while (lo <= hi) {
+            const int mid = lo + (hi - lo) / 2;
+            const hw_run *r = &d->card_runs[mid];
+            if (r->y < y || (r->y == y && r->x0 <= x))
+                at = mid, lo = mid + 1;
+            else
+                hi = mid - 1;
+        }
+        if (at >= 0 && d->card_runs[at].y == y && x <= d->card_runs[at].x1)
+            return k + 1;
+    }
+    return 0;
+}
+#else
 int hw_card_label(const hw_det *d, int y, int x)
 {
     const intptr_t key = (intptr_t)y * d->mw + x;
@@ -313,6 +405,7 @@ int hw_card_label(const hw_det *d, int y, int x)
     }
     return 0;
 }
+#endif
 
 /* a finite double within the range of int32 truncated toward zero; 0 with *ok = 0 beyond (or for a NaN) */
 static int py_int(double v, int *ok)

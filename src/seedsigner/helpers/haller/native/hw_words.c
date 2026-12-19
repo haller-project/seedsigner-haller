@@ -127,6 +127,17 @@ static int too_small(hw_ctx *ctx, const hw_det *d)
 /* the sides of the photo (indices of frame) touched by the card; returns their count */
 static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
 {
+#ifdef HW_LEAN_SEARCH
+    const hw_run *p = d->card_runs + (card ? d->card_ends[card - 1] : 0);
+    const int np = d->card_ends[card] - (card ? d->card_ends[card - 1] : 0);
+    intptr_t ymin = p[0].y, ymax = p[0].y, xmin = p[0].x0, xmax = p[0].x1;
+    for (int i = 1; i < np; i++) {
+        if (p[i].y < ymin) ymin = p[i].y;
+        if (p[i].y > ymax) ymax = p[i].y;
+        if (p[i].x0 < xmin) xmin = p[i].x0;
+        if (p[i].x1 > xmax) xmax = p[i].x1;
+    }
+#else
     const hw_px *p = d->card_pixels + 2 * (size_t)(card ? d->card_ends[card - 1] : 0);
     const int np = d->card_ends[card] - (card ? d->card_ends[card - 1] : 0);
     intptr_t ymin = p[0], ymax = p[0], xmin = p[1], xmax = p[1];
@@ -136,6 +147,7 @@ static int cut_sides(hw_ctx *ctx, const hw_det *d, int card, int *sides)
         if (p[2 * i + 1] < xmin) xmin = p[2 * i + 1];
         if (p[2 * i + 1] > xmax) xmax = p[2 * i + 1];
     }
+#endif
     /* the component of the card area holding this card kernel and no other */
     hw_arena a = hw_scratch(ctx);
     hw_px *px;

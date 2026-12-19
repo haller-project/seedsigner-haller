@@ -34,6 +34,18 @@ int hw_box_new(hw_ctx *ctx)
     return ctx->nboxes++;
 }
 
+#ifdef HW_LEAN_SEARCH
+/* the table cut back to its first n boxes: the slots of the others go back to the search part (the table grows
+   down from its end, so they lie right above the arena's free space) */
+void hw_boxes_back(hw_ctx *ctx, int n)
+{
+    if (n < 0 || n >= ctx->nboxes)
+        return;
+    ctx->search.left += (size_t)(ctx->nboxes - n) * sizeof(hw_obox);
+    ctx->nboxes = n;
+}
+#endif
+
 /* a copy of box id appended to the table, or -1 when the table is full */
 int hw_box_copy(hw_ctx *ctx, int id)
 {
@@ -378,7 +390,11 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #ifdef HW_STREAM_INPUT
     input_rows src;
     void *rs_work = hw_take(&a, hw_resample_stream_size(pw, ph, (int)w, (int)h, 0) + 8);
-    if (a.failed || hw_resample_stream_init(&src.rs, part, pw, ph, ctx->pw, (int)w, (int)h, 0, rs_work))
+    /* the double coefficients above it, given back once rounded (the detector's work takes their place) */
+    hw_arena rs_temp = a;
+    void *rs_doubles = hw_take(&rs_temp, hw_resample_stream_temp_size(pw, ph, (int)w, (int)h, 0) + 8);
+    if (a.failed || !rs_doubles
+        || hw_resample_stream_init(&src.rs, part, pw, ph, ctx->pw, (int)w, (int)h, 0, rs_work, rs_doubles))
         return HW_FAIL;
     uint8_t *line = hw_take(&a, (size_t)w);
     if (!line)
@@ -612,6 +628,7 @@ int hw_detections(hw_ctx *ctx, hw_det **out)
             d = closer;
         }
         ctx->det = d;
+        ctx->det_boxes = ctx->nboxes;
     }
     *out = ctx->det;
     return 0;

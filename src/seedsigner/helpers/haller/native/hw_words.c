@@ -1030,6 +1030,10 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         return HW_FAIL;
     if (!first->reassigned)
         return HW_FAIL;   /* a detector without reassigned channels (Haller-1) is not supported */
+#ifdef HW_LEAN_SEARCH
+    /* board: the box copies of an earlier search are read by that search only: their slots go back */
+    hw_boxes_back(ctx, ctx->det_boxes);
+#endif
     stage(ctx, "lines", -1, -1);
     hw_det *d = hw_take(&ctx->search, sizeof(hw_det));
     if (!d)

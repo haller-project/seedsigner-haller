@@ -177,6 +177,8 @@ typedef struct {
     int memo_bare;                /* 1: new memo entries keep no copy of their pixels (never found again) */
     hw_obox *boxes;               /* boxes of the search of the photo (read by HW_BOX) */
     int nboxes, box_capacity;
+    int det_boxes;                /* HW_LEAN_SEARCH: boxes of the table once the detection is made (the later ones are
+                                     copies made by a search, read by that search only) */
     const uint8_t *photo;         /* the photo read, gray, pw x ph */
     int pw, ph;
     hw_det *det;                  /* detections of the photo (NULL until made) */
@@ -556,6 +558,7 @@ typedef struct {
 /* boxes and detections (hw_search.c) */
 int hw_box_new(hw_ctx *ctx);
 int hw_box_copy(hw_ctx *ctx, int id);
+void hw_boxes_back(hw_ctx *ctx, int n);
 void hw_box_quad(const hw_obox *b, const double *margins, double *q);
 void hw_box_center(const hw_obox *b, double *x, double *y);
 hw_ids hw_ids_take(hw_ctx *ctx, int n);

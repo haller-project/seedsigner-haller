@@ -2559,18 +2559,25 @@ static void rs_hrow(const uint8_t *row, int ow, int kh, const int *bh, const int
 size_t hw_resample_stream_size(int w, int h, int ow, int oh, int filter)
 {
     const size_t kh = (size_t)rs_ksize(w, ow, filter), kv = (size_t)rs_ksize(h, oh, filter);
-    return (kh * ow + kv * oh) * (sizeof(double) + sizeof(int32_t)) + 2 * (size_t)(ow + oh) * sizeof(int)
-           + (size_t)ow * kv + 16;
+    return (kh * ow + kv * oh) * sizeof(int32_t) + 2 * (size_t)(ow + oh) * sizeof(int) + (size_t)ow * kv + 16;
+}
+
+size_t hw_resample_stream_temp_size(int w, int h, int ow, int oh, int filter)
+{
+    const size_t kh = (size_t)rs_ksize(w, ow, filter), kv = (size_t)rs_ksize(h, oh, filter);
+    return (kh * ow + kv * oh) * sizeof(double);
 }
 
 int hw_resample_stream_init(hw_resample_stream *st, const uint8_t *in, int w, int h, int stride, int ow, int oh,
-                            int filter, void *work)
+                            int filter, void *work, void *temp)
 {
-    if (w < 1 || h < 1 || ow < 1 || oh < 1 || stride < w || (filter != 0 && filter != 1) || !work)
+    if (w < 1 || h < 1 || ow < 1 || oh < 1 || stride < w || (filter != 0 && filter != 1) || !work || !temp)
         return -1;
     const int kh = rs_ksize(w, ow, filter), kv = rs_ksize(h, oh, filter);
-    double *kkh = work, *kkv = kkh + (size_t)kh * ow;
-    int32_t *ikh = (int32_t *)(kkv + (size_t)kv * oh), *ikv = ikh + (size_t)kh * ow;
+    /* the integer coefficients, bounds and ring in work; the double coefficients they are rounded from in temp,
+       not read after this call */
+    double *kkh = temp, *kkv = kkh + (size_t)kh * ow;
+    int32_t *ikh = work, *ikv = ikh + (size_t)kh * ow;
     int *bh = (int *)(ikv + (size_t)kv * oh), *bv = bh + 2 * ow;
     rs_coeffs(w, ow, filter, kh, kkh, ikh, bh);
     rs_coeffs(h, oh, filter, kv, kkv, ikv, bv);

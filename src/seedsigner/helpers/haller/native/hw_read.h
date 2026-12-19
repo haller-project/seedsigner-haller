@@ -216,6 +216,9 @@ typedef struct {
     int det_boxes;                /* HW_LEAN_SEARCH: boxes of the table once the detection is made (the later ones are
                                      copies made by a search, read by that search only) */
     const uint8_t *photo;         /* the photo read, gray, pw x ph */
+#ifdef HW_ROW_SOURCE
+    hw_rowsrc *rows;              /* NULL, or the rows of the photo read from this source (photo NULL) */
+#endif
     int pw, ph;
     hw_det *det;                  /* detections of the photo (NULL until made) */
     int fill;                     /* gray of the paper: median of the photo reduced 16 times */
@@ -270,6 +273,10 @@ int hw_ctx_init(hw_ctx *ctx, const hw_settings *s, const hw_engine *e, void *buf
                 size_t search_size, void *scratch, size_t scratch_size);
 void hw_ctx_clear(hw_ctx *ctx);
 int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph);
+#ifdef HW_ROW_SOURCE
+/* hw_ctx_photo for a photo given by a row source (src->w x src->h, kept by the caller during the reading) */
+int hw_ctx_rows(hw_ctx *ctx, hw_rowsrc *src);
+#endif
 /* The arenas of the context record in `marks` the highest end of what they hand out, from now on and for what they
    handed out already (after hw_ctx_init). */
 void hw_ctx_marks(hw_ctx *ctx, hw_marks *marks);

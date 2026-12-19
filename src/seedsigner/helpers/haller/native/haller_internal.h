@@ -36,6 +36,9 @@ struct haller_ctx {
        work of one call, of the copy of the photo and of the objects of the photo (one end for both: they follow
        each other); haller_wipe clears up to them */
     hw_marks marks;
+#ifdef HW_ROW_SOURCE
+    hw_rowsrc rowsrc;             /* the row source of the reading in course (haller_read_rows) */
+#endif
 };
 
 /* The analysis of the candidates kept in `r` (the words confirmed fixed, but the one at `free_position`, -1 for

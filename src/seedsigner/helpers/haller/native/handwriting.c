@@ -2582,6 +2582,10 @@ int hw_resample_stream_init(hw_resample_stream *st, const uint8_t *in, int w, in
     rs_coeffs(w, ow, filter, kh, kkh, ikh, bh);
     rs_coeffs(h, oh, filter, kv, kkv, ikv, bv);
     st->in = in;
+#ifdef HW_ROW_SOURCE
+    st->src = NULL;
+    st->x0 = st->y0 = 0;
+#endif
     st->w = w, st->h = h, st->stride = stride, st->ow = ow, st->oh = oh, st->kh = kh, st->kv = kv;
     st->ikh = ikh, st->ikv = ikv, st->bh = bh, st->bv = bv;
     st->ring = (uint8_t *)(bv + 2 * oh);
@@ -2602,9 +2606,15 @@ int hw_resample_stream_row(hw_resample_stream *st, int yy, uint8_t *out)
         const int y0 = st->bv[st->next * 2], n = st->bv[st->next * 2 + 1];
         if (n > kv || y0 < st->done - kv)
             return -1;
-        for (; st->done < y0 + n; st->done++)
-            rs_hrow(st->in + (size_t)st->done * st->stride, ow, st->kh, st->bh, st->ikh,
-                    st->ring + (size_t)(st->done % kv) * ow);
+        for (; st->done < y0 + n; st->done++) {
+#ifdef HW_ROW_SOURCE
+            const uint8_t *row = st->src ? hw_rowsrc_row(st->src, st->y0 + st->done) + st->x0
+                                         : st->in + (size_t)st->done * st->stride;
+#else
+            const uint8_t *row = st->in + (size_t)st->done * st->stride;
+#endif
+            rs_hrow(row, ow, st->kh, st->bh, st->ikh, st->ring + (size_t)(st->done % kv) * ow);
+        }
     }
     const int ymin = st->bv[yy * 2], ymax = st->bv[yy * 2 + 1];
     const int32_t *k = &st->ikv[(size_t)yy * kv];
@@ -2697,3 +2707,87 @@ int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, v
     }
     return 0;
 }
+
+#ifdef HW_ROW_SOURCE
+/* ---------- row source of the photo ---------- */
+
+int hw_rowsrc_init(hw_rowsrc *s, int (*fn)(void *, int, int, uint8_t *), void *user, int w, int h, uint8_t *band,
+                   size_t band_size)
+{
+    memset(s, 0, sizeof *s);
+    if (!fn || !band || w < 1 || h < 1)
+        return -1;
+    const size_t rows = band_size / (size_t)w / HW_ROW_ALIGN * HW_ROW_ALIGN;
+    if (rows < HW_ROW_ALIGN)
+        return -1;
+    s->fn = fn;
+    s->user = user;
+    s->band = band;
+    s->w = w;
+    s->h = h;
+    s->rows = rows > (size_t)h + HW_ROW_ALIGN ? h + HW_ROW_ALIGN : (int)rows;
+    return 0;
+}
+
+/* the band filled from row `start` (a multiple of HW_ROW_ALIGN) */
+static void rowsrc_fetch(hw_rowsrc *s, int start)
+{
+    const int end = start + s->rows < s->h ? start + s->rows : s->h;
+    s->calls++;
+    s->fetched += end - start;
+    if (s->fn(s->user, start, end, s->band)) {
+        s->failed = 1;
+        s->b0 = s->b1 = 0;
+        memset(s->band, 0, (size_t)s->w);
+        return;
+    }
+    s->b0 = start;
+    s->b1 = end;
+}
+
+const uint8_t *hw_rowsrc_miss(hw_rowsrc *s, int y)
+{
+    if (s->failed || y < 0 || y >= s->h) {
+        if (!s->failed) {
+            s->failed = 1;
+            s->b0 = s->b1 = 0;
+            memset(s->band, 0, (size_t)s->w);
+        }
+        return s->band;
+    }
+    int start;
+    if (y == s->b1) {
+        start = y - y % HW_ROW_ALIGN;   /* read in order: the rows that follow */
+    } else {
+        /* read out of order (a crop): the row in the middle of the band */
+        start = y - s->rows / 2;
+        if (start > s->h - s->rows)
+            start = s->h - s->rows;
+        if (start < 0)
+            start = 0;
+        start -= start % HW_ROW_ALIGN;
+        if (y >= start + s->rows)
+            start = y - y % HW_ROW_ALIGN;
+    }
+    rowsrc_fetch(s, start);
+    if (s->failed)
+        return s->band;
+    return s->band + (size_t)(y - s->b0) * s->w;
+}
+
+void hw_rowsrc_want(hw_rowsrc *s, int y0, int y1)
+{
+    if (s->failed)
+        return;
+    if (y0 < 0)
+        y0 = 0;
+    if (y1 > s->h - 1)
+        y1 = s->h - 1;
+    if (y0 > y1 || (y0 >= s->b0 && y1 < s->b1))
+        return;
+    const int start = y0 - y0 % HW_ROW_ALIGN;
+    if (y1 - start + 1 > s->rows)
+        return;
+    rowsrc_fetch(s, start);
+}
+#endif

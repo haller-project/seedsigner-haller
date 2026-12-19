@@ -12,6 +12,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef HW_ROW_SOURCE
+#include "handwriting.h"   /* hw_rowsrc */
+#endif
 
 /* one coordinate of a pixel list ((y, x) pairs of the connected components): intptr_t as numpy's indices, int16_t in
    board builds (HW_LEAN_SEARCH: 4 B per pixel instead of 16; the maps are far smaller than 32,768 pixels a side) */
@@ -285,6 +288,14 @@ int hw_rectified_crop_reduced(const uint8_t *photo, int w, int h, int factor, co
  */
 void hw_follow_strokes(const uint8_t *inked, const uint8_t *dark, int n, int first, int last, double gap, int *out);
 int hw_reduced_median(const uint8_t *photo, int w, int h, int factor, uint8_t *work);
+#ifdef HW_ROW_SOURCE
+/* HW_ROW_SOURCE: hw_rectified_crop, hw_rectified_crop_reduced (no cache) and hw_reduced_median on the photo of a row
+   source (handwriting.h), the same bytes; the crops return 3 and the median -1 when the source failed */
+int hw_rectified_crop_src(hw_rowsrc *src, const double *quad, int fill, int capacity, uint8_t *out, int *size);
+int hw_rectified_crop_reduced_src(hw_rowsrc *src, int factor, const double *quad, int fill, int capacity,
+                                  uint8_t *out, int *size);
+int hw_reduced_median_src(hw_rowsrc *src, int factor, uint8_t *work);
+#endif
 
 /*
  * Probabilities of `count` fingerprints (fps: count x L digit values 0..15) for a line: from the log-likelihood of

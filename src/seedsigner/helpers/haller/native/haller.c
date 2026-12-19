@@ -6,6 +6,9 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime: the pace of the progress, display only */
 #endif
 #include "haller.h"
+#if defined(HW_ROW_SOURCE) && defined(HW_TEST_ROWS)
+#include <stdlib.h>   /* the band of the bench builds */
+#endif
 #ifdef HW_MEMORY_STATS
 #include <stdio.h>
 #include <unistd.h>
@@ -950,7 +953,10 @@ static int finish(haller_ctx *c, haller_result *r)
 /* ---------- haller_read ---------- */
 
 /* the context of the reading of `rows` (contiguous rows), its progress started */
-static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int height, size_t copy,
+#ifndef HW_ROW_SOURCE
+typedef struct hw_rowsrc_none hw_rowsrc;   /* no row source in this build */
+#endif
+static int start_reading(haller_ctx *ctx, const uint8_t *rows, hw_rowsrc *src, int width, int height, size_t copy,
                          haller_progress_fn progress, void *user)
 {
     uint8_t *memo = memo_start(ctx), *scratch = scratch_start(ctx), *search = photo_start(ctx) + copy;
@@ -973,8 +979,14 @@ static int start_reading(haller_ctx *ctx, const uint8_t *rows, int width, int he
     stat_hw = &ctx->hw;
 #endif
     hw_ctx_marks(&ctx->hw, m);
+#ifdef HW_ROW_SOURCE
+    if (src ? hw_ctx_rows(&ctx->hw, src) : hw_ctx_photo(&ctx->hw, rows, width, height))
+        return HALLER_ERR_MEMORY;
+#else
+    (void)src;
     if (hw_ctx_photo(&ctx->hw, rows, width, height))
         return HALLER_ERR_MEMORY;
+#endif
     ctx->hw.fingerprint = ctx->fingerprint;
     ctx->hw.fingerprint_user = ctx->fingerprint_user;
     ctx->fn = progress;
@@ -1058,6 +1070,25 @@ static void lines_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
 }
 
 /* haller_read (words_only 0) and haller_read_words (words_only: the number of words) */
+static int read_prepared(haller_ctx *ctx, const uint8_t *rows, hw_rowsrc *src, int width, int height, size_t copy,
+                         int words_only, haller_progress_fn progress, void *user, haller_result *result);
+
+#ifdef HW_ROW_SOURCE
+static int read_rows(haller_ctx *ctx, haller_rows_fn fn, void *rows_user, int width, int height, uint8_t *band,
+                     size_t band_size, int words_only, haller_progress_fn progress, void *user, haller_result *result);
+#ifdef HW_TEST_ROWS
+/* bench builds (HW_TEST_ROWS=N): haller_read reads a photo of contiguous rows through the row source, its rows served
+   from the photo, in a band of N rows */
+typedef struct { const uint8_t *gray; int width; } test_rows;
+static int test_rows_fn(void *user, int y0, int y1, uint8_t *out)
+{
+    const test_rows *t = user;
+    memcpy(out, t->gray + (size_t)y0 * t->width, (size_t)(y1 - y0) * t->width);
+    return 0;
+}
+#endif
+#endif
+
 static int read_photo(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, int words_only,
                       haller_progress_fn progress, void *user, haller_result *result)
 {
@@ -1066,6 +1097,20 @@ static int read_photo(haller_ctx *ctx, const uint8_t *gray, int width, int heigh
     if (!ctx || !gray || !result || width < 8 || height < 8 || width > HALLER_MAX_SIDE || height > HALLER_MAX_SIDE
         || stride < width || (!words_only && !ctx->fingerprint))
         return HALLER_ERR_ARGUMENT;
+#if defined(HW_ROW_SOURCE) && defined(HW_TEST_ROWS)
+    if (stride == width && ctx && gray && result) {
+        static uint8_t *band;
+        static size_t band_size;
+        const size_t need = (size_t)(HW_TEST_ROWS) * width;
+        if (need > band_size) {
+            free(band);
+            band = malloc(need);
+            band_size = band ? need : 0;
+        }
+        test_rows t = {gray, width};
+        return read_rows(ctx, test_rows_fn, &t, width, height, band, band_size, words_only, progress, user, result);
+    }
+#endif
     const size_t pixels = (size_t)width * height;
     const size_t copy = stride != width ? ALIGN(pixels) : 0;   /* a copy of a photo whose rows are not contiguous */
     if (ctx->parts && copy)
@@ -1079,7 +1124,14 @@ static int read_photo(haller_ctx *ctx, const uint8_t *gray, int width, int heigh
             memcpy(photo + (size_t)y * width, gray + (size_t)y * stride, (size_t)width);
         rows = photo;
     }
-    if (start_reading(ctx, rows, width, height, copy, progress, user))
+    return read_prepared(ctx, rows, NULL, width, height, copy, words_only, progress, user, result);
+}
+
+/* the reading of the photo given by its contiguous rows or by a row source (src) */
+static int read_prepared(haller_ctx *ctx, const uint8_t *rows, hw_rowsrc *src, int width, int height, size_t copy,
+                         int words_only, haller_progress_fn progress, void *user, haller_result *result)
+{
+    if (start_reading(ctx, rows, src, width, height, copy, progress, user))
         return HALLER_ERR_MEMORY;
     ctx->hw.words_only = words_only;
     hw_seed_reading s;
@@ -1110,6 +1162,53 @@ static int read_photo(haller_ctx *ctx, const uint8_t *gray, int width, int heigh
     report(ctx);
     return done;
 }
+
+#ifdef HW_ROW_SOURCE
+static int read_rows(haller_ctx *ctx, haller_rows_fn fn, void *rows_user, int width, int height, uint8_t *band,
+                     size_t band_size, int words_only, haller_progress_fn progress, void *user, haller_result *result)
+{
+    if (result)
+        memset(result, 0, sizeof *result);
+    if (!ctx || !fn || !band || !result || width < 8 || height < 8 || width > HALLER_MAX_SIDE
+        || height > HALLER_MAX_SIDE || (!words_only && !ctx->fingerprint))
+        return HALLER_ERR_ARGUMENT;
+    if (!ctx->parts && ctx->size < MEMO_BYTES + SCRATCH_BYTES + SEARCH_BYTES + SEARCH_PER_PIXEL * (size_t)width * height)
+        return HALLER_ERR_MEMORY;
+    if (hw_rowsrc_init(&ctx->rowsrc, fn, rows_user, width, height, band, band_size))
+        return HALLER_ERR_MEMORY;
+    int done = read_prepared(ctx, NULL, &ctx->rowsrc, width, height, 0, words_only, progress, user, result);
+    if (ctx->rowsrc.failed) {   /* the source failed: whatever the reading made of zeros is dropped */
+        memset(result, 0, sizeof *result);
+        done = HALLER_ERR_HOST;
+    }
+#ifdef HW_MEMORY_STATS
+    /* bench builds: the rows asked of the source and its calls */
+    fprintf(stderr, "ROWSRC %ld %ld\n", ctx->rowsrc.fetched, ctx->rowsrc.calls);
+#endif
+    hw_wipe(band, band_size);   /* rows of the photo */
+    memset(&ctx->rowsrc, 0, sizeof ctx->rowsrc);
+    ctx->hw.rows = NULL;
+    return done;
+}
+
+int haller_read_rows(haller_ctx *ctx, haller_rows_fn rows, void *rows_user, int width, int height, uint8_t *band,
+                     size_t band_size, haller_progress_fn progress, void *user, haller_result *result)
+{
+    return read_rows(ctx, rows, rows_user, width, height, band, band_size, 0, progress, user, result);
+}
+
+int haller_read_words_rows(haller_ctx *ctx, haller_rows_fn rows, void *rows_user, int width, int height, int count,
+                           uint8_t *band, size_t band_size, haller_progress_fn progress, void *user,
+                           haller_result *result)
+{
+    if (!words_only_count(count)) {
+        if (result)
+            memset(result, 0, sizeof *result);
+        return HALLER_ERR_ARGUMENT;
+    }
+    return read_rows(ctx, rows, rows_user, width, height, band, band_size, count, progress, user, result);
+}
+#endif
 
 int haller_read(haller_ctx *ctx, const uint8_t *gray, int width, int height, int stride, haller_progress_fn progress,
                 void *user, haller_result *result)

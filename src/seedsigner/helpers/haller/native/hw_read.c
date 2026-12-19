@@ -144,6 +144,9 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->search = hw_arena_of(ctx->search_base, ctx->search_size);
     ctx->search.high = ctx->marks ? &ctx->marks->search : NULL;
     ctx->photo = photo;
+#ifdef HW_ROW_SOURCE
+    ctx->rows = NULL;
+#endif
     ctx->pw = pw;
     ctx->ph = ph;
     ctx->det = NULL;
@@ -176,6 +179,16 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     return ctx->boxes ? 0 : -1;
 #endif
 }
+
+#ifdef HW_ROW_SOURCE
+int hw_ctx_rows(hw_ctx *ctx, hw_rowsrc *src)
+{
+    if (!src || hw_ctx_photo(ctx, NULL, src->w, src->h))
+        return -1;
+    ctx->rows = src;
+    return 0;
+}
+#endif
 
 void hw_ctx_clear(hw_ctx *ctx)
 {

@@ -291,6 +291,40 @@ int hw_order_pair(const void *a, int is_double, int n, int k, double *out, void 
 size_t hw_resample_work_size(int w, int h, int ow, int oh, int filter);
 int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, void *work, uint8_t *out);
 
+#ifdef HW_ROW_SOURCE
+/*
+ * Row source of the photo (HW_ROW_SOURCE, device builds): the photo is not held whole; `fn` writes rows y0..y1-1
+ * (w bytes each, contiguous) into `out` and returns 0, or nonzero on failure (e.g. a JPEG decoded by rows). The rows
+ * are kept in a band of the caller (`rows` rows of w bytes, a multiple of HW_ROW_ALIGN); a row outside the band is
+ * fetched with the rows around it, asked by groups of HW_ROW_ALIGN rows from a multiple of HW_ROW_ALIGN (the MCU rows
+ * of a JPEG). hw_rowsrc_row returns the row y (valid until the next call); after a failure of `fn` every row reads as
+ * zeros and `failed` stays set: the caller checks it after each operation. `fetched` counts the rows asked of `fn`.
+ */
+#define HW_ROW_ALIGN 16
+typedef struct {
+    int (*fn)(void *user, int y0, int y1, uint8_t *out);
+    void *user;
+    uint8_t *band;
+    int w, h, rows;               /* the photo w x h, the band holds `rows` rows */
+    int b0, b1;                   /* rows held: [b0, b1) */
+    int failed;
+    long fetched, calls;          /* rows asked of fn, calls of fn */
+} hw_rowsrc;
+/* the source on `band` (band_size bytes: rows of w bytes, rounded down to a multiple of HW_ROW_ALIGN, at least
+   HW_ROW_ALIGN); 0, or -1 when the band is too small */
+int hw_rowsrc_init(hw_rowsrc *s, int (*fn)(void *, int, int, uint8_t *), void *user, int w, int h, uint8_t *band,
+                   size_t band_size);
+const uint8_t *hw_rowsrc_miss(hw_rowsrc *s, int y);
+static inline const uint8_t *hw_rowsrc_row(hw_rowsrc *s, int y)
+{
+    if (y >= s->b0 && y < s->b1)
+        return s->band + (size_t)(y - s->b0) * s->w;
+    return hw_rowsrc_miss(s, y);
+}
+/* the rows [y0, y1] about to be read (a crop): fetched together when they fit in the band and are not all held */
+void hw_rowsrc_want(hw_rowsrc *s, int y0, int y1);
+#endif
+
 #ifdef HW_LEAN_RESAMPLE
 /*
  * The same resampling, one output row at a time (board: the detector input made from the photo as the network asks
@@ -301,6 +335,10 @@ int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, v
  */
 typedef struct {
     const uint8_t *in;
+#ifdef HW_ROW_SOURCE
+    hw_rowsrc *src;               /* NULL, or the rows of the input read from it (rows y0.., columns x0..) */
+    int x0, y0;
+#endif
     int w, h, stride, ow, oh, kh, kv, next, done;
     const int32_t *ikh, *ikv;
     const int *bh, *bv;

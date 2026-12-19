@@ -1146,6 +1146,13 @@ int hw_find_words(hw_ctx *ctx, int crossed, int merged, hw_layout *out, hw_not_f
         uint8_t *work = hw_take(&a, (size_t)((ctx->pw - 1) / 16 + 1) * ((ctx->ph - 1) / 16 + 1));
         if (!work)
             return HW_FAIL;
+#ifdef HW_ROW_SOURCE
+        if (ctx->rows) {
+            ctx->fill = hw_reduced_median_src(ctx->rows, 16, work);
+            if (ctx->fill < 0)
+                return HW_FAIL;
+        } else
+#endif
         ctx->fill = hw_reduced_median(ctx->photo, ctx->pw, ctx->ph, 16, work);
     }
     arranged *ar = hw_take(&ctx->search, sizeof(arranged));

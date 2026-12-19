@@ -448,6 +448,9 @@ static int median_of_counts(const size_t *count, size_t n)
     return (int)(((double)lo + (double)hi) / 2.0);
 }
 
+#if defined(HW_ROW_SOURCE) && !defined(HW_STREAM_INPUT)
+#error "HW_ROW_SOURCE needs HW_STREAM_INPUT (the detector input read row by row)"
+#endif
 #ifdef HW_STREAM_INPUT
 #if !defined(HW_LEAN_RESAMPLE) || !defined(HW_DETECTOR_ORIENT)
 #error "HW_STREAM_INPUT needs HW_LEAN_RESAMPLE and HW_DETECTOR_ORIENT"
@@ -619,7 +622,12 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #ifdef HW_STREAM_INPUT
     /* board: the input of the detector made row by row from the photo as the network asks for it (the region read in
        place, no copy, no resampled picture, no canvas) */
+#ifdef HW_ROW_SOURCE
+    /* or from the row source (HW_ROW_SOURCE: the rows of the region asked of it in order) */
+    const uint8_t *part = ctx->rows ? NULL : ctx->photo + (size_t)y0 * ctx->pw + x0;
+#else
     const uint8_t *part = ctx->photo + (size_t)y0 * ctx->pw + x0;
+#endif
 #else
     /* the photo itself, or a copy of its region (in the objects of the photo: it may be larger than the scratch) */
     const uint8_t *part = ctx->photo;
@@ -660,6 +668,13 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     if (a.failed || !rs_doubles
         || hw_resample_stream_init(&src.rs, part, pw, ph, ctx->pw, (int)w, (int)h, 0, rs_work, rs_doubles))
         return HW_FAIL;
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows) {
+        src.rs.src = ctx->rows;
+        src.rs.x0 = x0;
+        src.rs.y0 = y0;
+    }
+#endif
     uint8_t *line = hw_take(&a, (size_t)w);
     if (!line)
         return HW_FAIL;
@@ -671,6 +686,10 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         for (int x = 0; x < w; x++)
             count[line[x]]++;
     }
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows && ctx->rows->failed)
+        return HW_FAIL;
+#endif
     const int fill = median_of_counts(count, (size_t)w * h);
     const int ox = (width - (int)w) / 2, oy = (height - (int)h) / 2;
     src.w = (int)w, src.h = (int)h, src.ox = ox, src.oy = oy, src.width = width, src.fill = fill;
@@ -747,6 +766,10 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     if (!maps || !nwork)
         return HW_FAIL;
     if (!hw8_bench_detector_maps_rows(input_row, &src, height, width, maps))
+        return HW_FAIL;
+#endif
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows && ctx->rows->failed)
         return HW_FAIL;
 #endif
 #else
@@ -1234,6 +1257,12 @@ static int crop_reduced_in(hw_ctx *ctx, hw_arena *a, int factor, const double *q
     if (!px)
         return HW_FAIL;
     int size[2], done;
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows) {
+        done = factor == 1 ? hw_rectified_crop_src(ctx->rows, quad, fill, w * h, px, size)
+                           : hw_rectified_crop_reduced_src(ctx->rows, factor, quad, fill, w * h, px, size);
+    } else
+#endif
     if (factor == 1) {
         done = hw_rectified_crop(ctx->photo, ctx->pw, ctx->ph, quad, fill, w * h, px, size);
     } else {

@@ -2514,15 +2514,47 @@ static uint8_t reduce_pixel(const uint8_t *in, int w, int h, int n, int x, int y
     return (uint8_t)(((ss + (uint32_t)(scale / 2)) * reduce_multiplier(scale)) >> 24);
 }
 
+#ifdef HW_ROW_SOURCE
+/* the same from the rows of a row source */
+static uint8_t reduce_pixel_src(hw_rowsrc *src, int w, int h, int n, int x, int y)
+{
+    const int nx = w / n, ny = h / n, x0 = x * n, y0 = y * n;
+    const int x1 = x < nx ? x0 + n : w, y1 = y < ny ? y0 + n : h;
+    uint32_t ss = 0;
+    for (int yy = y0; yy < y1; yy++) {
+        const uint8_t *row = hw_rowsrc_row(src, yy);
+        for (int xx = x0; xx < x1; xx++)
+            ss += row[xx];
+    }
+    if (x < nx && y < ny) {
+        const uint32_t amend = (uint32_t)(n * n / 2);
+        if (n == 2)
+            return (uint8_t)((ss + amend) >> 2);
+        if (n == 4)
+            return (uint8_t)((ss + amend) >> 4);
+        return (uint8_t)(((ss + amend) * reduce_multiplier(n * n)) >> 24);
+    }
+    const int scale = (x1 - x0) * (y1 - y0);
+    return (uint8_t)(((ss + (uint32_t)(scale / 2)) * reduce_multiplier(scale)) >> 24);
+}
+#endif
+
 struct lazy_reduced {
     const uint8_t *in;
     int w, h, n, rw;
     uint8_t *cache, *known;
+#ifdef HW_ROW_SOURCE
+    hw_rowsrc *src;               /* NULL, or the rows of the photo read from it (no cache) */
+#endif
 };
 typedef struct lazy_reduced lazy_reduced;
 
 static inline uint8_t lazy_at(const lazy_reduced *s, int x, int y)
 {
+#ifdef HW_ROW_SOURCE
+    if (s->src)
+        return reduce_pixel_src(s->src, s->w, s->h, s->n, x, y);
+#endif
     if (!s->cache)   /* no cache (board): the same pixel computed again */
         return reduce_pixel(s->in, s->w, s->h, s->n, x, y);
     const size_t i = (size_t)y * s->rw + x;
@@ -2602,7 +2634,11 @@ int hw_rectified_crop_reduced(const uint8_t *photo, int w, int h, int factor, co
     double a[8];
     if (hw_homography(quad, dst, a))
         return 1;
+#ifdef HW_ROW_SOURCE
+    const lazy_reduced s = {photo, w, h, factor, (w - 1) / factor + 1, cache, known, NULL};
+#else
     const lazy_reduced s = {photo, w, h, factor, (w - 1) / factor + 1, cache, known};
+#endif
     transform_lazy(&s, (w - 1) / factor + 1, (h - 1) / factor + 1, a, cw, ch, fill, out);
     return 0;
 }
@@ -2655,6 +2691,116 @@ int hw_reduced_median(const uint8_t *photo, int w, int h, int factor, uint8_t *w
         return histogram_rank(count, n / 2);
     return (histogram_rank(count, n / 2 - 1) + histogram_rank(count, n / 2)) / 2;
 }
+
+#ifdef HW_ROW_SOURCE
+#ifdef HW_FLOAT_CROP
+#error "HW_ROW_SOURCE: crops in double only (no HW_FLOAT_CROP)"
+#endif
+/* the rows [floor(min) - 1, ceil(max) + 1] of the y coordinates of a quad (times factor), about to be read */
+static void want_quad(hw_rowsrc *src, const double *quad, int factor)
+{
+    double lo = quad[1], hi = quad[1];
+    for (int j = 1; j < 4; j++) {
+        if (quad[2 * j + 1] < lo)
+            lo = quad[2 * j + 1];
+        if (quad[2 * j + 1] > hi)
+            hi = quad[2 * j + 1];
+    }
+    if (!(lo >= -1e6 && hi <= 1e6))
+        return;
+    hw_rowsrc_want(src, ((int)lo - 1) * factor, ((int)hi + 2) * factor - 1);
+}
+
+int hw_rectified_crop_src(hw_rowsrc *src, const double *quad, int fill, int capacity, uint8_t *out, int *size)
+{
+    const int w = src->w, h = src->h;
+    int cw, ch;
+    hw_crop_size(quad, &cw, &ch);
+    size[0] = cw;
+    size[1] = ch;
+    if ((long long)cw * ch > capacity)
+        return 2;
+    const double dst[8] = {0, 0, cw, 0, cw, ch, 0, ch};
+    double a[8];
+    if (hw_homography(quad, dst, a))
+        return 1;
+    want_quad(src, quad, 1);
+    /* transform_part on rows read from the source, one after the other (one core: the band is shared) */
+    const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
+    for (int y = 0; y < ch; y++) {
+        const double yi = y + 0.5, a1y = a1 * yi, a4y = a4 * yi, a7y = a7 * yi;
+        double xi = 0.5;
+        for (int x = 0; x < cw; x++, xi += 1.0) {
+            const double d = a6 * xi + a7y + 1;
+            double xin = (a0 * xi + a1y + a2) / d;
+            double yin = (a3 * xi + a4y + a5) / d;
+            uint8_t *o = out + (size_t)y * cw + x;
+            if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
+                *o = (uint8_t)fill;
+                continue;
+            }
+            xin -= 0.5;
+            yin -= 0.5;
+            const int xx = floor_pil(xin), yy = floor_pil(yin);
+            const double dx = xin - xx, dy = yin - yy;
+            const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
+            const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
+            const uint8_t *row = hw_rowsrc_row(src, yc);
+            double v1 = row[x0] + (row[x1] - row[x0]) * dx, v2;
+            if (yy + 1 >= 0 && yy + 1 < h) {
+                row = hw_rowsrc_row(src, yy + 1);
+                v2 = row[x0] + (row[x1] - row[x0]) * dx;
+            } else
+                v2 = v1;
+            v1 = v1 + (v2 - v1) * dy;
+            *o = (uint8_t)v1;
+        }
+    }
+    return src->failed ? 3 : 0;
+}
+
+int hw_rectified_crop_reduced_src(hw_rowsrc *src, int factor, const double *quad, int fill, int capacity,
+                                  uint8_t *out, int *size)
+{
+    const int w = src->w, h = src->h;
+    if (factor < 1)
+        return 3;
+    int cw, ch;
+    hw_crop_size(quad, &cw, &ch);
+    size[0] = cw;
+    size[1] = ch;
+    if ((long long)cw * ch > capacity)
+        return 2;
+    const double dst[8] = {0, 0, cw, 0, cw, ch, 0, ch};
+    double a[8];
+    if (hw_homography(quad, dst, a))
+        return 1;
+    want_quad(src, quad, factor);
+    lazy_reduced s = {NULL, w, h, factor, (w - 1) / factor + 1, NULL, NULL, src};
+    transform_lazy(&s, (w - 1) / factor + 1, (h - 1) / factor + 1, a, cw, ch, fill, out);
+    return src->failed ? 3 : 0;
+}
+
+int hw_reduced_median_src(hw_rowsrc *src, int factor, uint8_t *work)
+{
+    const int w = src->w, h = src->h;
+    if (factor < 1)
+        return -1;
+    const int rw = (w - 1) / factor + 1, rh = (h - 1) / factor + 1;
+    const size_t n = (size_t)rw * rh;
+    for (int y = 0; y < rh; y++)
+        for (int x = 0; x < rw; x++)
+            work[(size_t)y * rw + x] = reduce_pixel_src(src, w, h, factor, x, y);
+    if (src->failed)
+        return -1;
+    size_t count[256] = {0};
+    for (size_t i = 0; i < n; i++)
+        count[work[i]]++;
+    if (n % 2)
+        return histogram_rank(count, n / 2);
+    return (histogram_rank(count, n / 2 - 1) + histogram_rank(count, n / 2)) / 2;
+}
+#endif
 
 
 /* ---------- probabilities of the fingerprints of a line ---------- */

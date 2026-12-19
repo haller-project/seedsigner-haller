@@ -699,7 +699,7 @@ static void keep_fpcheck(keeper *K, hw_fp_check *c)
 {
     if (!keep_first(K, c, K_FPCHECK))
         return;
-    keep_span_of(K, c, sizeof *c);
+    keep_span_of(K, c, HW_FP_CHECK_SIZE(c->n));
     for (int i = 0; i < c->n; i++) {
         keep_memo(K, c->readings[i].memo);
         KEEP_FIX(c->readings[i].memo);

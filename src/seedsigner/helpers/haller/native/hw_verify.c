@@ -333,11 +333,11 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
             return HW_FAIL;
         nc += m;
     }
-    hw_fp_check *c = hw_take(&ctx->search, sizeof(hw_fp_check));
+    hw_fp_check *c = hw_take(&ctx->search, HW_FP_CHECK_SIZE(nc));
     hw_line_key *key = hw_take(&ctx->search, sizeof(hw_line_key));
     if (!c || !key)
         return HW_FAIL;
-    memset(c, 0, sizeof *c);
+    memset(c, 0, HW_FP_CHECK_SIZE(nc));
     key->n = nc;
     for (int i = 0; i < nc; i++) {
         key->w[i] = crops[i].w, key->h[i] = crops[i].h, key->pixels[i] = crops[i].pixels;

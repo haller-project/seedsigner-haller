@@ -520,6 +520,20 @@ typedef struct {
 enum { HW_FP_UNCHECKED = 0, HW_FP_VERIFIED = 1, HW_FP_MISMATCH = 2 };
 
 /* the fingerprint read on the line (readings of its crops) and its check against the seeds */
+#ifdef HW_LEAN_SEARCH
+/* board: the readings last, the check taken with room for the crops of its lines only (HW_FP_CHECK_SIZE) and kept
+   with its n readings only */
+typedef struct hw_fp_check {
+    int n;
+    double digits[8 * 16];
+    char text[9];
+    int status, checked, rank;
+    double match_probability;
+    char matched[9];
+    hw_fp_reading readings[HW_FP_READINGS];
+} hw_fp_check;
+#define HW_FP_CHECK_SIZE(k) (offsetof(hw_fp_check, readings) + (size_t)(k) * sizeof(hw_fp_reading))
+#else
 typedef struct hw_fp_check {
     int n;
     hw_fp_reading readings[HW_FP_READINGS];
@@ -529,6 +543,8 @@ typedef struct hw_fp_check {
     double match_probability;
     char matched[9];
 } hw_fp_check;
+#define HW_FP_CHECK_SIZE(k) sizeof(hw_fp_check)
+#endif
 
 /* a line in the budget: the sizes and bytes of its crops */
 typedef struct {

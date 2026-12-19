@@ -419,6 +419,80 @@ static int input_row(void *ctx, int pass, int y, int n, uint8_t *dst)
 }
 #endif
 
+#ifdef HW_LEAN_SEARCH
+/* board: after the decoding, the objects of the detection that the search reads are moved down to the start of its
+   map store, the rest given back: the store's struct, its link map and its card and written masks, the box lists,
+   the card kernels' runs, ends and centers. The word, number and line kernels, the other masks, the value lists and
+   their row starts are read by the decoding only (the test of words too small, which reads the heights, is made
+   before). Nothing is moved if an object is not where expected. */
+typedef struct {
+    void **at;      /* the field holding the object's address */
+    size_t bytes;
+} det_object;
+
+static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
+{
+    d->too_small = hw_det_too_small(ctx, d);
+    uint8_t *base = (uint8_t *)m, *top = ctx->search.next;
+    det_object o[9 + HW_LINE_ROLES];
+    int n = 0;
+#define DET_OBJECT(field, size) (o[n].at = (void **)&(field), o[n++].bytes = (size))
+    const int runs = d->cards ? d->card_ends[d->cards - 1] : 0;
+    DET_OBJECT(d->maps, sizeof(hw_maps));
+    DET_OBJECT(m->link, (size_t)m->mh * m->mw * sizeof(hw_link_t));
+    DET_OBJECT(m->mask, 2 * (size_t)m->mh * m->wpr * sizeof(uint32_t));
+    DET_OBJECT(d->words.id, (size_t)(d->words.n > 0 ? d->words.n : 1) * sizeof(int32_t));
+    DET_OBJECT(d->numbers.id, (size_t)(d->numbers.n > 0 ? d->numbers.n : 1) * sizeof(int32_t));
+    DET_OBJECT(d->set_aside.id, sizeof(int32_t));
+    for (int r = 0; r < HW_LINE_ROLES; r++)
+        DET_OBJECT(d->lines[r].id, (size_t)(d->lines[r].n > 0 ? d->lines[r].n : 1) * sizeof(int32_t));
+    DET_OBJECT(d->card_runs, (size_t)(runs + 1) * sizeof(hw_run));
+    DET_OBJECT(d->card_ends, (size_t)(d->cards + 1) * sizeof(int32_t));
+    DET_OBJECT(d->card_centers, (size_t)(2 * d->cards + 1) * sizeof(double));
+#undef DET_OBJECT
+    /* by address; each inside [base, top) and apart from the others, else nothing is moved */
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && (uint8_t *)*o[j - 1].at > (uint8_t *)*o[j].at; j--) {
+            const det_object t = o[j];
+            o[j] = o[j - 1];
+            o[j - 1] = t;
+        }
+    for (int i = 0; i < n; i++) {
+        const uint8_t *p = *o[i].at;
+        if (p < base || p + o[i].bytes > top || (i + 1 < n && p + o[i].bytes > (uint8_t *)*o[i + 1].at))
+            return 0;
+    }
+    if ((uint8_t *)*o[0].at != base)
+        return 0;
+    hw_maps_keep_masks(m);   /* before the moves: the masks kept go to the start of `mask` */
+    uint8_t *to = base;
+    hw_maps *moved = m;
+    for (int i = 0; i < n; i++) {
+        uint8_t *p = *o[i].at;
+        uint8_t *dest = to + ((uintptr_t)(p - to) & 7);   /* the same place within a word of 8 bytes */
+        if (o[i].at == (void **)&d->maps)
+            moved = (hw_maps *)dest;
+        memmove(dest, p, o[i].bytes);
+        if (o[i].at != (void **)&m->link && o[i].at != (void **)&m->mask)
+            *o[i].at = dest;
+        else if (o[i].at == (void **)&m->link)
+            moved->link = (hw_link_t *)dest;
+        else
+            moved->mask = (uint32_t *)dest;
+        to = dest + ((o[i].bytes + 7) & ~(size_t)7);
+    }
+#ifdef HW_KEEP_POISON
+    memset(to, 0xA5, (size_t)(top - to));
+#endif
+    hw_rewind(&ctx->search, to);
+#ifdef HW_MEMORY_STATS
+    if (ctx->search.high)
+        hw_stat_take(ctx->search.high, base, (size_t)(to - base), __FILE__, __LINE__);
+#endif
+    return 0;
+}
+#endif
+
 int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 {
     const hw_engine *e = ctx->e;
@@ -591,7 +665,13 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     d->oy = oy;
     d->x0 = x0;
     d->y0 = y0;
+#ifdef HW_LEAN_SEARCH
+    if (hw_det_decode(ctx, d))
+        return HW_FAIL;
+    return det_cut_down(ctx, d, store);
+#else
     return hw_det_decode(ctx, d);
+#endif
 }
 
 /* ---------- region of the document, detections of the photo ---------- */

@@ -98,7 +98,17 @@ static hw_ids flatten(hw_ctx *ctx, const hw_cols *c)
 
 /* ---------- the detection: words too small, sides of a card cut by the frame, points on a card ---------- */
 
+#ifdef HW_LEAN_SEARCH
 static int too_small(hw_ctx *ctx, const hw_det *d)
+{
+    (void)ctx;
+    return d->too_small;
+}
+
+int hw_det_too_small(hw_ctx *ctx, const hw_det *d)
+#else
+static int too_small(hw_ctx *ctx, const hw_det *d)
+#endif
 {
     const hw_settings *s = ctx->s;
     const hw_maps *mp = d->maps;

@@ -47,6 +47,10 @@ hw_maps *hw_maps_new(hw_arena *a, const hw_ctx *ctx, int mh, int mw, int capacit
         return NULL;
     memset(m->mask, 0, (size_t)HW_MS_MASKS * mh * wpr * sizeof(uint32_t));
     m->capacity = capacity;
+#ifdef HW_LEAN_SEARCH
+    for (int k = 0; k < HW_MS_MASKS; k++)
+        m->slot[k] = (int8_t)k;
+#endif
     return m;
 }
 
@@ -68,8 +72,29 @@ void hw_maps_done(hw_arena *a, hw_maps *m)
 
 static inline uint32_t *mask_row(const hw_maps *m, int k, int y)
 {
+#ifdef HW_LEAN_SEARCH
+    return m->mask + ((size_t)m->slot[k] * m->mh + y) * m->wpr;
+#else
     return m->mask + ((size_t)k * m->mh + y) * m->wpr;
+#endif
 }
+
+#ifdef HW_LEAN_SEARCH
+void hw_maps_keep_masks(hw_maps *m)
+{
+    static const int kept[2] = {HW_MS_CARD, HW_MS_WRITTEN};
+    const size_t one = (size_t)m->mh * m->wpr;
+    for (int i = 0; i < 2; i++)   /* slot i < kept[i]: the masks still to move are above */
+        memmove(m->mask + i * one, m->mask + (size_t)m->slot[kept[i]] * one, one * sizeof(uint32_t));
+    for (int k = 0; k < HW_MS_MASKS; k++)
+        m->slot[k] = -1;
+    m->slot[HW_MS_CARD] = 0;
+    m->slot[HW_MS_WRITTEN] = 1;
+    m->start = NULL;
+    m->values = NULL;
+    m->row = NULL;
+}
+#endif
 
 int hw_maps_bit(const hw_maps *m, int k, int y, int x)
 {

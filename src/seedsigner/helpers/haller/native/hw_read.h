@@ -89,6 +89,9 @@ typedef struct {
     hw_link_t *link;              /* mh x mw */
     float *row;                   /* HW_DETECTOR_OUTPUTS x mw: the row being received */
     int rows;                     /* rows complete */
+#ifdef HW_LEAN_SEARCH
+    int8_t slot[HW_MS_MASKS];     /* place of each mask in `mask` (-1: given back after the decoding) */
+#endif
 } hw_maps;
 
 typedef struct hw_det {
@@ -111,6 +114,9 @@ typedef struct hw_det {
     int32_t *card_ends;
 #endif
     double *card_centers;         /* hw_card_centers */
+#ifdef HW_LEAN_SEARCH
+    int too_small;                /* hw_det_too_small, computed before the map store is cut down */
+#endif
     int reassigned;
     struct hw_det *first;         /* detection on the whole photo when this one is on the document region */
 } hw_det;
@@ -675,6 +681,13 @@ int hw_maps_components(const hw_maps *m, int k, int least, hw_arena *scratch, hw
 int hw_maps_component_runs(const hw_maps *m, int k, int least, hw_arena *scratch, hw_arena *out_arena, hw_run **runs,
                            int32_t **run_ends, int32_t **ends);
 int hw_card_label(const hw_det *d, int y, int x);
+#ifdef HW_LEAN_SEARCH
+/* board: after the decoding, the store keeps only what the search reads (the link map, the card and written masks);
+   the masks kept moved to the start of `mask` (hw_maps_keep_masks). hw_det_too_small (hw_words.c): 1 when the
+   words are too small to be read, 0 if not, < 0 on error */
+void hw_maps_keep_masks(hw_maps *m);
+int hw_det_too_small(hw_ctx *ctx, const hw_det *d);
+#endif
 /* hw_card_of on the cards of the detection */
 int hw_det_card_of(const hw_det *d, double x, double y, double shrink);
 

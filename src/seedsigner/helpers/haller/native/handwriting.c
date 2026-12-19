@@ -1077,7 +1077,7 @@ int hw_network_logits(const hw_network *net, const uint8_t *img, int width, void
 {
 #if defined(HW8_BENCH)
     {
-        const int frames = hw8_bench_reader_logits(img, width, out);
+        const int frames = hw8_bench_reader_logits(img, width, out, NULL, 0);
         if (frames > 0)
             return frames;
     }

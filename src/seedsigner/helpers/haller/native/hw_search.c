@@ -9,6 +9,32 @@
 #ifdef HW_DETECTOR_ORIENT
 #include <stdlib.h>
 #endif
+
+#ifdef HW8_IN_PLACE
+/* a device build: a row of a map of the detector into the store as it is computed, the height map brought to the
+   scale of the reference first (the same float32 product as on the whole map) */
+#define HW_MAPS_ROW_MAX 256
+typedef struct {
+    hw_maps *store;
+    int height_channel;
+    float factor;
+    int scale;
+} map_sink;
+
+static void sink_row(void *ctx, int row, int channel, const float *values)
+{
+    const map_sink *k = ctx;
+    if (k->scale && channel == k->height_channel) {
+        float scaled[HW_MAPS_ROW_MAX];
+        const int n = k->store->mw;
+        for (int i = 0; i < n; i++)
+            scaled[i] = values[i] * k->factor;
+        hw_maps_row(k->store, row, channel, scaled);
+        return;
+    }
+    hw_maps_row(k->store, row, channel, values);
+}
+#endif
 #ifdef HW_MAP_STATS
 #include <stdio.h>
 #endif
@@ -679,7 +705,13 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
        their rows are in the store */
     hw_maps *store = hw_maps_new(&ctx->search, ctx, d->mh, d->mw, HW_MAPS_CAPACITY(d->mh, d->mw));
     const size_t maps_size = (size_t)HW_DETECTOR_OUTPUTS * d->mh * d->mw * sizeof(float);
-#ifdef HW_DETECTOR_ORIENT
+#ifdef HW8_IN_PLACE
+#if !defined(HW_DETECTOR_ORIENT) || !defined(HW_STREAM_INPUT)
+#error "HW8_IN_PLACE needs HW_DETECTOR_ORIENT and HW_STREAM_INPUT"
+#endif
+    /* a device build: the detector gives its maps row by row to the store, no float map is kept */
+    (void)maps_size;
+#elif defined(HW_DETECTOR_ORIENT)
     /* board bench build: the board's detector gives its maps row by row to the store; the float maps of the bench
        detector are in a buffer of their own, not counted in the block */
     static float *bench_maps;
@@ -700,12 +732,23 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #endif
 #ifdef HW_STREAM_INPUT
     /* the work of the int8 detector after the resampler's, both live during the run */
-    void *nwork = hw_take(&a, hw8_bench_detector_work(height, width) + 8);
+    const size_t nsize = hw8_bench_detector_work(height, width) + 8;
+    void *nwork = hw_take(&a, nsize);
     (void)b;
+#ifdef HW8_IN_PLACE
+    /* a device build: the detector runs in that work and each row goes to the store as it is computed */
+    map_sink sink = {store, e->channels[HW_CH_HEIGHT], (float)e->height_factor,
+                     e->height_factor > 0 && e->height_factor != 1.0};
+    if (!store || !nwork || d->mw > HW_MAPS_ROW_MAX)
+        return HW_FAIL;
+    if (hw8_bench_detector_run_rows(input_row, &src, height, width, sink_row, &sink, nwork, nsize) <= 0)
+        return HW_FAIL;
+#else
     if (!maps || !nwork)
         return HW_FAIL;
     if (!hw8_bench_detector_maps_rows(input_row, &src, height, width, maps))
         return HW_FAIL;
+#endif
 #else
     /* the work of the int8 detector taken in the scratch part, as on the board (the bench runs it in its own buffer) */
     void *nwork = hw_take(&b, hw8_bench_detector_work(height, width) + 8);
@@ -720,6 +763,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         return HW_FAIL;
     hw_detector_maps(e->detector, canvas, nwork, maps);
 #endif
+#ifndef HW8_IN_PLACE
 #if defined(HW8_BENCH)
     hw8_bench_height_mul(maps, e->channels[HW_CH_HEIGHT], (size_t)d->mh * d->mw);
 #endif
@@ -734,6 +778,7 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
     for (int y = 0; y < d->mh; y++)
         for (int c = 0; c < HW_DETECTOR_OUTPUTS; c++)
             hw_maps_row(store, y, c, maps + ((size_t)c * d->mh + y) * d->mw);
+#endif
 #ifndef HW_DETECTOR_ORIENT
     hw_give_back(&ctx->search, maps, maps_size);
 #endif

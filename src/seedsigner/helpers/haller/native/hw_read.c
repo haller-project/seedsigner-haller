@@ -292,7 +292,15 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
            bench (int8 or int16) runs in its own buffer */
         static void *own;   /* bench only: kept between calls, grown when needed */
         static size_t own_size;
-        void *nwork = hw_take(&b, hw8_bench_reader_work(width) + 8);
+        const size_t nsize = hw8_bench_reader_work(width) + 8;
+        void *nwork = hw_take(&b, nsize);
+#ifdef HW8_IN_PLACE
+        /* a device build: the int8 reader runs in that work (0: no int8 reader, the engine's own below) */
+        m.frames = nwork ? hw8_bench_reader_logits(m.ink, width, m.log_probs, nwork, nsize) : -1;
+        if (m.frames < 0)
+            return -1;
+        if (m.frames == 0) {
+#endif
         const size_t need = hw_network_work_size(e->net, width) + 8;
         if (need > own_size) {
             free(own);
@@ -302,6 +310,9 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         if (!nwork || !own)
             return -1;
         m.frames = hw_network_logits(e->net, m.ink, width, own, m.log_probs);
+#ifdef HW8_IN_PLACE
+        }
+#endif
 #else
         void *nwork = hw_take(&b, hw_network_work_size(e->net, width) + 8);
         if (!nwork)

@@ -2,7 +2,8 @@
  * Bench build only (make tools with -DHW8_BENCH and EXTRA_SOURCES="int8/hw8.c int8/hw8_bench.c"; never shipped): the
  * engine's detector and reader replaced by the int8 networks of hw8.c, so that the whole reading (harness, decoding,
  * seed search, checks) runs on their outputs.
- *   HW8_MODEL   path of the int8 weights blob (hw8_ref.py pack); unset: the engine's own networks
+ *   HW8_MODEL   path of the int8 weights blob (hw8_ref.py pack); unset: the engine's own networks, unless a blob was
+ *               given in memory by hw8_bench_open (a device without files: both networks replaced, no other variable read)
  *   HW8_NETS    "det", "rdr" or "det,rdr" (default): the networks replaced
  *   HW8_SHIFT   "dx,dy": the second capture of the detector moved by (dx, dy) pixels against the first, borders
  *               repeated (simulates a page that moved between the two captures); default "0,0"; "rand:M": a shift
@@ -29,6 +30,14 @@ static hw8_detector det;
 static hw8_reader rdr;
 static void *det_work;
 static size_t det_work_size;
+
+int hw8_bench_open(const void *blob, size_t size)
+{
+    if (hw8_open(blob, size, &det, &rdr))
+        return -1;
+    loaded = opened = use_det = use_rdr = 1;
+    return 0;
+}
 
 static void load(void)
 {
@@ -211,6 +220,42 @@ static int forward_rows(void *ctx, int pass, int y, int n, uint8_t *dst)
     return r->rows(r->rows_ctx, pass, y, n, dst);
 }
 
+/* the rows and the maps of a device build, each callback with its own context (the run has one for both) */
+typedef struct {
+    hw8_rows_fn rows;
+    void *rows_ctx;
+    hw8_maps_fn maps;
+    void *maps_ctx;
+} device_ctx;
+
+static int device_rows(void *ctx, int pass, int y, int n, uint8_t *dst)
+{
+    const device_ctx *c = ctx;
+    return c->rows(c->rows_ctx, pass, y, n, dst);
+}
+
+static void device_maps(void *ctx, int row, int channel, const float *values)
+{
+    const device_ctx *c = ctx;
+    c->maps(c->maps_ctx, row, channel, values);
+}
+
+int hw8_bench_detector_run_rows(hw8_rows_fn rows, void *ctx, int height, int width, hw8_maps_fn maps, void *mctx,
+                                void *work, size_t work_size)
+{
+    load();
+    if (use_student || !use_det)
+        return 0;
+    if (shift_x || shift_y || shift_rand)
+        return -1;   /* no second-capture shift on this path */
+    const size_t need = hw8_detector_work_size(&det, height, width, NULL);
+    device_ctx c = {rows, ctx, maps, mctx};
+    if (!need || !work || work_size < need
+        || hw8_detector_run(&det, height, width, device_rows, device_maps, &c, work, work_size))
+        return -1;
+    return 1;
+}
+
 int hw8_bench_detector_maps_rows(hw8_rows_fn rows, void *ctx, int height, int width, float *out)
 {
     load();
@@ -242,15 +287,21 @@ size_t hw8_bench_reader_work(int width)
     return opened ? hw8_reader_work_size(&rdr, width) : 0;
 }
 
-int hw8_bench_reader_logits(const uint8_t *img, int width, float *out)
+int hw8_bench_reader_logits(const uint8_t *img, int width, float *out, void *work, size_t work_size)
 {
     load();
     if (!use_rdr)
         return 0;
+    if (work) {   /* the area the engine reserved for it */
+        if (work_size < hw8_reader_work_size(&rdr, width))
+            return -1;
+        const int frames = hw8_reader_logits(&rdr, img, width, work, work_size, out);
+        return frames > 0 ? frames : -1;
+    }
     const size_t n = hw8_reader_work_size(&rdr, width);
-    void *work = malloc(n);
-    const int T = work ? hw8_reader_logits(&rdr, img, width, work, n, out) : HW8_ERR_SIZE;
-    free(work);
+    void *own = malloc(n);
+    const int T = own ? hw8_reader_logits(&rdr, img, width, own, n, out) : HW8_ERR_SIZE;
+    free(own);
     if (T <= 0) {
         fprintf(stderr, "hw8_bench: reader failed\n");
         exit(2);

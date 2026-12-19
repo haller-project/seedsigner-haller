@@ -1699,7 +1699,12 @@ size_t hw_fp_forward_work_size(int frames, int batch, int length, int count, int
     return ((size_t)HW_NUM_CLASSES * frames + (size_t)count * (1 + 2 * longest)
             + 2 * (size_t)count * batch * length * 16
             + (size_t)count * (batch * length * 17 + 16 + longest) + (size_t)count * 16
-            + 2 * (size_t)count * longest + (size_t)batch * length * 16) * sizeof(double);   /* copies of the tables in float */
+            + 2 * (size_t)count * longest + (size_t)batch * length * 16)
+#ifdef HW_LEAN_SEARCH
+           * sizeof(float);    /* board: every part of the work is in float (the tables copied in float too) */
+#else
+           * sizeof(double);   /* copies of the tables in float */
+#endif
 }
 
 void hw_fp_forward(const float *lp, int classes, int frames, const double *mask, int batch, int length, int count,

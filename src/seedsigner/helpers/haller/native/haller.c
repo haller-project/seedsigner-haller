@@ -2,7 +2,7 @@
  * The implementation of haller.h: one entry point to the reading of a seed (hw_read_seed, hw_seed.c), a context on
  * the memory of the caller, a plain result, and the corrections of the user computed on the readings kept.
  */
-#if !defined(ESP_PLATFORM) && !defined(_POSIX_C_SOURCE)
+#if !defined(ESP_PLATFORM) && !defined(HALLER_PLATFORM_CLOCK) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime: the pace of the progress, display only */
 #endif
 #include "haller.h"
@@ -16,6 +16,10 @@
 #endif
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
+#elif defined(HALLER_PLATFORM_CLOCK)
+/* a platform without clock_gettime (newlib on a microcontroller): the caller defines this monotonic clock in
+   microseconds, e.g. with time_us_64() of the Pico SDK */
+int64_t haller_platform_clock_us(void);
 #else
 #include <time.h>
 #endif
@@ -670,6 +674,8 @@ static int64_t now_us(void)
 {
 #ifdef ESP_PLATFORM
     return esp_timer_get_time();
+#elif defined(HALLER_PLATFORM_CLOCK)
+    return haller_platform_clock_us();
 #else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

@@ -35,7 +35,9 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
     const int classes = ctx->e->classes;
     for (int k = 0; k < r->n; k++) {
         found[k] = 0;
-        const hw_crop *c = &r->words[k].image;
+        hw_crop image;
+        hw_word_crop_get(&r->words[k].image, &image);
+        const hw_crop *c = &image;
 #ifdef HW_RECUT_CROPS
         if (c->framed != 2 || !c->w || !c->h)
             continue;
@@ -740,8 +742,14 @@ static void keep_words(keeper *K, const hw_word_reading *cw, int n)
     if (!w)
         return;
     keep_span_k(K, K_WORDS, w, (size_t)(n > 0 ? n : 1) * sizeof *w);
-    for (int k = 0; k < n; k++)
+    for (int k = 0; k < n; k++) {
+#ifdef HW_WORD_CROP_QUAD
+        keep_span_k(K, K_CROP, w[k].image.quad, 8 * sizeof(double));   /* within the layout's quads */
+        KEEP_FIX(w[k].image.quad);
+#else
         keep_crop(K, &w[k].image);
+#endif
+    }
 }
 
 static void keep_layout(keeper *K, const hw_layout *cl)

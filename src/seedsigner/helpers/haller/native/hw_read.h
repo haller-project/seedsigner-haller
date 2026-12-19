@@ -10,6 +10,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "handwriting.h"
 #include "harness.h"
@@ -436,6 +437,19 @@ typedef int16_t hw_word_id;
 typedef int32_t hw_word_id;
 #endif
 
+/* the crop of a word reading. Board (HW_RECUT_CROPS with HW_LEAN_SEARCH): such a crop keeps no pixels and is cut again
+   from its quad, so it is held as a pointer to the quad of its layout (l->quads) with its size and fill: 16 bytes on a
+   32-bit device instead of a hw_crop (120). hw_word_crop_get gives back the hw_crop it was made from, field for field. */
+#if defined(HW_RECUT_CROPS) && defined(HW_LEAN_SEARCH)
+#define HW_WORD_CROP_QUAD 1
+typedef struct {
+    const double *quad;           /* the 8 corner values in the layout's quads, or NULL for a crop of zeros */
+    int16_t w, h, fill, framed;
+} hw_word_crop;
+#else
+typedef hw_crop hw_word_crop;
+#endif
+
 /* the reading of a word: candidates (BIP39 indices, calibrated scores), abbreviated ones, fit, the crop */
 typedef struct hw_word_reading_s {
     int ink;
@@ -445,8 +459,40 @@ typedef struct hw_word_reading_s {
     double score[HW_CANDIDATES];
     hw_word_id abbreviated[2 * HW_CANDIDATES];
     double fit;
-    hw_crop image;
+    hw_word_crop image;
 } hw_word_reading;
+
+/* the crop of a word reading as a hw_crop, and the crop c (cut from quad, the layout's quad of the word) put in one */
+static inline void hw_word_crop_get(const hw_word_crop *c, hw_crop *out)
+{
+#ifdef HW_WORD_CROP_QUAD
+    memset(out, 0, sizeof *out);
+    if (!c->quad)
+        return;
+    out->w = c->w;
+    out->h = c->h;
+    out->box = -1;
+    out->framed = c->framed;
+    memcpy(out->quad, c->quad, sizeof out->quad);
+    out->fill = c->fill;
+#else
+    *out = *c;
+#endif
+}
+
+static inline void hw_word_crop_put(hw_word_crop *c, const hw_crop *crop, const double *quad)
+{
+#ifdef HW_WORD_CROP_QUAD
+    c->quad = quad;
+    c->w = (int16_t)crop->w;
+    c->h = (int16_t)crop->h;
+    c->fill = (int16_t)crop->fill;
+    c->framed = (int16_t)crop->framed;
+#else
+    (void)quad;
+    *c = *crop;
+#endif
+}
 
 /* the seed analysis of a reading: its state (harness.c), status (0 invalid, 1 uncertain, 2 valid), seed */
 typedef struct {

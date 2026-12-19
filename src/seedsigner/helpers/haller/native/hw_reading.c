@@ -195,8 +195,11 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     const hw_engine *e = ctx->e;
     memset(out, 0, sizeof *out);
     hw_line_memo *m;
-    if (crop_memo(ctx, l, k, variant, &out->image, &m))
+    hw_crop image;
+    memset(&image, 0, sizeof image);
+    if (crop_memo(ctx, l, k, variant, &image, &m))
         return HW_FAIL;
+    hw_word_crop_put(&out->image, &image, l->quads + ((size_t)variant * l->count + k) * 8);
     const int cand = s->candidates < HW_CANDIDATES ? s->candidates : HW_CANDIDATES;
     *evidence = __builtin_nan("");
     if (!m->ink_width) {
@@ -212,14 +215,14 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
         hw_ctx_clear(ctx);
 #ifdef HW_RECUT_CROPS
         uint8_t *px;
-        if (hw_recut(ctx, &out->image, &px))
+        if (hw_recut(ctx, &image, &px))
             return HW_FAIL;
-        const int got = hw_line_outputs(ctx, px, out->image.w, out->image.h, 0, &m);
-        hw_recut_done(ctx, &out->image, px);
+        const int got = hw_line_outputs(ctx, px, image.w, image.h, 0, &m);
+        hw_recut_done(ctx, &image, px);
         if (got <= 0)
             return HW_FAIL;
 #else
-        if (hw_line_outputs(ctx, out->image.pixels, out->image.w, out->image.h, 0, &m) <= 0)
+        if (hw_line_outputs(ctx, image.pixels, image.w, image.h, 0, &m) <= 0)
             return HW_FAIL;
 #endif
         raw = word_raw(ctx, m);
@@ -228,14 +231,14 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
             hw_ctx_clear(ctx);
             ctx->memo_bare = 1;
 #ifdef HW_RECUT_CROPS
-            if (hw_recut(ctx, &out->image, &px)) {
+            if (hw_recut(ctx, &image, &px)) {
                 ctx->memo_bare = 0;
                 return HW_FAIL;
             }
-            const int again = hw_line_outputs(ctx, px, out->image.w, out->image.h, 0, &m);
-            hw_recut_done(ctx, &out->image, px);
+            const int again = hw_line_outputs(ctx, px, image.w, image.h, 0, &m);
+            hw_recut_done(ctx, &image, px);
 #else
-            const int again = hw_line_outputs(ctx, out->image.pixels, out->image.w, out->image.h, 0, &m);
+            const int again = hw_line_outputs(ctx, image.pixels, image.w, image.h, 0, &m);
 #endif
             ctx->memo_bare = 0;
             if (again <= 0)

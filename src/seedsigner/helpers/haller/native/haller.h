@@ -136,7 +136,7 @@ void haller_wipe(haller_ctx *ctx);                     /* clears the block; the 
  * size the build sets, SCRATCH_BYTES, or HALLER_ERR_MEMORY), `search` for the objects of the photo (a block too small
  * for a page makes haller_read return HALLER_ERR_MEMORY). Each block aligned on 16 bytes. haller_read then needs the
  * rows of the photo contiguous (stride == width). The end of haller_read, haller_confirm and haller_choices work in
- * the largest of the three blocks (the analysis of the candidates kept, up to REVIEW_BYTES: about 89 KB for 24 words
+ * the largest of the three blocks (the analysis of the candidates kept, up to REVIEW_BYTES: about 74 KB for 24 words
  * with a beam of 64); a smaller one makes them return HALLER_ERR_MEMORY. haller_wipe clears what the readings wrote
  * in the three blocks. */
 size_t haller_ctx_memory_size(void);

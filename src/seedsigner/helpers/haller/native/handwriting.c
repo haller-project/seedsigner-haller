@@ -2729,17 +2729,31 @@ int hw_rowsrc_init(hw_rowsrc *s, int (*fn)(void *, int, int, uint8_t *), void *u
     return 0;
 }
 
-/* the band filled from row `start` (a multiple of HW_ROW_ALIGN) */
+/* the band filled from row `start` (a multiple of HW_ROW_ALIGN); the rows it holds already are moved, not asked again */
 static void rowsrc_fetch(hw_rowsrc *s, int start)
 {
     const int end = start + s->rows < s->h ? start + s->rows : s->h;
-    s->calls++;
-    s->fetched += end - start;
-    if (s->fn(s->user, start, end, s->band)) {
-        s->failed = 1;
-        s->b0 = s->b1 = 0;
-        memset(s->band, 0, (size_t)s->w);
-        return;
+    int y0 = start, y1 = end, at = 0;
+    if (s->b0 < s->b1 && start > s->b0 && start < s->b1) {
+        /* down the photo: the rows [start, b1) kept at the top of the band, the rows after them asked */
+        memmove(s->band, s->band + (size_t)(start - s->b0) * s->w, (size_t)(s->b1 - start) * s->w);
+        y0 = s->b1;
+        at = s->b1 - start;
+    } else if (s->b0 < s->b1 && start < s->b0 && end > s->b0) {
+        /* up the photo: the rows [b0, end) kept at the bottom of the band (end <= b1: the band held `rows` rows, or
+           the photo's last ones), the rows before them asked */
+        memmove(s->band + (size_t)(s->b0 - start) * s->w, s->band, (size_t)(end - s->b0) * s->w);
+        y1 = s->b0;
+    }
+    s->b0 = s->b1 = 0;
+    if (y0 < y1) {
+        s->calls++;
+        s->fetched += y1 - y0;
+        if (s->fn(s->user, y0, y1, s->band + (size_t)at * s->w)) {
+            s->failed = 1;
+            memset(s->band, 0, (size_t)s->w);
+            return;
+        }
     }
     s->b0 = start;
     s->b1 = end;

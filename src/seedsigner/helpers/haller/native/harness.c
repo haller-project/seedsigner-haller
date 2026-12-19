@@ -2696,73 +2696,101 @@ int hw_reduced_median(const uint8_t *photo, int w, int h, int factor, uint8_t *w
 #ifdef HW_FLOAT_CROP
 #error "HW_ROW_SOURCE: crops in double only (no HW_FLOAT_CROP)"
 #endif
-/* the rows [floor(min) - 1, ceil(max) + 1] of the y coordinates of a quad (times factor), about to be read */
-static void want_quad(hw_rowsrc *src, const double *quad, int factor)
+/* the rectified crop on the photo of a row source reduced by factor (1: the photo itself), the arithmetic of
+   transform_part and transform_lazy: the crop is cut in strips of columns narrow enough that the rows read by one
+   output row of a strip take at most half the band; each strip is made top to bottom with its rows asked first, so
+   that the band slides along the strip (a tilted line read from a band of a few rows does not refill it for every
+   pixel). Every output pixel is computed by the same operations as in the whole photo. */
+static void crop_src(hw_rowsrc *src, int factor, const double *quad, const double *a, int ow, int oh, int fill,
+                     uint8_t *out)
 {
-    double lo = quad[1], hi = quad[1];
-    for (int j = 1; j < 4; j++) {
-        if (quad[2 * j + 1] < lo)
-            lo = quad[2 * j + 1];
-        if (quad[2 * j + 1] > hi)
-            hi = quad[2 * j + 1];
+    const int w = factor == 1 ? src->w : (src->w - 1) / factor + 1, h = factor == 1 ? src->h : (src->h - 1) / factor + 1;
+    const lazy_reduced lz = {NULL, src->w, src->h, factor, w, NULL, NULL, src};
+    /* the largest rise of the quad's top and bottom sides, in rows of the photo */
+    double rise = quad[3] - quad[1], r2 = quad[5] - quad[7];
+    if (rise < 0)
+        rise = -rise;
+    if (r2 < 0)
+        r2 = -r2;
+    if (r2 > rise)
+        rise = r2;
+    rise *= factor;
+    int strips = 1;
+    if (rise >= 0 && rise < 1e7)
+        strips = 1 + (int)(2.0 * (rise + 2 * factor + 2) / src->rows);
+    if (strips > ow)
+        strips = ow;
+    if (strips < 1)
+        strips = 1;
+    const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
+    for (int k = 0; k < strips; k++) {
+        const int xa = (int)((long long)ow * k / strips), xb = (int)((long long)ow * (k + 1) / strips);
+        if (xa >= xb)
+            continue;
+        for (int y = 0; y < oh; y++) {
+            const double yi = y + 0.5, a1y = a1 * yi, a4y = a4 * yi, a7y = a7 * yi;
+            {
+                /* the rows this row of the strip reads: between those of its two end pixels (a line maps to a line) */
+                const double xl = xa + 0.5, xr = xb - 0.5;
+                const double yl = (a3 * xl + a4y + a5) / (a6 * xl + a7y + 1);
+                const double yr = (a3 * xr + a4y + a5) / (a6 * xr + a7y + 1);
+                double lo = yl < yr ? yl : yr, hi = yl < yr ? yr : yl;
+                if (lo < 0)
+                    lo = 0;
+                if (hi > h)
+                    hi = h;
+                if (lo <= hi)
+                    hw_rowsrc_want(src, ((int)lo - 1) * factor, ((int)hi + 2) * factor - 1);
+            }
+            double xi = xa + 0.5;
+            for (int x = xa; x < xb; x++, xi += 1.0) {
+                const double d = a6 * xi + a7y + 1;
+                double xin = (a0 * xi + a1y + a2) / d;
+                double yin = (a3 * xi + a4y + a5) / d;
+                uint8_t *o = out + (size_t)y * ow + x;
+                if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
+                    *o = (uint8_t)fill;
+                    continue;
+                }
+                xin -= 0.5;
+                yin -= 0.5;
+                const int xx = floor_pil(xin), yy = floor_pil(yin);
+                const double dx = xin - xx, dy = yin - yy;
+                const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
+                const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
+                double v1, v2;
+                if (factor == 1) {
+                    const uint8_t *row = hw_rowsrc_row(src, yc);
+                    v1 = row[x0] + (row[x1] - row[x0]) * dx;
+                    if (yy + 1 >= 0 && yy + 1 < h) {
+                        row = hw_rowsrc_row(src, yy + 1);
+                        v2 = row[x0] + (row[x1] - row[x0]) * dx;
+                    } else
+                        v2 = v1;
+                } else {
+                    const int p0 = lazy_at(&lz, x0, yc), p1 = lazy_at(&lz, x1, yc);
+                    v1 = p0 + (p1 - p0) * dx;
+                    if (yy + 1 >= 0 && yy + 1 < h) {
+                        const int q0 = lazy_at(&lz, x0, yy + 1), q1 = lazy_at(&lz, x1, yy + 1);
+                        v2 = q0 + (q1 - q0) * dx;
+                    } else
+                        v2 = v1;
+                }
+                v1 = v1 + (v2 - v1) * dy;
+                *o = (uint8_t)v1;
+            }
+        }
     }
-    if (!(lo >= -1e6 && hi <= 1e6))
-        return;
-    hw_rowsrc_want(src, ((int)lo - 1) * factor, ((int)hi + 2) * factor - 1);
 }
 
 int hw_rectified_crop_src(hw_rowsrc *src, const double *quad, int fill, int capacity, uint8_t *out, int *size)
 {
-    const int w = src->w, h = src->h;
-    int cw, ch;
-    hw_crop_size(quad, &cw, &ch);
-    size[0] = cw;
-    size[1] = ch;
-    if ((long long)cw * ch > capacity)
-        return 2;
-    const double dst[8] = {0, 0, cw, 0, cw, ch, 0, ch};
-    double a[8];
-    if (hw_homography(quad, dst, a))
-        return 1;
-    want_quad(src, quad, 1);
-    /* transform_part on rows read from the source, one after the other (one core: the band is shared) */
-    const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
-    for (int y = 0; y < ch; y++) {
-        const double yi = y + 0.5, a1y = a1 * yi, a4y = a4 * yi, a7y = a7 * yi;
-        double xi = 0.5;
-        for (int x = 0; x < cw; x++, xi += 1.0) {
-            const double d = a6 * xi + a7y + 1;
-            double xin = (a0 * xi + a1y + a2) / d;
-            double yin = (a3 * xi + a4y + a5) / d;
-            uint8_t *o = out + (size_t)y * cw + x;
-            if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
-                *o = (uint8_t)fill;
-                continue;
-            }
-            xin -= 0.5;
-            yin -= 0.5;
-            const int xx = floor_pil(xin), yy = floor_pil(yin);
-            const double dx = xin - xx, dy = yin - yy;
-            const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
-            const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
-            const uint8_t *row = hw_rowsrc_row(src, yc);
-            double v1 = row[x0] + (row[x1] - row[x0]) * dx, v2;
-            if (yy + 1 >= 0 && yy + 1 < h) {
-                row = hw_rowsrc_row(src, yy + 1);
-                v2 = row[x0] + (row[x1] - row[x0]) * dx;
-            } else
-                v2 = v1;
-            v1 = v1 + (v2 - v1) * dy;
-            *o = (uint8_t)v1;
-        }
-    }
-    return src->failed ? 3 : 0;
+    return hw_rectified_crop_reduced_src(src, 1, quad, fill, capacity, out, size);
 }
 
 int hw_rectified_crop_reduced_src(hw_rowsrc *src, int factor, const double *quad, int fill, int capacity,
                                   uint8_t *out, int *size)
 {
-    const int w = src->w, h = src->h;
     if (factor < 1)
         return 3;
     int cw, ch;
@@ -2775,9 +2803,7 @@ int hw_rectified_crop_reduced_src(hw_rowsrc *src, int factor, const double *quad
     double a[8];
     if (hw_homography(quad, dst, a))
         return 1;
-    want_quad(src, quad, factor);
-    lazy_reduced s = {NULL, w, h, factor, (w - 1) / factor + 1, NULL, NULL, src};
-    transform_lazy(&s, (w - 1) / factor + 1, (h - 1) / factor + 1, a, cw, ch, fill, out);
+    crop_src(src, factor, quad, a, cw, ch, fill, out);
     return src->failed ? 3 : 0;
 }
 

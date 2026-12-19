@@ -664,6 +664,16 @@ static const haller_model *open_model(void)
 }
 #endif
 
+#if defined(HW_FUZZ_SEARCH) && defined(HW_ROW_SOURCE)
+typedef struct { const uint8_t *photo; int pw; } fuzz_rows;
+static int fuzz_rows_fn(void *user, int y0, int y1, uint8_t *out)
+{
+    const fuzz_rows *f = user;
+    memcpy(out, f->photo + (size_t)y0 * f->pw, (size_t)(y1 - y0) * f->pw);
+    return 0;
+}
+#endif
+
 #ifdef HW_FUZZ_SEARCH
 /* find_words (hw_words.c and the modules it calls) on random maps of a reassigned detector given in place of its
    network (tools/hw_inject.c) and a random photo of 64 to 900 x 64 to 1 200 pixels, the lines read by the reader of
@@ -722,13 +732,27 @@ static void run(input *in)
     const size_t memo = 1 << 20, objects = 24 << 20, scratch = 8 << 20;
     uint8_t *mbuf = malloc(memo), *obuf = malloc(objects), *sbuf = malloc(scratch);
     hw_ctx ctx;
+#ifdef HW_ROW_SOURCE
+    /* the photo read through a row source, in a band of 16 to 64 rows of its own (out of bounds caught by ASan) */
+    const int band_rows = 16 * take_int(in, 1, 4);
+    uint8_t *band = malloc((size_t)band_rows * pw);
+    fuzz_rows fr = {photo, pw};
+    hw_rowsrc src;
+    if (!hw_ctx_init(&ctx, &hw_settings_default, &e, mbuf, memo, obuf, objects, sbuf, scratch)
+        && !hw_rowsrc_init(&src, fuzz_rows_fn, &fr, pw, ph, band, (size_t)band_rows * pw)
+        && !hw_ctx_rows(&ctx, &src) && !hw_inject_maps(&ctx, maps)) {
+#else
     if (!hw_ctx_init(&ctx, &hw_settings_default, &e, mbuf, memo, obuf, objects, sbuf, scratch)
         && !hw_ctx_photo(&ctx, photo, pw, ph) && !hw_inject_maps(&ctx, maps)) {
+#endif
         hw_layout l;
         hw_not_found nf;
         const int what = take_int(in, 0, 2);
         hw_find_words(&ctx, what == 1, what == 2, &l, &nf);
     }
+#ifdef HW_ROW_SOURCE
+    free(band);
+#endif
     free(maps);
     free(photo);
     free(mbuf);

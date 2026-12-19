@@ -448,9 +448,6 @@ static int median_of_counts(const size_t *count, size_t n)
     return (int)(((double)lo + (double)hi) / 2.0);
 }
 
-#if defined(HW_ROW_SOURCE) && !defined(HW_STREAM_INPUT)
-#error "HW_ROW_SOURCE needs HW_STREAM_INPUT (the detector input read row by row)"
-#endif
 #ifdef HW_STREAM_INPUT
 #if !defined(HW_LEAN_RESAMPLE) || !defined(HW_DETECTOR_ORIENT)
 #error "HW_STREAM_INPUT needs HW_LEAN_RESAMPLE and HW_DETECTOR_ORIENT"
@@ -630,6 +627,10 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 #endif
 #else
     /* the photo itself, or a copy of its region (in the objects of the photo: it may be larger than the scratch) */
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows)   /* a row source is read by the detector input stream only (HW_STREAM_INPUT) */
+        return HW_FAIL;
+#endif
     const uint8_t *part = ctx->photo;
     if (region) {
         uint8_t *copy = hw_take(&ctx->search, (size_t)pw * ph);

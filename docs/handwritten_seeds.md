@@ -29,7 +29,9 @@ not final. Use test seeds only. Known limits:
 - A scan cannot be cancelled once the reading has started.
 - The words read and the images of the words, held by the Python application,
   are not wiped from memory (see [Limits and threat model](#limits-and-threat-model)).
-- Accuracy and reading times of Haller-2: TBD (see [Accuracy](#accuracy)).
+- Accuracy and reading times: see [Accuracy](#accuracy) and
+  [Timings](#timings), which point to the model card and the evaluation
+  report of the Haller release.
 
 ## What to write on the page
 
@@ -369,7 +371,15 @@ It puts no box on printed text. The search of the words (`hw_search.c`,
 7. A card is cut by the frame when its area reaches a real edge of the image
    beyond its text, and a word or number of the card is seen beyond the text
    on that side. Otherwise the card is whole when the number of its last slot
-   reads as the number of words.
+   reads as the number of words. For a seed shorter than the longest one,
+   the end of the photo inside a larger picture counts as the frame: when
+   two or more line numbers beyond the text have their word slot hidden
+   (the slot leaves the photo or ends in one flat gray), the reading is
+   incomplete (uncertain); when one and the same flat gray follows the text
+   on at least half of the rows, the card is cut after the text (low
+   trust); when it comes just before the text, the first number read must
+   be 1. An empty slot on visible paper is never one flat gray (camera
+   noise), so a 12-word seed written on a 24-word card keeps its trust.
 
 When the numbers read disagree with the layout of several cards in the
 image, the words of every document are read again as one list. When the

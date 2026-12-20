@@ -1058,9 +1058,13 @@ The reader was trained in three stages:
 3. Since `haller-2.1`: a second fine-tuning of the same kind (2 passes over
    1.2 million strips) in which 15% of the strips are words stamped into
    metal plates, cut from rendered photos of stamped seed plates. On web
-   photos of real stamped plates (13 sources) it reads 57.1% of the seed
-   words instead of 48.1%; on paper, the difference is not
-   significant.
+   photos of real stamped plates, with each seed word cut at its known
+   position, it reads 57.1% of the seed words instead of 48.1% (13 sources);
+   reading whole plates end to end, as the device does, it finds and reads
+   35.3% of the words instead of 28.9% (17 sources), and it read no whole
+   metal seed exactly. On paper, the difference is not significant. The
+   evaluation report of the release gives the losses (labels read as BIP39
+   words, the one real plate written with 4-letter abbreviations).
 
 The separate [Haller](https://github.com/haller-project/haller) repository
 rebuilds the weights with its recipes (tag `haller-2.1`): synthetic words,

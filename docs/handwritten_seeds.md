@@ -947,7 +947,9 @@ given by the model card of the
 [Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2).
 The `haller-2.1` weights have the same networks, sizes and int16 format: only
 the values of the reader weights changed, so the reading time is expected to
-be the same; it was not measured again.
+be the same. On the ESP32-P4 it was measured again: 5.24 s per page on average
+over the 16 demonstration pages of the board (5.20 s with the Haller-2
+weights). On a Raspberry Pi Zero it was not measured again.
 
 ### Haller-1 (history)
 

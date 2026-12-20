@@ -1,13 +1,13 @@
 {
-  "version": "haller-2",
-  "release": "https://github.com/haller-project/haller/releases/tag/haller-2",
+  "version": "haller-2.1",
+  "release": "https://github.com/haller-project/haller/releases/tag/haller-2.1",
   "published": false,
   "downloads": {
-    "haller-2-detector.npz": "https://github.com/haller-project/haller/releases/download/haller-2/haller-2-detector.npz",
-    "haller-2-reader.npz": "https://github.com/haller-project/haller/releases/download/haller-2/haller-2-reader.npz"
+    "haller-2-detector.npz": "https://github.com/haller-project/haller/releases/download/haller-2.1/haller-2-detector.npz",
+    "haller-2-reader.npz": "https://github.com/haller-project/haller/releases/download/haller-2.1/haller-2-reader.npz"
   },
   "weights": {
-    "haller-2.bin": "a073ef30ea0abab6ac7ddbe33631238f409d203fbd1790a809cd2fb6a9d08b17"
+    "haller-2.bin": "6e2a7f0e70fdaac5cdd4320dc10545e65afa1dd19acb7f5606beaf7ff3e7c161"
   },
   "sources": {
     "detector": {
@@ -28,7 +28,7 @@
       "detector_height_factor": 0.957
     },
     "reader": {
-      "haller-2-reader.npz": "aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee"
+      "haller-2-reader.npz": "1ad36b91d247bc4677e9a94ccbb87ebd0c811e114f1154a8aa87903106f5924d"
     }
   },
   "packed_by": "python -m seedsigner.helpers.haller.bench pack"

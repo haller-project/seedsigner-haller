@@ -5,6 +5,7 @@
  * networks for their reference vectors.
  */
 #include <stdlib.h>
+#include <string.h>
 
 #include "../haller_internal.h"
 
@@ -61,4 +62,30 @@ int haller_tools_detector_maps(const haller_model *model, const uint8_t *pixels,
     hw_detector_maps(model->engine.detector, pixels, work, maps);
     free(work);
     return HALLER_OK;
+}
+
+/* The ink strip the reader of `model` reads for a crop (gray, w x h bytes, contiguous rows), as the engine makes it
+ * for a word box (hw_locate_word: line found, ruled lines removed, height normalized): HW_INPUT_HEIGHT rows of at
+ * most `capacity` / HW_INPUT_HEIGHT bytes written to `ink`, width first. Returns the width of the strip, 0 when the
+ * crop holds no ink, or HALLER_ERR_*. For building reader training strips cut as the engine cuts them. */
+int haller_tools_word_ink(const haller_model *model, const uint8_t *pixels, int w, int h, uint8_t *ink,
+                          size_t capacity)
+{
+    if (!model || !pixels || !ink || w <= 0 || h <= 0)
+        return HALLER_ERR_ARGUMENT;
+    const hw_word_settings *s = &model->engine.word;
+    const size_t strip = (size_t)s->input_height * s->max_input_width;
+    const size_t wsize = hw_word_work_size(w, h, s);
+    void *work = malloc(wsize + strip);
+    if (!work)
+        return HALLER_ERR_MEMORY;
+    uint8_t *full = (uint8_t *)work + wsize;
+    int box[4];
+    const int width = hw_locate_word(pixels, w, h, s, work, wsize, full, box);
+    if (width > 0 && (size_t)s->input_height * width <= capacity)
+        memcpy(ink, full, (size_t)s->input_height * width);
+    free(work);
+    if (width < 0)
+        return HALLER_ERR_ARGUMENT;
+    return (size_t)s->input_height * width <= capacity ? width : HALLER_ERR_MEMORY;
 }

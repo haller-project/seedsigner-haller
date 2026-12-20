@@ -758,11 +758,11 @@ generator.
 
 ## Accuracy
 
-**Haller-2: TBD.** The accuracy of Haller-2, the engine and weights of this
-repository, will be given by the model card of the
-[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
+The accuracy of the weights of this repository (`haller-2.1`) is given by the
+model card and the evaluation report of the
+[Haller-2.1 release](https://github.com/haller-project/haller/releases/tag/haller-2.1)
 of the Haller repository, with the test sets it is measured on. No figure of
-the history below applies to Haller-2.
+the history below applies to Haller-2 or Haller-2.1.
 
 ### Haller-1 (history)
 
@@ -932,9 +932,12 @@ margin), and every reading was the same.
 
 ## Timings
 
-**Haller-2: TBD.** The reading times of Haller-2 on a Raspberry Pi Zero and
-on the ESP32-P4 will be given by the model card of the
+The reading times of Haller-2 on a Raspberry Pi Zero and on the ESP32-P4 are
+given by the model card of the
 [Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2).
+The `haller-2.1` weights have the same networks, sizes and int16 format: only
+the values of the reader weights changed, so the reading time is expected to
+be the same; it was not measured again.
 
 ### Haller-1 (history)
 
@@ -1009,13 +1012,14 @@ The detector and the reader are packed into one blob,
 the channels and height factor of the detector. Its format, HWB1, is a table
 of named arrays, each on a multiple of 16 bytes, read in place.
 `resources/haller/haller-weights.json` names the Haller version
-(`haller-2`), the SHA-256 of the blob (checked when it is loaded), its release
+(`haller-2.1`: the Haller-2 detector and the Haller-2 reader fine-tuned on
+rendered metal plates), the SHA-256 of the blob (checked when it is loaded), its release
 page, and the SHA-256 of the `.npz` files of the training it was packed from:
 
 | Weights | Role | SHA-256 |
 |---|---|---|
-| `haller-2.bin` | the blob read by the engine | `a073ef30ea0abab6ac7ddbe33631238f409d203fbd1790a809cd2fb6a9d08b17` |
-| `haller-2-reader.npz` (source) | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, WCC | `aed55c75c37505c8dcdcccc0d8d71b7b9ecf362cbed9c89e98b3e7a3a150eeee` |
+| `haller-2.bin` | the blob read by the engine | `6e2a7f0e70fdaac5cdd4320dc10545e65afa1dd19acb7f5606beaf7ff3e7c161` |
+| `haller-2-reader.npz` (source) | multitask reader (24/48/96 channels, 192 hidden units, 38 classes): words, line numbers, fingerprint, WCC | `1ad36b91d247bc4677e9a94ccbb87ebd0c811e114f1154a8aa87903106f5924d` |
 | `haller-2-detector.npz` (source) | detector (twice the width of the Haller-1 detector, distilled from an ensemble of detectors): the 11 maps of [Word detector](#word-detector) (channels named by `detector_channels` in the manifest; height map scaled by `detector_height_factor`, 0.957) | `327a33b8a1323bc70648c75752c55de6ef664c163f90188332b25a37e868f01e` |
 
 The blob is written from the weights of the training by:
@@ -1030,7 +1034,7 @@ factor of the detector under `sources.detector`). `pack` prints the SHA-256 of
 the sources and of the blob against those it lists
 ([recipe](haller_build_recipes.md#2-weights-blob-from-the-trained-weights)).
 
-The reader was trained in two stages:
+The reader was trained in three stages:
 
 1. A base reader, trained from scratch on 2.4 million synthetic and public
    strips (about 8 passes, warmup-stable-decay schedule): multitask strips
@@ -1041,14 +1045,21 @@ The reader was trained in two stages:
    the WCC, with a learning rate of 1e-4 and the batch normalization frozen,
    so that it also reads the WCC. The letters of the WCC strips were taken
    only from handwritten glyphs that the base reader recognizes.
+3. Since `haller-2.1`: a second fine-tuning of the same kind (2 passes over
+   1.2 million strips) in which 15% of the strips are words stamped into
+   metal plates, cut from rendered photos of stamped seed plates. On web
+   photos of real stamped plates (13 sources) it reads 57.1% of the seed
+   words instead of 48.1%; on paper, the difference is not
+   significant.
 
 The separate [Haller](https://github.com/haller-project/haller) repository
-produces the weights from scratch, with its recipes (tag `haller-2`):
-synthetic words, real handwritten words, training, then quantization. No
+rebuilds the weights with its recipes (tag `haller-2.1`): synthetic words,
+real handwritten words, rendered metal plates, training, then
+quantization. No
 photo sent by a user is used to train the weights.
 
 The weights stay in this repository, since the device works offline. The
-[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
+[Haller-2.1 release](https://github.com/haller-project/haller/releases/tag/haller-2.1)
 of the Haller repository carries the two `.npz` files the blob is packed
 from, with the model card, the recipe and the evaluation report.
 `tools/fetch_weights.py` downloads them and checks their SHA-256

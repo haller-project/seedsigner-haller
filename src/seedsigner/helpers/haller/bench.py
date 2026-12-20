@@ -30,6 +30,9 @@ from PIL import Image
 from . import RESOURCES, WEIGHTS, Engine, Status, _check, _host_fingerprint, _native, _reading, fingerprint_of
 
 TOOLS_LIBRARY = "libhaller_tools.so"
+# the ink strip of the reader (native/handwriting.h HW_INPUT_HEIGHT; at most 256 columns, room left for more)
+_WORD_INK_HEIGHT = 32
+_WORD_INK_CAPACITY = 32 * 1024
 
 
 # ---------------------------------------------------------------- settings of the harness
@@ -143,6 +146,28 @@ class Bench(Engine):
         with self.lock, self.context() as ctx:
             _check(self.lib, self.lib.haller_tools_analysis(ctx, ctypes.byref(r), ctypes.byref(probability), words))
         return probability.value, list(words[:r.count])
+
+    def word_ink(self, crop):
+        """
+            The ink strip the reader reads for `crop` (a gray image, numpy uint8 array or PIL image) taken as one word
+            box, as the engine makes it (line found, ruled lines removed, height normalized): a numpy array of
+            input height x width uint8, or None when the crop holds no ink. Used to cut reader training strips
+            exactly as the engine cuts them (needs numpy).
+        """
+        import numpy as np
+        a = np.ascontiguousarray(np.asarray(crop.convert("L") if isinstance(crop, Image.Image) else crop, np.uint8))
+        if a.ndim != 2:
+            raise ValueError("word_ink: a gray image is needed")
+        f = self.lib.haller_tools_word_ink
+        f.restype = ctypes.c_int
+        f.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+        out = np.zeros(_WORD_INK_CAPACITY, np.uint8)
+        width = f(self.model, a.ctypes.data, a.shape[1], a.shape[0], out.ctypes.data, out.size)
+        if width < 0:
+            _check(self.lib, width)
+        if width == 0:
+            return None
+        return out[:_WORD_INK_HEIGHT * width].reshape(_WORD_INK_HEIGHT, width).copy()
 
     def read_record(self, photo: Image.Image, words: int | None = None) -> dict:
         """

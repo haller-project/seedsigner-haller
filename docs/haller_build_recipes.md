@@ -49,11 +49,11 @@ To read your own images of test seeds without a device:
 `src/seedsigner/resources/haller/haller-2.bin` is packed from the two int16
 weight files of the training, `haller-2-detector.npz` and
 `haller-2-reader.npz`. They are attached to the
-[Haller-2 release](https://github.com/haller-project/haller/releases/tag/haller-2)
+[Haller-2.1 release](https://github.com/haller-project/haller/releases/tag/haller-2.1)
 of the Haller repository. Their SHA-256 are listed in
 `src/seedsigner/resources/haller/haller-weights.json` (under `sources`, with
 their download addresses under `downloads`) and in
-`releases/haller-2/weights.sha256` of the Haller repository.
+`releases/haller-2.1/weights.sha256` of the Haller repository.
 
 `tools/fetch_weights.py` downloads both files and checks their SHA-256; a file
 that does not match is removed. With `--from DIR` (or the environment
@@ -209,14 +209,15 @@ IDF_PATH=~/esp-idf bash tools/esp32p4/build_firmware.sh /tmp/builder
 as its second and third arguments) and stops if the engine has no vector path
 (an engine older than this release). The image is in
 `/tmp/builder/build/WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_43/`; the build prints
-the `esptool` command that flashes it. The readings on the board are those of
-x86, bit for bit.
+the `esptool` command that flashes it. With the Haller-2 weights, the
+readings on the board were those of x86, bit for bit; the haller-2.1 weights
+have not yet run on a board.
 
 What can be compared without a board: the weights blob of the board,
 `haller_pie.bin` (the blob plus the reordered weights of the vector path,
 written by `install.sh` into `BUILDER/ports/esp32/haller_esp/`),
 is the same file on every host, SHA-256
-`e859b84dc6bd2bb49c90ab400064526f730f9f66f6fa0d8901c1ea34c52a8005`.
+`41a76d1b7d3830724b85967e595bbdfe58851f32a291f46f9fce9dccf95cac01`.
 The firmware image is not reproducible bit for bit: the configuration of the
 builder writes the build date and time into it (`CONFIG_APP_COMPILE_TIME_DATE`,
 without `CONFIG_APP_REPRODUCIBLE_BUILD`). The files and their origin: `tools/esp32p4/README.md`; the

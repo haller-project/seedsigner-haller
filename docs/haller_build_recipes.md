@@ -210,8 +210,9 @@ as its second and third arguments) and stops if the engine has no vector path
 (an engine older than this release). The image is in
 `/tmp/builder/build/WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_43/`; the build prints
 the `esptool` command that flashes it. With the Haller-2 weights, the
-readings on the board were those of x86, bit for bit; the haller-2.1 weights
-have not yet run on a board.
+readings on the board were those of x86, bit for bit. With the haller-2.1
+weights, the firmware of this recipe read the 16 demonstration pages with
+the same status and number of words as x86, in 5.24 s per page on average.
 
 What can be compared without a board: the weights blob of the board,
 `haller_pie.bin` (the blob plus the reordered weights of the vector path,

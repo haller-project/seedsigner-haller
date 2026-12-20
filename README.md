@@ -8,7 +8,7 @@
 > run offline inside signing devices. You show your words to the camera,
 > written on paper or on a seed card, and Haller reads them on the device: you
 > do not type them one by one. This fork is its implementation in SeedSigner;
-> the version it ships is Haller-2. Project site, demonstration and test
+> the version it ships is Haller-2.1. Project site, demonstration and test
 > seeds: [hallerseed.org](https://hallerseed.org).
 >
 > - **Always compare the words read with your paper.** The review of every word

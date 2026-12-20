@@ -35,3 +35,47 @@ Rules for this fork:
 
 Every release, of any component, needs the maintainer's approval. Branch
 pushes never carry tags.
+
+## Steps
+
+A release tags a commit of the published `handwritten-seed` branch. The
+script `tools/release.sh` checks and tags; it publishes only with
+`--publish`.
+
+1. **Prepare** in a commit on the branch: `releases/VERSION/NOTES.md` (the
+   text of the GitHub release, in English, naming the model it embeds as in
+   `haller-weights.json`, e.g. `haller-2.1`, with no `TBD`), and any change of
+   the README. The model release must already be public, with `"published":
+   true` in `src/seedsigner/resources/haller/haller-weights.json`, so that the
+   download addresses of the manifest work.
+2. **Publish the branch** with the usual branch push, without tags. Then
+   `git fetch`.
+3. **Tag locally**:
+
+   ```bash
+   tools/release.sh VERSION --dry-run
+   tools/release.sh VERSION
+   ```
+
+   The script checks the version (`<upstream>-haller.<n>`, `<upstream>` being
+   the `version` of `pyproject.toml`), a clean working tree, the notes, the
+   manifest, that the tag exists neither locally nor on the remote, and that
+   the commit to tag is the head of `REMOTE/handwritten-seed` (default remote
+   `origin`, whose URL must be the one of `haller-project/seedsigner-haller`),
+   with the tree of `HEAD`, the identity of `git config` and UTC dates, and
+   that `haller-2.bin` matches the manifest. It creates the annotated tag,
+   dated like the tagged commit, whose message names the model and the
+   SHA-256 of `haller-2.bin`. It publishes nothing.
+4. **Publish, only with the maintainer's approval**:
+
+   ```bash
+   HALLER_FORK_PUBLISH_APPROVED=VERSION tools/release.sh VERSION --publish
+   ```
+
+   It pushes the tag alone (`refs/tags/VERSION`) and creates the GitHub
+   release with the notes of the tagged commit (`gh`, or the client named by
+   `GH`, logged in to an account that may create releases; the script checks
+   it before pushing the tag). No binary is attached: the weights are attached to the model
+   release, and an OS image is published by `seedsigner-os`.
+5. **Check** the release page, the tag on the remote, and
+   `python3 tools/fetch_weights.py` in a fresh clone of the tag.

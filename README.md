@@ -28,7 +28,11 @@
 > Status: proof of concept, disabled by default (Settings → Advanced →
 > "Handwritten seeds"). It runs on the Raspberry Pi Zero, on a PC, and in the
 > MicroPython application of the ESP32-P4. The official SeedSigner OS images
-> listed below do not include Haller. To build a microSD image with it, use the
+> listed below do not include Haller. For the Raspberry Pi Zero (1.3 or W),
+> download the microSD image with Haller from the
+> [release 0.8.7-haller.1 of my SeedSigner OS fork](https://github.com/haller-project/seedsigner-os/releases/tag/0.8.7-haller.1).
+> Use it with test seeds only: I have started it only in an emulator, not yet on
+> a real Pi Zero. To build an image yourself, or for another board, use the
 > [Haller fork of SeedSigner OS](https://github.com/haller-project/seedsigner-os)
 > (branch `haller-2`), or install Raspberry Pi OS by hand
 > ([recipe](docs/haller_build_recipes.md#3-raspberry-pi-zero)).

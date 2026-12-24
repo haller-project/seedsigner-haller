@@ -55,6 +55,22 @@ static size_t length_of(const uint8_t *blob, size_t size, const char *name)
 #define HW8_HOT
 #endif
 
+/* the innermost loop (wide_2xg, under 200 bytes, five sixths of the instructions): where SRAM is short, it alone */
+#ifndef HW8_HOT_INNER
+#define HW8_HOT_INNER HW8_HOT
+#endif
+/* the same for the constants they read */
+#ifndef HW8_HOT_DATA
+#define HW8_HOT_DATA
+#endif
+/* a cycle counter of the calling core (hw8_wait_cycles), and what a waiting core does between two looks */
+#ifndef HW8_CYCLES
+#define HW8_CYCLES() 0u
+#endif
+#ifndef HW8_RELAX
+#define HW8_RELAX() ((void)0)
+#endif
+
 #define HEAD_PADDED 12   /* outputs of the widened output layer (11 maps and a zero one) */
 
 /* widened weights: outputs by groups of HW8_GROUP (4 or 2) */
@@ -281,7 +297,7 @@ static int block_of(int per_output, int O)
  * per four channels, two activation words for the two pixels, 2 x HW8_GROUP weight words, 4 x HW8_GROUP SMLAD. The
  * 2 x HW8_GROUP sums stay in registers over all the taps of the kernel. The sums are exact (as dot8), so the results are
  * those of the int8 kernels, bit for bit. Taps outside the input read zeros (ZEROS) instead of being skipped. */
-static const uint32_t ZEROS[HW8_WIDE_MAX_C / 4];
+static const uint32_t ZEROS[HW8_WIDE_MAX_C / 4] HW8_HOT_DATA;
 
 static inline uint32_t ld32(const uint8_t *p)
 {
@@ -313,7 +329,7 @@ typedef struct {
 
 /* sums of one group of outputs for two pixels over n segments; w: the group's widened weights. Result: s[k] pixel A,
  * s[HW8_GROUP + k] pixel B. */
-HW8_HOT static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
+HW8_HOT_INNER __attribute__((noinline)) static void wide_2xg(const seg *sg, int n, const uint32_t *w, int32_t *s)
 {
     int32_t a0 = 0, b0 = 0, a1 = 0, b1 = 0;
 #if HW8_GROUP == 4
@@ -402,51 +418,78 @@ HW8_HOT static int segments3x3(const uint8_t *const *rowa, const uint8_t *const 
     return n;
 }
 
-/* conv_pool_row with the widened weights (L->ww, ca and cb multiples of 4). Conv pixels are taken two by two: the two
- * columns of a 2 x 2 pooling window, or two neighbouring output pixels without pooling (pw = 1). best: 2 x L->O sums. */
-HW8_HOT static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
-                               const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int xb, int xe)
+/* outputs [o0, o1) of a layer: their widened weights, biases and multipliers, in place or in the schedule's buffer */
+typedef struct {
+    const uint32_t *w;
+    const int32_t *b, *m;
+    int o0, o1;
+} block;
+
+/* The pixels x (and x + 1 without pooling) of an output row with the widened weights (L->ww, ca and cb multiples of 4),
+ * for the outputs of a block. Conv pixels are taken two by two: the two columns of a 2 x 2 pooling window, or two
+ * neighbouring output pixels without pooling (pw = 1). */
+HW8_HOT __attribute__((noinline)) static void wide_pixels(const hw8_layer *L, int ca, int cb, int win, int ph, int pw,
+    int dil, const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int x, const block *B)
 {
-    const int O = L->O, C = ca + cb, wout = win / pw, G = HW8_GROUP;
-    const size_t gw = (size_t)G * 9 * C / 2;   /* words of weights per group */
-    int blk = HW8_WEIGHT_BLOCK / (9 * C * 2);
-    blk = blk < G ? G : blk - blk % G;
-    blk = blk > O ? O : blk;
+    const int O = L->O, G = HW8_GROUP, wout = win / pw;
+    const size_t gw = (size_t)G * 9 * (ca + cb) / 2;   /* words of weights per group */
     int32_t s[2 * HW8_GROUP];
     seg sg[2][18];
     int n[2];
-    for (int o0 = 0; o0 < O; o0 += blk) {
-        const int o1 = o0 + blk < O ? o0 + blk : O;
-        for (int x = xb; x < xe; x += pw == 2 ? 1 : 2) {
-            const int c0 = pw == 2 ? 2 * x : x, c1 = pw == 2 ? 2 * x + 1 : (x + 1 < win ? x + 1 : x);
-            for (int dy = 0; dy < ph; dy++)
-                n[dy] = segments3x3(ra + dy, cb ? rb + dy : NULL, ca, cb, win, dil, c0, c1, sg[dy]);
-            uint8_t *q = out + (size_t)x * O;
-            for (int o = o0; o < o1; o += G) {
-                const uint32_t *w = L->ww + (size_t)(o / G) * gw;
-                int32_t mA[HW8_GROUP], mB[HW8_GROUP];
-                wide_2xg(sg[0], n[0], w, s);
-                for (int k = 0; k < G; k++)
-                    mA[k] = engine_acc(L->b[o + k], s[k]), mB[k] = engine_acc(L->b[o + k], s[G + k]);
-                for (int dy = 1; dy < ph; dy++) {
-                    wide_2xg(sg[dy], n[dy], w, s);
-                    for (int k = 0; k < G; k++) {
-                        const int32_t u = engine_acc(L->b[o + k], s[k]), v = engine_acc(L->b[o + k], s[G + k]);
-                        mA[k] = u > mA[k] ? u : mA[k], mB[k] = v > mB[k] ? v : mB[k];
-                    }
-                }
-                if (pw == 2) {
-                    for (int k = 0; k < G; k++)
-                        q[o + k] = requant8(mA[k] > mB[k] ? mA[k] : mB[k], L->m[o + k]);
-                } else {
-                    for (int k = 0; k < G; k++)
-                        q[o + k] = requant8(mA[k], L->m[o + k]);
-                    if (x + 1 < wout)
-                        for (int k = 0; k < G; k++)
-                            q[O + o + k] = requant8(mB[k], L->m[o + k]);
-                }
+    const int c0 = pw == 2 ? 2 * x : x, c1 = pw == 2 ? 2 * x + 1 : (x + 1 < win ? x + 1 : x);
+    for (int dy = 0; dy < ph; dy++)
+        n[dy] = segments3x3(ra + dy, cb ? rb + dy : NULL, ca, cb, win, dil, c0, c1, sg[dy]);
+    uint8_t *q = out + (size_t)x * O;
+    const uint32_t *w = B->w;
+    const int32_t *bias = B->b, *mul = B->m;
+    for (int o = B->o0; o < B->o1; o += G, w += gw, bias += G, mul += G) {
+        int32_t mA[HW8_GROUP], mB[HW8_GROUP];
+        wide_2xg(sg[0], n[0], w, s);
+        for (int k = 0; k < G; k++)
+            mA[k] = engine_acc(bias[k], s[k]), mB[k] = engine_acc(bias[k], s[G + k]);
+        for (int dy = 1; dy < ph; dy++) {
+            wide_2xg(sg[dy], n[dy], w, s);
+            for (int k = 0; k < G; k++) {
+                const int32_t u = engine_acc(bias[k], s[k]), v = engine_acc(bias[k], s[G + k]);
+                mA[k] = u > mA[k] ? u : mA[k], mB[k] = v > mB[k] ? v : mB[k];
             }
         }
+        if (pw == 2) {
+            for (int k = 0; k < G; k++)
+                q[o + k] = requant8(mA[k] > mB[k] ? mA[k] : mB[k], mul[k]);
+        } else {
+            for (int k = 0; k < G; k++)
+                q[o + k] = requant8(mA[k], mul[k]);
+            if (x + 1 < wout)
+                for (int k = 0; k < G; k++)
+                    q[O + o + k] = requant8(mB[k], mul[k]);
+        }
+    }
+}
+
+/* outputs per block: whole groups whose weights (taps x C int16 each) take at most `bytes`, at least one group */
+static int wide_block(int taps, int C, int O, size_t bytes)
+{
+    const int G = HW8_GROUP;
+    int blk = (int)(bytes / ((size_t)taps * C * 2));
+    blk = blk < G ? G : blk - blk % G;
+    return blk > O ? O : blk;
+}
+
+static inline block block_in_place(const hw8_layer *L, int taps, int o0, int blk)
+{
+    return (block){L->ww + (size_t)o0 * taps * L->C / 2, L->b + o0, L->m + o0, o0, o0 + blk < L->O ? o0 + blk : L->O};
+}
+
+/* pixels [xb, xe) of an output row with the widened weights, block after block */
+HW8_HOT static void conv_pool_row_wide(const hw8_layer *L, int ca, int cb, int win, int ph, int pw, int dil,
+                               const uint8_t *const *ra, const uint8_t *const *rb, uint8_t *out, int xb, int xe)
+{
+    const int blk = wide_block(9, ca + cb, L->O, HW8_WEIGHT_BLOCK);
+    for (int o0 = 0; o0 < L->O; o0 += blk) {
+        const block B = block_in_place(L, 9, o0, blk);
+        for (int x = xb; x < xe; x += pw == 2 ? 1 : 2)
+            wide_pixels(L, ca, cb, win, ph, pw, dil, ra, rb, out, x, &B);
     }
 }
 
@@ -554,6 +597,175 @@ static void split_run(void (*fn)(void *), row_job *j, int n, int step)
     par_fn(par_ctx, fn, j, &k);
 }
 
+/* ---------- schedule: both cores in the same block of weights (hw8_schedule) ---------- */
+
+static hw8_schedule sched;
+uint32_t hw8_wait_cycles[2];
+
+void hw8_set_schedule(const hw8_schedule *s)
+{
+    if (s)
+        sched = *s;
+    else
+        memset(&sched, 0, sizeof sched);
+}
+
+HW8_HOT __attribute__((noinline)) static void wide_frames(const hw8_layer *L, const uint8_t *in, int T, int dil,
+                                                          uint8_t *out, int t, const block *B);
+
+/* a layer (or a row of it) computed pair by pair: for each block of weights, each row, each pair of conv pixels. Two
+ * cores take every other pair, so they have the same work and stay in the same block. */
+typedef struct {
+    const hw8_layer *L;
+    int taps;                       /* 9: 3x3 kernel; 3: along the frames */
+    int ca, cb, win, ph, pw, dil;   /* 3 taps: win frames */
+    const uint8_t *const (*ra)[4], *const *rb;   /* per row; rb: one row only */
+    const uint8_t *in;              /* 3 taps */
+    uint8_t *out;
+    size_t row_bytes;
+    int rows, blk, window;
+    void *buf;                      /* NULL: weights read in place */
+    int from8;
+    int loaded, at[2];              /* between the cores: blocks in buf so far, pairs each core is past */
+} pair_run;
+
+typedef struct {
+    pair_run *R;
+    int me, n;
+} pair_job;
+
+HW8_HOT __attribute__((noinline)) static void wait_for(const int *p, int v, int me)
+{
+    if (__atomic_load_n(p, __ATOMIC_ACQUIRE) >= v)
+        return;
+    const uint32_t t0 = HW8_CYCLES();
+    while (__atomic_load_n(p, __ATOMIC_ACQUIRE) < v)
+        HW8_RELAX();
+    hw8_wait_cycles[me] += HW8_CYCLES() - t0;
+}
+
+static inline uint32_t widen_even(uint32_t k)   /* bytes 0 and 2, signed, as a pair of int16 */
+{
+#if !defined(HW_GENERIC) && defined(__ARM_FEATURE_DSP)
+    return sxtb16(k);
+#else
+    return (uint32_t)(uint16_t)(int8_t)(k & 0xff) | (uint32_t)(uint16_t)(int8_t)(k >> 16 & 0xff) << 16;
+#endif
+}
+
+/* q quads of int8 weights widened to words two groups' width apart (the order of hw8_layer.ww); returns the next word */
+static inline uint32_t *widen_run(uint32_t *d, const int8_t *w, int q)
+{
+    for (int i = 0; i < q; i++, w += 4, d += 2 * HW8_GROUP) {
+        uint32_t k;
+        memcpy(&k, w, 4);
+        d[0] = widen_even(k);
+        d[1] = widen_even(k >> 8 | k << 24);
+    }
+    return d;
+}
+
+/* the weights, biases and multipliers of block B into the buffer; B then points there */
+HW8_HOT __attribute__((noinline)) static void load_block(const pair_run *R, block *B)
+{
+    const hw8_layer *L = R->L;
+    const int n = B->o1 - B->o0, C = R->ca + R->cb, G = HW8_GROUP;
+    const size_t words = (size_t)n * R->taps * C / 2;
+    uint32_t *d = R->buf;
+    if (R->from8) {
+        for (int k = 0; k < n; k++) {
+            uint32_t *p = d + (size_t)(k / G) * G * R->taps * C / 2 + 2 * (k % G);
+            const int8_t *w = L->w + (size_t)(B->o0 + k) * R->taps * C;
+            if (!R->cb) {
+                widen_run(p, w, R->taps * C / 4);
+            } else {   /* per kernel row, the taps of input a then those of input b */
+                for (int ky = 0; ky < 3; ky++, w += 3 * C) {
+                    for (int kx = 0; kx < 3; kx++)
+                        p = widen_run(p, w + kx * C, R->ca / 4);
+                    for (int kx = 0; kx < 3; kx++)
+                        p = widen_run(p, w + kx * C + R->ca, R->cb / 4);
+                }
+            }
+        }
+    } else {
+        for (size_t i = 0; i < words; i++)
+            d[i] = B->w[i];
+    }
+    int32_t *b = (int32_t *)d + words, *m = b + n;
+    for (int k = 0; k < n; k++)
+        b[k] = B->b[k], m[k] = B->m[k];
+    *B = (block){d, b, m, B->o0, B->o1};
+}
+
+HW8_HOT static void job_pairs(void *p)
+{
+    const pair_job *j = p;
+    pair_run *R = j->R;
+    const int me = j->me, two = j->n == 2, step = R->pw == 2 ? 1 : 2, wout = R->win / R->pw;
+    int u = 0, loads = 0;
+    for (int o0 = 0; o0 < R->L->O; o0 += R->blk) {
+        block B = block_in_place(R->L, R->taps, o0, R->blk);
+        if (R->buf) {
+            loads++;
+            if (me == 0) {
+                if (two)   /* the other core is done with the block before */
+                    wait_for(&R->at[1], u, me);
+                load_block(R, &B);
+                __atomic_store_n(&R->loaded, loads, __ATOMIC_RELEASE);
+            } else {
+                wait_for(&R->loaded, loads, me);
+                const int n = B.o1 - B.o0;
+                const uint32_t *d = R->buf;
+                const int32_t *b = (const int32_t *)d + (size_t)n * R->taps * R->L->C / 2;
+                B = (block){d, b, b + n, B.o0, B.o1};
+            }
+        }
+        for (int r = 0; r < R->rows; r++)
+            for (int x = 0; x < wout; x += step, u++) {
+                if (two && (u & 1) != me)
+                    continue;
+                if (two && R->window)
+                    wait_for(&R->at[!me], u - R->window, me);
+                uint8_t *out = R->out + (size_t)r * R->row_bytes;
+                if (R->taps == 9)
+                    wide_pixels(R->L, R->ca, R->cb, R->win, R->ph, R->pw, R->dil, R->ra[r], R->rb, out, x, &B);
+                else
+                    wide_frames(R->L, R->in, R->win, R->dil, out, x, &B);
+                __atomic_store_n(&R->at[me], u + 1, __ATOMIC_RELEASE);
+            }
+        __atomic_store_n(&R->at[me], u, __ATOMIC_RELEASE);
+    }
+}
+
+static void run_pairs(pair_run *R)
+{
+    const int C = R->ca + R->cb;
+    size_t bytes = sched.block ? (size_t)sched.block : HW8_WEIGHT_BLOCK;
+    if (sched.load && sched.buf) {   /* room for a block, its biases and multipliers: at least one group of outputs */
+        const size_t one = (size_t)R->taps * C * 2 + 8;
+        const size_t fit = sched.buf_size / one * one;
+        if (fit >= HW8_GROUP * one) {
+            const size_t room = fit / one * (one - 8);
+            bytes = bytes < room ? bytes : room;
+            R->buf = sched.buf;
+            R->from8 = sched.load == 2;
+        }
+    }
+    R->blk = wide_block(R->taps, C, R->L->O, bytes);
+    const int n = par_fn && sched.pairs && R->win >= 4 ? 2 : 1;
+    R->window = sched.window;
+    pair_job a = {R, 0, n}, b = {R, 1, n};
+    if (n == 2)
+        par_fn(par_ctx, job_pairs, &a, &b);
+    else
+        job_pairs(&a);
+}
+
+static int scheduled(void)
+{
+    return sched.pairs || sched.whole || sched.load;
+}
+
 /* One output row of a 3x3 convolution (zero padding) followed by ph x pw max pooling and requantization.
  * Input: win columns, ca channels from rows ra[], and cb channels from rows rb[] at half the resolution (nearest
  * upsampling by 2, concatenated after the ca channels; cb = 0: none). ra[k] and rb[k] are the input rows
@@ -569,6 +781,13 @@ static void conv_pool_row(const hw8_layer *L, int ca, int cb, int win, int ph, i
         return;
     }
     if (L->ww && ca % 4 == 0 && cb % 4 == 0 && ph <= 2 && pw <= 2 && (pw == 1 || win % 2 == 0)) {
+        if (scheduled()) {
+            const uint8_t *const rows[1][4] = {{ra[0], ra[1], ra[2], ph == 2 ? ra[3] : NULL}};
+            pair_run R = {.L = L, .taps = 9, .ca = ca, .cb = cb, .win = win, .ph = ph, .pw = pw, .dil = dil, .ra = rows,
+                          .rb = rb, .out = out, .rows = 1};
+            run_pairs(&R);
+            return;
+        }
         row_job j = {L, ca, cb, win, ph, pw, dil, ra, rb, out, 0, 0};
         split_run(job_wide, &j, win / pw, pw == 2 ? 1 : 2);
         return;
@@ -1189,6 +1408,16 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
                        int32_t *sum, int32_t *best)
 {
     const uint8_t *ra[4];
+    if (sched.whole && L->ww && c % 4 == 0 && ph <= 2 && h / ph <= 8 && (pw == 1 || (pw == 2 && w % 2 == 0))) {
+        const uint8_t *rows[8][4];
+        for (int r = 0; r < h / ph; r++)
+            rows_of(in, h, w, c, ph, r, rows[r]);
+        pair_run R = {.L = L, .taps = 9, .ca = c, .win = w, .ph = ph, .pw = pw, .dil = 1,
+                      .ra = (const uint8_t *const (*)[4])rows, .out = out, .row_bytes = (size_t)(w / pw) * L->O,
+                      .rows = h / ph};
+        run_pairs(&R);
+        return;
+    }
     for (int r = 0; r < h / ph; r++) {
         rows_of(in, h, w, c, ph, r, ra);
         conv_pool_row(L, c, 0, w, ph, pw, 1, ra, NULL, out + (size_t)r * (w / pw) * L->O, sum, best);
@@ -1196,39 +1425,44 @@ static void conv_layer(const hw8_layer *L, const uint8_t *in, int h, int w, int 
 }
 
 /* kernel 3 along the frames, dilation dil, zero padding; weights [O][3][C] */
+/* the frames t and t + 1 (of T) with the widened weights, for the outputs of a block */
+HW8_HOT __attribute__((noinline)) static void wide_frames(const hw8_layer *L, const uint8_t *in, int T, int dil,
+                                                          uint8_t *out, int t, const block *B)
+{
+    const int O = L->O, C = L->C, G = HW8_GROUP, t1 = t + 1 < T ? t + 1 : t;
+    const size_t gw = (size_t)G * 3 * C / 2;
+    seg sg[3];
+    int32_t s[2 * HW8_GROUP];
+    int n = 0;
+    if (dil == 1 && t >= 1 && t1 + 1 < T) {
+        sg[n++] = (seg){in + (size_t)(t - 1) * C, in + (size_t)(t1 - 1) * C, 3 * C / 4};
+    } else {
+        for (int j = 0; j < 3; j++) {
+            const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
+            sg[n++] = (seg){u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS,
+                            u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS, C / 4};
+        }
+    }
+    const uint32_t *w = B->w;
+    const int32_t *bias = B->b, *mul = B->m;
+    for (int o = B->o0; o < B->o1; o += G, w += gw, bias += G, mul += G) {
+        wide_2xg(sg, n, w, s);
+        for (int k = 0; k < G; k++) {
+            out[(size_t)t * O + o + k] = requant8(engine_acc(bias[k], s[k]), mul[k]);
+            if (t + 1 < T)
+                out[(size_t)(t + 1) * O + o + k] = requant8(engine_acc(bias[k], s[G + k]), mul[k]);
+        }
+    }
+}
+
 /* conv1d with the widened weights, frames [tb, te) (tb even), two at a time */
 HW8_HOT static void conv1d_wide(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out, int tb, int te)
 {
-    const int O = L->O, G = HW8_GROUP;
-    const size_t gw = (size_t)G * 3 * C / 2;
-    int blk = HW8_WEIGHT_BLOCK / (3 * C * 2);
-    blk = blk < G ? G : blk - blk % G;
-    blk = blk > O ? O : blk;
-    seg sg[3];
-    int32_t s[2 * HW8_GROUP];
-    for (int o0 = 0; o0 < O; o0 += blk) {
-        const int o1 = o0 + blk < O ? o0 + blk : O;
-        for (int t = tb; t < te; t += 2) {
-            const int t1 = t + 1 < T ? t + 1 : t;
-            int n = 0;
-            if (dil == 1 && t >= 1 && t1 + 1 < T) {
-                sg[n++] = (seg){in + (size_t)(t - 1) * C, in + (size_t)(t1 - 1) * C, 3 * C / 4};
-            } else {
-                for (int j = 0; j < 3; j++) {
-                    const int u0 = t + (j - 1) * dil, u1 = t1 + (j - 1) * dil;
-                    sg[n++] = (seg){u0 >= 0 && u0 < T ? in + (size_t)u0 * C : (const uint8_t *)ZEROS,
-                                    u1 >= 0 && u1 < T ? in + (size_t)u1 * C : (const uint8_t *)ZEROS, C / 4};
-                }
-            }
-            for (int o = o0; o < o1; o += G) {
-                wide_2xg(sg, n, L->ww + (size_t)(o / G) * gw, s);
-                for (int k = 0; k < G; k++) {
-                    out[(size_t)t * O + o + k] = requant8(engine_acc(L->b[o + k], s[k]), L->m[o + k]);
-                    if (t + 1 < T)
-                        out[(size_t)(t + 1) * O + o + k] = requant8(engine_acc(L->b[o + k], s[G + k]), L->m[o + k]);
-                }
-            }
-        }
+    const int blk = wide_block(3, C, L->O, HW8_WEIGHT_BLOCK);
+    for (int o0 = 0; o0 < L->O; o0 += blk) {
+        const block B = block_in_place(L, 3, o0, blk);
+        for (int t = tb; t < te; t += 2)
+            wide_frames(L, in, T, dil, out, t, &B);
     }
 }
 
@@ -1249,6 +1483,12 @@ static void job_conv1d(void *p)
 static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil, uint8_t *out)
 {
     if (L->ww && C % 4 == 0) {   /* widened kernel, frames two by two, split between the cores */
+        if (scheduled()) {
+            pair_run R = {.L = L, .taps = 3, .ca = C, .win = T, .ph = 1, .pw = 1, .dil = dil, .in = in, .out = out,
+                          .rows = 1};
+            run_pairs(&R);
+            return;
+        }
         frame_job j = {L, in, T, C, dil, out, 0, T};
         if (!par_fn || T < 4) {
             job_conv1d(&j);
@@ -1272,6 +1512,27 @@ static void conv1d(const hw8_layer *L, const uint8_t *in, int T, int C, int dil,
                 }
                 out[(size_t)t * O + o] = requant8(engine_acc(L->b[o], s), L->m[o]);
             }
+    }
+}
+
+/* the reader's output layer, classes [xb, xe) */
+typedef struct {
+    const hw8_reader *r;
+    const uint8_t *a;
+    int T, xb, xe;
+    float *out;
+} out_job;
+
+HW8_HOT static void job_out(void *p)
+{
+    const out_job *j = p;
+    const hw8_reader *r = j->r;
+    const int d = r->hidden;
+    for (int k = j->xb; k < j->xe; k++) {
+        const float scale = r->so[k], bias = r->bo[k];
+        for (int t = 0; t < j->T; t++)
+            j->out[(size_t)k * j->T + t] =
+                (float)engine_acc(0, dot8(j->a + (size_t)t * d, r->wo + (size_t)k * d, d)) * scale + bias;
     }
 }
 
@@ -1320,6 +1581,16 @@ int hw8_reader_logits(const hw8_reader *r, const uint8_t *strip, int width, void
             memcpy(a + (size_t)t * 2 * c3 + (size_t)h * c3, b + ((size_t)h * W4 + t) * c3, (size_t)c3);
     conv1d(&r->l[4], a, W4, 2 * c3, 1, b);
     conv1d(&r->l[5], b, W4, d, 2, a);
+    if (scheduled()) {   /* a class for all the frames, then the next: its weights are read once */
+        out_job j = {r, a, T, 0, r->classes, out}, k = j;
+        if (par_fn && sched.pairs) {
+            j.xe = k.xb = r->classes / 2;
+            par_fn(par_ctx, job_out, &j, &k);
+        } else {
+            job_out(&j);
+        }
+        return T;
+    }
     for (int t = 0; t < T; t++)
         for (int k = 0; k < r->classes; k++)
             out[(size_t)k * T + t] =

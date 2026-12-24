@@ -2,7 +2,9 @@
  * Same-bits test across targets: runs the int8 detector and reader on pseudo-random pictures and strips (fixed
  * generator) and prints a hash of every output bit. The host build and a build for the device (or an emulator of its
  * instruction set) must print the same lines.
- *   hw8_selftest WEIGHTS.bin [height width [split]]
+ *   hw8_selftest WEIGHTS.bin [height width [split|threads|one [PAIRS WINDOW WHOLE LOAD BLOCK BUF]]]
+ * PAIRS ...: the members of hw8_schedule (BUF: bytes of its buffer). threads (built with -DHW8_THREADS): the two jobs
+ * at the same time, needed by WINDOW and by LOAD with PAIRS.
  * split: the rows are split between two jobs (hw8_set_parallel), run one after the other, second half first; the
  * hashes must be those of the run without split.
  */
@@ -47,11 +49,41 @@ static void two_jobs(void *ctx, void (*job)(void *), void *arg0, void *arg1)
     job(arg0);
 }
 
+#ifdef HW8_THREADS
+#include <pthread.h>
+typedef struct { void (*job)(void *); void *arg; } call_t;
+static void *call(void *p)
+{
+    ((call_t *)p)->job(((call_t *)p)->arg);
+    return NULL;
+}
+static void two_threads(void *ctx, void (*job)(void *), void *arg0, void *arg1)
+{
+    ++*(long *)ctx;
+    pthread_t t;
+    call_t c = {job, arg1};
+    if (pthread_create(&t, NULL, call, &c))
+        abort();
+    job(arg0);
+    pthread_join(t, NULL);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static long splits;
     if (argc > 4 && !strcmp(argv[4], "split"))
         hw8_set_parallel(two_jobs, &splits);
+#ifdef HW8_THREADS
+    if (argc > 4 && !strcmp(argv[4], "threads"))
+        hw8_set_parallel(two_threads, &splits);
+#endif
+    if (argc > 10) {
+        hw8_schedule sc = {atoi(argv[5]), atoi(argv[6]), atoi(argv[7]), atoi(argv[8]), atoi(argv[9]), NULL,
+                           (size_t)atoi(argv[10])};
+        sc.buf = malloc(sc.buf_size + 4);
+        hw8_set_schedule(&sc);
+    }
     if (argc < 2)
         return 2;
     const int H = argc > 3 ? atoi(argv[2]) : 384, W = argc > 3 ? atoi(argv[3]) : 480;

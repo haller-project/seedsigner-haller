@@ -49,6 +49,24 @@
 typedef void (*hw8_par_fn)(void *ctx, void (*job)(void *arg), void *arg0, void *arg1);
 void hw8_set_parallel(hw8_par_fn fn, void *ctx);
 
+/* How the widened layers are gone through: speed only, the results do not depend on it. All zero (default): each core
+ * takes half of each row, and goes through the blocks of weights (HW8_WEIGHT_BLOCK) at its own pace. Weights are read in
+ * place from flash through a cache both cores share: cores that drift into different blocks evict each other's weights. */
+typedef struct {
+    int pairs;         /* two cores take every other pair of pixels of each block: the same work, in the same block */
+    int window;        /* with pairs: a core at most this many pairs ahead of the other; 0: never waits (jobs that run
+                        * one after the other). Both jobs must run at the same time when set, or when load is */
+    int whole;         /* reader layers held whole: a block of weights serves all the rows before the next one */
+    int load;          /* 1: each block copied into buf before it is used; 2: widened there from the int8 weights,
+                        * half the bytes of flash; 0: read in place */
+    int block;         /* bytes of weights per block; 0: HW8_WEIGHT_BLOCK */
+    void *buf;         /* 4-byte aligned; a layer whose smallest block does not fit is read in place */
+    size_t buf_size;
+} hw8_schedule;
+void hw8_set_schedule(const hw8_schedule *s);
+
+extern uint32_t hw8_wait_cycles[2];   /* cycles (HW8_CYCLES) each core waited for the other inside the layers */
+
 typedef struct {
     const int8_t *w;     /* [O][taps][C] */
     const int32_t *b;    /* [O] */

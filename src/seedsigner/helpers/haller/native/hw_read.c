@@ -186,6 +186,9 @@ int hw_ctx_rows(hw_ctx *ctx, hw_rowsrc *src)
     if (!src || hw_ctx_photo(ctx, NULL, src->w, src->h))
         return -1;
     ctx->rows = src;
+    ctx->ceiling = ctx->search.next + ctx->search.left;
+    ctx->gray = 0;
+    memset(src->slot, 0, sizeof src->slot);
     return 0;
 }
 #endif
@@ -476,6 +479,7 @@ int hw_line_crop(hw_ctx *ctx, const hw_crop *c, int top, int h, uint8_t **pixels
         return 0;
     }
 #endif
+    (void)h;
     const int done = hw_crop_pixels(ctx, c, pixels);
     if (!done)
         *pixels += (size_t)top * c->w;

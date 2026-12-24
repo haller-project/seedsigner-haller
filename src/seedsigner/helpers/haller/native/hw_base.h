@@ -22,6 +22,10 @@ typedef struct {
     int failed;   /* set when a request did not fit: every later one fails too */
     uint8_t **high;   /* NULL, or the highest end of a request of this arena and of its copies (what the reading
                          wrote, for haller_wipe) */
+#ifdef HW_ROW_SOURCE
+    uint8_t *reach;   /* the highest end of a request since the caller last set it: the free memory above it was not
+                         written by an owner of the arena (hw_crop_reduced keeps rows of the photo there) */
+#endif
 } hw_arena;
 
 /* Clears `size` bytes that held a secret: the barrier keeps the compiler from leaving out the stores to memory that
@@ -34,7 +38,7 @@ static inline void hw_wipe(void *p, size_t size)
 
 static inline hw_arena hw_arena_of(void *buffer, size_t size)
 {
-    hw_arena a = {buffer, size, buffer == NULL, NULL};
+    hw_arena a = {.next = buffer, .left = size, .failed = buffer == NULL};
     return a;
 }
 
@@ -78,6 +82,10 @@ static inline void *hw_take_at(hw_arena *a, size_t bytes HW_SITE_ARGS)
 #endif
     if (a->high && a->next > *a->high)
         *a->high = a->next;
+#ifdef HW_ROW_SOURCE
+    if (a->next > a->reach)
+        a->reach = a->next;
+#endif
     return p;
 }
 

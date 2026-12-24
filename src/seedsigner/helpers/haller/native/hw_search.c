@@ -51,6 +51,10 @@ int hw_box_new(hw_ctx *ctx)
     if (ctx->search.failed || ctx->search.left < sizeof(hw_obox))
         return HW_FAIL;
     ctx->search.left -= sizeof(hw_obox);
+#ifdef HW_ROW_SOURCE
+    if (ctx->search.next + ctx->search.left < ctx->ceiling)
+        ctx->ceiling = ctx->search.next + ctx->search.left;
+#endif
     if (ctx->marks && (!ctx->marks->boxes || (uint8_t *)&HW_BOX(ctx, ctx->nboxes) < ctx->marks->boxes))
         ctx->marks->boxes = (uint8_t *)&HW_BOX(ctx, ctx->nboxes);
 #endif
@@ -605,6 +609,19 @@ static int det_cut_down(hw_ctx *ctx, hw_det *d, hw_maps *m)
 }
 #endif
 
+#if defined(HW_ROW_SOURCE) && defined(HW_LEAN_SEARCH)
+/* the rows of the photo read from now on kept in the free memory of the search part (hw_rowsrc_spare), until its next
+   request */
+static void spare_rows(hw_ctx *ctx, int whole)
+{
+    hw_arena *const s = &ctx->search;
+    uint8_t *const top = s->next + s->left;
+    hw_rowsrc_spare(ctx->rows, whole, s->next, top, s->reach, ctx->ceiling);
+    s->reach = s->next;
+    ctx->ceiling = top;
+}
+#endif
+
 int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
 {
     const hw_engine *e = ctx->e;
@@ -681,15 +698,39 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
         return HW_FAIL;
     /* the median gray of the resampled picture from a first pass over its rows */
     size_t count[256] = {0};
+#ifdef HW_ROW_SOURCE
+    /* the gray of the paper (hw_reduced_median of the photo by 16) from the same pass, when it reads the whole photo */
+    hw_median_rows gray;
+    const size_t gray_size = hw_median_rows_size(ctx->pw, 16);
+    void *gray_work = ctx->rows && !region && !ctx->gray ? hw_take(&a, gray_size) : NULL;
+    if (a.failed)
+        return HW_FAIL;
+    if (gray_work)
+        hw_median_rows_init(&gray, ctx->rows, 16, gray_work);
+#ifdef HW_LEAN_SEARCH
+    if (ctx->rows)
+        spare_rows(ctx, 1);
+#endif
+#endif
     for (int y = 0; y < h; y++) {
         if (hw_resample_stream_row(&src.rs, y, line))
             return HW_FAIL;
         for (int x = 0; x < w; x++)
             count[line[x]]++;
+#ifdef HW_ROW_SOURCE
+        if (gray_work)
+            hw_median_rows_held(&gray);
+#endif
     }
 #ifdef HW_ROW_SOURCE
+    if (ctx->rows)
+        hw_rowsrc_spare(ctx->rows, 0, NULL, NULL, NULL, NULL);
     if (ctx->rows && ctx->rows->failed)
         return HW_FAIL;
+    if (gray_work) {
+        ctx->gray = 1 + hw_median_rows_done(&gray);   /* 0 when a row was missed: computed when asked */
+        hw_give_back(&a, gray_work, gray_size);
+    }
 #endif
     const int fill = median_of_counts(count, (size_t)w * h);
     const int ox = (width - (int)w) / 2, oy = (height - (int)h) / 2;
@@ -761,7 +802,16 @@ int hw_detect(hw_ctx *ctx, const int *region, hw_det *d)
                      e->height_factor > 0 && e->height_factor != 1.0};
     if (!store || !nwork || d->mw > HW_MAPS_ROW_MAX)
         return HW_FAIL;
-    if (hw8_bench_detector_run_rows(input_row, &src, height, width, sink_row, &sink, nwork, nsize) <= 0)
+#if defined(HW_ROW_SOURCE) && defined(HW_LEAN_SEARCH)
+    if (ctx->rows)
+        spare_rows(ctx, 1);
+#endif
+    const int run = hw8_bench_detector_run_rows(input_row, &src, height, width, sink_row, &sink, nwork, nsize);
+#ifdef HW_ROW_SOURCE
+    if (ctx->rows)
+        hw_rowsrc_spare(ctx->rows, 0, NULL, NULL, NULL, NULL);
+#endif
+    if (run <= 0)
         return HW_FAIL;
 #else
     if (!maps || !nwork)
@@ -1260,8 +1310,12 @@ static int crop_reduced_in(hw_ctx *ctx, hw_arena *a, int factor, const double *q
     int size[2], done;
 #ifdef HW_ROW_SOURCE
     if (ctx->rows) {
+#ifdef HW_LEAN_SEARCH
+        spare_rows(ctx, 0);
+#endif
         done = factor == 1 ? hw_rectified_crop_src(ctx->rows, quad, fill, w * h, px, size)
                            : hw_rectified_crop_reduced_src(ctx->rows, factor, quad, fill, w * h, px, size);
+        hw_rowsrc_spare(ctx->rows, 0, NULL, NULL, NULL, NULL);
     } else
 #endif
     if (factor == 1) {
@@ -1598,6 +1652,19 @@ int hw_ink_strip(hw_ctx *ctx, const hw_det *d, int box, double a0, double a1, do
     for (int j = 0; j < 8; j++)
         q[j] = q[j] / (double)r;
     return hw_crop_reduced(ctx, (int)r, q, ctx->fill, out, rows, cols);
+}
+
+int hw_crop_measure(hw_ctx *ctx, const double *quad, int *rows, int *cols)
+{
+    hw_crop_size(quad, cols, rows);
+    const size_t n = (size_t)*cols * *rows + 1;
+    uint8_t *px = hw_take(&ctx->search, n);
+    if (!px)
+        return HW_FAIL;
+    hw_give_back(&ctx->search, px, n);
+    const double dst[8] = {0, 0, *cols, 0, *cols, *rows, 0, *rows};
+    double a[8];
+    return hw_homography(quad, dst, a) ? HW_SINGULAR : 0;
 }
 
 int hw_recut(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels)

@@ -295,6 +295,18 @@ int hw_rectified_crop_src(hw_rowsrc *src, const double *quad, int fill, int capa
 int hw_rectified_crop_reduced_src(hw_rowsrc *src, int factor, const double *quad, int fill, int capacity,
                                   uint8_t *out, int *size);
 int hw_reduced_median_src(hw_rowsrc *src, int factor, uint8_t *work);
+/* The same median while the rows of the source are read in order by something else: hw_median_rows_held after each read
+   (the rows of the band not counted yet), then hw_median_rows_done: the median, or -1 if a row was missed.
+   work: hw_median_rows_size bytes, 4-byte aligned. factor * factor * 255 and the number of reduced pixels: 32 bits. */
+typedef struct {
+    hw_rowsrc *src;
+    int factor, next, missed;     /* next: the first row not counted */
+    uint32_t *sum, *count;        /* the sums of the reduced row under way, the histogram of those done */
+} hw_median_rows;
+size_t hw_median_rows_size(int w, int factor);
+void hw_median_rows_init(hw_median_rows *m, hw_rowsrc *src, int factor, void *work);
+void hw_median_rows_held(hw_median_rows *m);
+int hw_median_rows_done(const hw_median_rows *m);
 #endif
 
 /*

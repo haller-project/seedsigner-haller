@@ -303,8 +303,12 @@ int hw_resample_l(const uint8_t *in, int w, int h, int ow, int oh, int filter, v
  * fetched with the rows around it, asked by groups of HW_ROW_ALIGN rows from a multiple of HW_ROW_ALIGN (the MCU rows
  * of a JPEG). hw_rowsrc_row returns the row y (valid until the next call); after a failure of `fn` every row reads as
  * zeros and `failed` stays set: the caller checks it after each operation. `fetched` counts the rows asked of `fn`.
+ *
+ * Spare memory (hw_rowsrc_spare): groups of HW_ROW_ALIGN rows asked before are kept in memory that is free for the
+ * moment, and copied from there when asked again. The memory is cut in slots counted down from `end`.
  */
 #define HW_ROW_ALIGN 16
+#define HW_ROW_SLOTS 12
 typedef struct {
     int (*fn)(void *user, int y0, int y1, uint8_t *out);
     void *user;
@@ -313,6 +317,10 @@ typedef struct {
     int b0, b1;                   /* rows held: [b0, b1) */
     int failed;
     long fetched, calls;          /* rows asked of fn, calls of fn */
+    uint8_t *end;                 /* spare memory: slot i holds HW_ROW_ALIGN rows from end - (i + 1) slots */
+    int slots;                    /* bits: the slots that may be written now, 0 outside of hw_rowsrc_spare */
+    int whole;                    /* the photo read whole, over and over: the rows kept are not replaced */
+    int16_t slot[HW_ROW_SLOTS];   /* 1 + the group of rows held by each slot, 0 none */
 } hw_rowsrc;
 /* the source on `band` (band_size bytes: rows of w bytes, rounded down to a multiple of HW_ROW_ALIGN, at least
    HW_ROW_ALIGN); 0, or -1 when the band is too small */
@@ -325,6 +333,10 @@ static inline const uint8_t *hw_rowsrc_row(hw_rowsrc *s, int y)
         return s->band + (size_t)(y - s->b0) * s->w;
     return hw_rowsrc_miss(s, y);
 }
+/* From now on (and until the next call) groups of rows may be kept in the memory [lo, hi), and those kept before are
+   still there when they lie in [kept_lo, kept_hi), written by nobody else since. hi NULL: none may be kept or read.
+   whole: the reads to come are of the whole photo, from its top. */
+void hw_rowsrc_spare(hw_rowsrc *s, int whole, const uint8_t *lo, uint8_t *hi, const uint8_t *kept_lo, const uint8_t *kept_hi);
 /* the rows [y0, y1] about to be read (a crop): fetched together when they fit in the band and are not all held */
 void hw_rowsrc_want(hw_rowsrc *s, int y0, int y1);
 #endif

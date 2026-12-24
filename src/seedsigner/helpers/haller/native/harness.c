@@ -113,8 +113,8 @@ static size_t resample_bound(int rw, int rh, const hw_word_settings *s)
  *   the integers of the integral image, the mean total / area is rounded as in the HW_FLOAT_BOX path; no float copy of
  *   the pixels, no integral image, no background plane;
  * - no ink plane: the ink is computed again row by row (the same operations) at each pass that reads it: the passes of
- *   the 99.5th percentile (a radix selection on the bits of the floats: the same two order statistics), the masks and
- *   the word box;
+ *   the 99.5th percentile (the largest values kept in a heap: the same two order statistics), the masks and the word
+ *   box;
  * - the masks as bits: the mask of the text without the long runs of faint ink (and the row above and below them)
  *   kept as one bit per pixel, the long runs of a row as bits in a ring of three rows; the row profile computed with
  *   the mask;
@@ -193,76 +193,44 @@ static void lean_ink_row(lean_ink *it, float *ink)
     it->y = y + 1;
 }
 
-/* key of a float whose unsigned order is the order of the floats */
-static inline uint32_t lean_key(float v)
+/* the k-th smallest ink value of the line and the one after it in sorted order (hw_order_pair), in one pass of the ink
+   rows (row: room for one row): `top`, room for the n - k largest values, is a heap, the smallest first. The ink lies
+   in [0, 1]: the bits of its floats have their order. */
+static void lean_order_pair(lean_ink *it, float *row, uint32_t *top, int k, double *out)
 {
-    uint32_t u;
-    memcpy(&u, &v, sizeof u);
-    return u & 0x80000000u ? ~u : u | 0x80000000u;
-}
-
-static inline float lean_value(uint32_t key)
-{
-    const uint32_t u = key & 0x80000000u ? key & 0x7fffffffu : ~key;
-    float v;
-    memcpy(&v, &u, sizeof v);
-    return v;
-}
-
-/* the k-th smallest ink value of the line and the one after it in sorted order (hw_order_pair), by radix selection
-   over passes of the ink rows (row: room for one row); 1 on a NaN */
-static int lean_order_pair(lean_ink *it, float *row, int k, double *out)
-{
-    const int n = it->w * it->h;
-    uint32_t prefix = 0, mask = 0;
-    int rank = k;
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        uint32_t hist[256];
-        memset(hist, 0, sizeof hist);
-        lean_ink_start(it);
-        for (int y = 0; y < it->h; y++) {
-            lean_ink_row(it, row);
-            for (int x = 0; x < it->w; x++) {
-                if (shift == 24 && row[x] != row[x])
-                    return 1;
-                const uint32_t key = lean_key(row[x]);
-                if ((key & mask) == prefix)
-                    hist[(key >> shift) & 255u]++;
+    const int m = it->w * it->h - k;
+    memset(top, 0, (size_t)m * sizeof(uint32_t));   /* 0: the ink of any pixel left out at the end */
+    lean_ink_start(it);
+    for (int y = 0; y < it->h; y++) {
+        lean_ink_row(it, row);
+        for (int x = 0; x < it->w; x++) {
+            uint32_t v;
+            memcpy(&v, &row[x], sizeof v);
+            if (v <= top[0])
+                continue;
+            int i = 0;
+            for (int j = 1; j < m; j = 2 * i + 1) {
+                j += j + 1 < m && top[j + 1] < top[j];
+                if (v <= top[j])
+                    break;
+                top[i] = top[j];
+                i = j;
             }
-        }
-        uint32_t b = 0;
-        while ((uint32_t)rank >= hist[b]) {
-            rank -= (int)hist[b];
-            b++;
-        }
-        prefix |= b << shift;
-        mask |= 255u << shift;
-        if (shift == 0) {
-            out[0] = (double)lean_value(prefix);
-            if (k + 1 >= n)
-                out[1] = out[0];
-            else if ((uint32_t)rank + 1 < hist[b])
-                out[1] = out[0];
-            else {
-                uint32_t next = 0xffffffffu;
-                lean_ink_start(it);
-                for (int y = 0; y < it->h; y++) {
-                    lean_ink_row(it, row);
-                    for (int x = 0; x < it->w; x++) {
-                        const uint32_t key = lean_key(row[x]);
-                        if (key > prefix && key <= next)
-                            next = key;
-                    }
-                }
-                out[1] = (double)lean_value(next);
-            }
+            top[i] = v;
         }
     }
-    return 0;
+    uint32_t next = m > 1 ? top[1] : top[0];
+    if (m > 2 && top[2] < next)
+        next = top[2];
+    float lo, hi;
+    memcpy(&lo, &top[0], sizeof lo);
+    memcpy(&hi, &next, sizeof hi);
+    out[0] = (double)lo;
+    out[1] = (double)hi;
 }
 
 /* hw_percentile_np with lean_order_pair */
-static int lean_percentile(lean_ink *it, float *row, double q, double *out)
+static void lean_percentile(lean_ink *it, float *row, uint32_t *top, double q, double *out)
 {
     const size_t n = (size_t)it->w * it->h;
     const double virtual = (double)(n - 1) * (q / 100.0);
@@ -276,11 +244,9 @@ static int lean_percentile(lean_ink *it, float *row, double q, double *out)
         t = virtual - (double)k;
     }
     double pair[2];
-    if (lean_order_pair(it, row, k, pair))
-        return 1;
+    lean_order_pair(it, row, top, k, pair);
     const float lo = (float)pair[0], hi = (float)pair[1], diff = hi - lo;
     *out = t >= 0.5 ? (double)(hi - diff * (float)(1.0 - t)) : (double)(lo + diff * (float)t);
-    return 0;
 }
 #endif
 
@@ -583,8 +549,9 @@ int hw_locate_word(const uint8_t *gray, int w, int h, const hw_word_settings *s,
         hw_reduce_l(gray, w, h, f, red);
     lean_ink it = {f > 1 ? red : gray, rw, rh, r, 0, col, bg};
     hw_word_state st;
-    if (lean_percentile(&it, row, 99.5, &st.strongest))
-        return -1;
+    /* the 0.5 % largest values, at most 4 (n / 200 + 2) bytes, over the masks, the profile and the columns (n / 8 +
+       4 (rw + rh) bytes at least), filled after */
+    lean_percentile(&it, row, (uint32_t *)mask, 99.5, &st.strongest);
     if (too_faint(&st))
         return 0;
     const float threshold = (float)scaled_max(&st, 0.06, 0.35);
@@ -2516,6 +2483,20 @@ static uint8_t reduce_pixel(const uint8_t *in, int w, int h, int n, int x, int y
 }
 
 #ifdef HW_ROW_SOURCE
+/* the reduced pixel of sum ss: n x n pixels (whole), or `scale` of them at the edges */
+static inline uint8_t reduced_value(uint32_t ss, int n, int whole, int scale)
+{
+    if (whole) {
+        const uint32_t amend = (uint32_t)(n * n / 2);
+        if (n == 2)
+            return (uint8_t)((ss + amend) >> 2);
+        if (n == 4)
+            return (uint8_t)((ss + amend) >> 4);
+        return (uint8_t)(((ss + amend) * reduce_multiplier(n * n)) >> 24);
+    }
+    return (uint8_t)(((ss + (uint32_t)(scale / 2)) * reduce_multiplier(scale)) >> 24);
+}
+
 /* the same from the rows of a row source */
 static uint8_t reduce_pixel_src(hw_rowsrc *src, int w, int h, int n, int x, int y)
 {
@@ -2527,16 +2508,7 @@ static uint8_t reduce_pixel_src(hw_rowsrc *src, int w, int h, int n, int x, int 
         for (int xx = x0; xx < x1; xx++)
             ss += row[xx];
     }
-    if (x < nx && y < ny) {
-        const uint32_t amend = (uint32_t)(n * n / 2);
-        if (n == 2)
-            return (uint8_t)((ss + amend) >> 2);
-        if (n == 4)
-            return (uint8_t)((ss + amend) >> 4);
-        return (uint8_t)(((ss + amend) * reduce_multiplier(n * n)) >> 24);
-    }
-    const int scale = (x1 - x0) * (y1 - y0);
-    return (uint8_t)(((ss + (uint32_t)(scale / 2)) * reduce_multiplier(scale)) >> 24);
+    return reduced_value(ss, n, x < nx && y < ny, (x1 - x0) * (y1 - y0));
 }
 #endif
 
@@ -2697,6 +2669,122 @@ int hw_reduced_median(const uint8_t *photo, int w, int h, int factor, uint8_t *w
 #ifdef HW_FLOAT_CROP
 #error "HW_ROW_SOURCE: crops in double only (no HW_FLOAT_CROP)"
 #endif
+/* the pixel of a crop at xi (a1y, a4y, a7y: the products of its row), as Pillow, from the rows of a row source */
+static uint8_t crop_pixel_src(const lazy_reduced *s, const double *a, double xi, double a1y, double a4y, double a7y,
+                              int w, int h, int fill)
+{
+    const double d = a[6] * xi + a7y + 1;
+    double xin = (a[0] * xi + a1y + a[2]) / d;
+    double yin = (a[3] * xi + a4y + a[5]) / d;
+    if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h))
+        return (uint8_t)fill;
+    xin -= 0.5;
+    yin -= 0.5;
+    const int xx = floor_pil(xin), yy = floor_pil(yin);
+    const double dx = xin - xx, dy = yin - yy;
+    const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
+    const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
+    double v1, v2;
+    if (s->n == 1) {
+        const uint8_t *row = hw_rowsrc_row(s->src, yc);
+        v1 = row[x0] + (row[x1] - row[x0]) * dx;
+        if (yy + 1 >= 0 && yy + 1 < h) {
+            row = hw_rowsrc_row(s->src, yy + 1);
+            v2 = row[x0] + (row[x1] - row[x0]) * dx;
+        } else
+            v2 = v1;
+    } else {
+        const int p0 = lazy_at(s, x0, yc), p1 = lazy_at(s, x1, yc);
+        v1 = p0 + (p1 - p0) * dx;
+        if (yy + 1 >= 0 && yy + 1 < h) {
+            const int q0 = lazy_at(s, x0, yy + 1), q1 = lazy_at(s, x1, yy + 1);
+            v2 = q0 + (q1 - q0) * dx;
+        } else
+            v2 = v1;
+    }
+    v1 = v1 + (v2 - v1) * dy;
+    return (uint8_t)v1;
+}
+
+/*
+ * The crops of the board are rectangles of the photo (a6 = a7 = 0 but for rounding): the coordinates of a pixel, less
+ * 0.5, are then sums of integers with 32 fractional bits, and its value one of integers with 22. crop_run computes
+ * them so, and leaves to crop_pixel_src, in double, each pixel whose byte could differ within the bound on the error:
+ * the bytes are those of the double path.
+ *   Coordinate: crop_affine takes w, h, ow + oh <= 4096 and |a6| ow + |a7| oh <= 2^-36. The coefficients rounded to
+ * 2^-32 give at most 4097 x 2^-33, the denominator taken as 1 at most 4096 x 2^-36, the roundings of the double path
+ * less than 2^-30: below 2^-20 in all. A coordinate within 2^-20 of an integer is left to the double path, so the
+ * floor is the same; so is a pixel with a neighbour outside the photo.
+ *   Value: two interpolations along x, each off by at most 255 (2^-20 + 2^-22), and one along y, by 255 (2^-20 +
+ * 2^-31) + 2^-21: below 2^-10. A value within 2^-10 of an integer is left to the double path unless its four pixels
+ * are equal (the value is theirs, exactly).
+ */
+typedef struct {
+    int64_t x0, xx, xy, y0, yx, yy;   /* x = x0 + xx * column + xy * row, y likewise */
+} affine;
+
+static int crop_affine(const double *a, int w, int h, int ow, int oh, affine *f)
+{
+    const double t = a[6] < 0 ? -a[6] : a[6], u = a[7] < 0 ? -a[7] : a[7];
+    if (w > 4096 || h > 4096 || ow > 4096 || oh > 4096 || ow + oh > 4096 || !(t * ow + u * oh <= 0x1p-36))
+        return 0;
+    const double c[6] = {a[0] * 0.5 + a[1] * 0.5 + a[2] - 0.5, a[0], a[1], a[3] * 0.5 + a[4] * 0.5 + a[5] - 0.5, a[3], a[4]};
+    int64_t q[6];
+    for (int i = 0; i < 6; i++) {
+        /* the largest sum, 2^16 + 4096 x 2^14, fits */
+        if (!(c[i] > -(i % 3 ? 0x1p14 : 0x1p16) && c[i] < (i % 3 ? 0x1p14 : 0x1p16)))
+            return 0;
+        q[i] = (int64_t)(c[i] * 0x1p32 + (c[i] < 0 ? -0.5 : 0.5));
+    }
+    *f = (affine){q[0], q[1], q[2], q[3], q[4], q[5]};
+    return 1;
+}
+
+/* HW_CROP_RUN: where a device build places the function (an attribute) */
+#ifndef HW_CROP_RUN
+#define HW_CROP_RUN
+#endif
+/* the pixels [xa, xb) of the row y of a crop at factor 1 */
+HW_CROP_RUN static __attribute__((noinline)) void crop_run(const affine *f, hw_rowsrc *src, const double *a, int w,
+                                                          int h, int fill, int xa, int xb, int y, uint8_t *o)
+{
+    const uint32_t near = 1u << 12;   /* 2^-20 of a coordinate */
+    const int32_t close = 1 << 12, one = 1 << 22;   /* 2^-10 of a value, and 1 */
+    uint64_t cx = (uint64_t)(f->x0 + f->xx * xa + f->xy * y), cy = (uint64_t)(f->y0 + f->yx * xa + f->yy * y);
+    const uint64_t sx = (uint64_t)f->xx, sy = (uint64_t)f->yx;
+    int held = -1;   /* the row whose pixels `p` points to, those of the next row following: -1 none */
+    const uint8_t *p = NULL;
+    for (int x = xa; x < xb; x++, cx += sx, cy += sy) {
+        const int32_t ix = (int32_t)(cx >> 32), iy = (int32_t)(cy >> 32);
+        const uint32_t fx = (uint32_t)cx, fy = (uint32_t)cy;
+        if (iy != held) {
+            if (iy >= src->b0 && iy + 1 < src->b1) {
+                held = iy;
+                p = src->band + (size_t)(iy - src->b0) * w;
+            } else
+                held = -1;
+        }
+        if (held >= 0 && (uint32_t)ix < (uint32_t)(w - 1) && fx - near < 0u - 2 * near && fy - near < 0u - 2 * near) {
+            const uint8_t *const p0 = p + ix, *const q0 = p0 + w;
+            const int32_t dx = (int32_t)(fx >> 10);
+            const int32_t v1 = p0[0] * one + (p0[1] - p0[0]) * dx, v2 = q0[0] * one + (q0[1] - q0[0]) * dx;
+            const int32_t v = v1 + 2 * (int32_t)(((int64_t)(v2 - v1) * (int32_t)(fy >> 1)) >> 32);
+            if ((uint32_t)((v & (one - 1)) - close) < (uint32_t)(one - 2 * close)) {
+                o[x] = (uint8_t)(v >> 22);
+                continue;
+            }
+            if (p0[0] == p0[1] && q0[0] == q0[1] && p0[0] == q0[0]) {
+                o[x] = p0[0];
+                continue;
+            }
+        }
+        const lazy_reduced s = {NULL, src->w, src->h, 1, w, NULL, NULL, src};
+        const double yi = y + 0.5;
+        o[x] = crop_pixel_src(&s, a, x + 0.5, a[1] * yi, a[4] * yi, a[7] * yi, w, h, fill);
+        held = -1;   /* (the rows held may have changed) */
+    }
+}
+
 /* the rectified crop on the photo of a row source reduced by factor (1: the photo itself), the arithmetic of
    transform_part and transform_lazy: the crop is cut in strips of columns narrow enough that the rows read by one
    output row of a strip take at most half the band; each strip is made top to bottom with its rows asked first, so
@@ -2723,7 +2811,9 @@ static void crop_src(hw_rowsrc *src, int factor, const double *quad, const doubl
         strips = ow;
     if (strips < 1)
         strips = 1;
-    const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
+    const double a1 = a[1], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
+    affine af;
+    const int fast = factor == 1 && crop_affine(a, w, h, ow, oh, &af);
     for (int k = 0; k < strips; k++) {
         const int xa = (int)((long long)ow * k / strips), xb = (int)((long long)ow * (k + 1) / strips);
         if (xa >= xb)
@@ -2743,43 +2833,14 @@ static void crop_src(hw_rowsrc *src, int factor, const double *quad, const doubl
                 if (lo <= hi)
                     hw_rowsrc_want(src, ((int)lo - 1) * factor, ((int)hi + 2) * factor - 1);
             }
-            double xi = xa + 0.5;
-            for (int x = xa; x < xb; x++, xi += 1.0) {
-                const double d = a6 * xi + a7y + 1;
-                double xin = (a0 * xi + a1y + a2) / d;
-                double yin = (a3 * xi + a4y + a5) / d;
-                uint8_t *o = out + (size_t)y * ow + x;
-                if (!(xin >= 0.0 && xin < w && yin >= 0.0 && yin < h)) {
-                    *o = (uint8_t)fill;
-                    continue;
-                }
-                xin -= 0.5;
-                yin -= 0.5;
-                const int xx = floor_pil(xin), yy = floor_pil(yin);
-                const double dx = xin - xx, dy = yin - yy;
-                const int yc = yy < 0 ? 0 : yy < h ? yy : h - 1;
-                const int x0 = xx < 0 ? 0 : xx < w ? xx : w - 1, x1 = xx + 1 < 0 ? 0 : xx + 1 < w ? xx + 1 : w - 1;
-                double v1, v2;
-                if (factor == 1) {
-                    const uint8_t *row = hw_rowsrc_row(src, yc);
-                    v1 = row[x0] + (row[x1] - row[x0]) * dx;
-                    if (yy + 1 >= 0 && yy + 1 < h) {
-                        row = hw_rowsrc_row(src, yy + 1);
-                        v2 = row[x0] + (row[x1] - row[x0]) * dx;
-                    } else
-                        v2 = v1;
-                } else {
-                    const int p0 = lazy_at(&lz, x0, yc), p1 = lazy_at(&lz, x1, yc);
-                    v1 = p0 + (p1 - p0) * dx;
-                    if (yy + 1 >= 0 && yy + 1 < h) {
-                        const int q0 = lazy_at(&lz, x0, yy + 1), q1 = lazy_at(&lz, x1, yy + 1);
-                        v2 = q0 + (q1 - q0) * dx;
-                    } else
-                        v2 = v1;
-                }
-                v1 = v1 + (v2 - v1) * dy;
-                *o = (uint8_t)v1;
+            uint8_t *o = out + (size_t)y * ow;
+            if (fast) {
+                crop_run(&af, src, a, w, h, fill, xa, xb, y, o);
+                continue;
             }
+            double xi = xa + 0.5;
+            for (int x = xa; x < xb; x++, xi += 1.0)
+                o[x] = crop_pixel_src(&lz, a, xi, a1y, a4y, a7y, w, h, fill);
         }
     }
 }
@@ -2826,6 +2887,59 @@ int hw_reduced_median_src(hw_rowsrc *src, int factor, uint8_t *work)
     if (n % 2)
         return histogram_rank(count, n / 2);
     return (histogram_rank(count, n / 2 - 1) + histogram_rank(count, n / 2)) / 2;
+}
+
+size_t hw_median_rows_size(int w, int factor)
+{
+    return ((size_t)(w - 1) / factor + 1 + 256) * sizeof(uint32_t);
+}
+
+void hw_median_rows_init(hw_median_rows *m, hw_rowsrc *src, int factor, void *work)
+{
+    *m = (hw_median_rows){src, factor, 0, 0, (uint32_t *)work + 256, work};
+    memset(work, 0, hw_median_rows_size(src->w, factor));
+}
+
+void hw_median_rows_held(hw_median_rows *m)
+{
+    const hw_rowsrc *src = m->src;
+    const int n = m->factor, w = src->w, h = src->h;
+    if (src->failed || (m->next < src->b0 && m->next < h))
+        m->missed = 1;
+    for (; !m->missed && m->next < src->b1; m->next++) {
+        const uint8_t *row = src->band + (size_t)(m->next - src->b0) * w;
+        const int y = m->next / n, last = m->next + 1 == h;
+        for (int x = 0; x * n < w; x++) {
+            uint32_t ss = 0;
+            const int end = (x + 1) * n < w ? (x + 1) * n : w;
+            for (int i = x * n; i < end; i++)
+                ss += row[i];
+            m->sum[x] += ss;
+            if (last || (m->next + 1) % n == 0) {
+                const int rows = m->next + 1 - y * n;
+                m->count[reduced_value(m->sum[x], n, x < w / n && y < h / n, (end - x * n) * rows)]++;
+                m->sum[x] = 0;
+            }
+        }
+    }
+}
+
+int hw_median_rows_done(const hw_median_rows *m)
+{
+    const int w = m->src->w, h = m->src->h;
+    if (m->missed || m->next != h)
+        return -1;
+    const size_t n = (size_t)((w - 1) / m->factor + 1) * ((h - 1) / m->factor + 1);
+    int rank[2] = {-1, -1};       /* the values of ranks (n - 1) / 2 and n / 2 */
+    size_t seen = 0;
+    for (int v = 0; v < 256 && rank[1] < 0; v++) {
+        seen += m->count[v];
+        if (rank[0] < 0 && seen > (n - 1) / 2)
+            rank[0] = v;
+        if (seen > n / 2)
+            rank[1] = v;
+    }
+    return (rank[0] + rank[1]) / 2;
 }
 #endif
 

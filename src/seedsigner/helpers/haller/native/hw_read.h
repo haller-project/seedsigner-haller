@@ -222,6 +222,8 @@ typedef struct {
     const uint8_t *photo;         /* the photo read, gray, pw x ph */
 #ifdef HW_ROW_SOURCE
     hw_rowsrc *rows;              /* NULL, or the rows of the photo read from this source (photo NULL) */
+    int gray;                     /* 1 + the median of the photo reduced 16 times, 0 not known */
+    uint8_t *ceiling;             /* HW_LEAN_SEARCH: the lowest slot of the box table since the last crop */
 #endif
     int pw, ph;
     hw_det *det;                  /* detections of the photo (NULL until made) */
@@ -386,6 +388,8 @@ typedef struct hw_crop {
 /* HW_RECUT_CROPS: the pixels of a crop kept as its quad (framed 2), cut again into the search arena (the last
    request: given back by hw_recut_done once read); 0, or < 0 on error */
 int hw_recut(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels);
+/* the size of the crop of a quad and what cutting it at factor 1 would return, nothing cut */
+int hw_crop_measure(hw_ctx *ctx, const double *quad, int *rows, int *cols);
 void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
 /* the pixels of a crop: its own, or (HW_RECUT_CROPS: a line crop kept without its pixels) cut again from its quad and
    fill; hw_crop_pixels_done gives the cut back. 0, or < 0 on error */

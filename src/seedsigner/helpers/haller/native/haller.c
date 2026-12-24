@@ -1197,6 +1197,13 @@ static int read_rows(haller_ctx *ctx, haller_rows_fn fn, void *rows_user, int wi
     fprintf(stderr, "ROWSRC %ld %ld\n", ctx->rowsrc.fetched, ctx->rowsrc.calls);
 #endif
     hw_wipe(band, band_size);   /* rows of the photo */
+#ifdef HW_LEAN_SEARCH
+    /* and those kept in the free memory of the search part (hw_rowsrc_spare), outside of what haller_wipe clears */
+    uint8_t *const lo = ctx->marks.search ? ctx->marks.search : part_start(ctx, 2);
+    uint8_t *const hi = ctx->marks.boxes ? ctx->marks.boxes : boxes_end(ctx);
+    if (lo < hi)
+        hw_wipe(lo, (size_t)(hi - lo));
+#endif
     memset(&ctx->rowsrc, 0, sizeof ctx->rowsrc);
     ctx->hw.rows = NULL;
     return done;

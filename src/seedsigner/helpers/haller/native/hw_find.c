@@ -89,7 +89,13 @@ static hw_crop *crop_of(hw_ctx *ctx, const hw_det *d, int box, const double *mar
     for (int j = 0; j < 4; j++)
         hw_to_photo(d, q[2 * j], q[2 * j + 1], &q[2 * j], &q[2 * j + 1]);
     hw_crop *c = &ctx->crops[ctx->ncrops];
+#ifdef HW_RECUT_CROPS
+    /* board: the size only, the pixels cut when read (hw_line_crop) */
+    c->pixels = NULL;
+    const int done = hw_crop_measure(ctx, q, &c->h, &c->w);
+#else
     const int done = hw_crop_reduced(ctx, 1, q, ctx->fill, &c->pixels, &c->h, &c->w);
+#endif
     if (done) {
         *err = done;
         return NULL;
@@ -99,10 +105,7 @@ static hw_crop *crop_of(hw_ctx *ctx, const hw_det *d, int box, const double *mar
     c->framed = 1;
     memcpy(c->quad, q, sizeof c->quad);
 #ifdef HW_RECUT_CROPS
-    /* board: the pixels given back at once, cut again from the quad when read (hw_crop_pixels) */
     c->fill = ctx->fill;
-    hw_recut_done(ctx, c, c->pixels);
-    c->pixels = NULL;
 #endif
     ctx->ncrops++;
     *err = 0;

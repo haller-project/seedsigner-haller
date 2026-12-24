@@ -3071,6 +3071,79 @@ int hw_rowsrc_init(hw_rowsrc *s, int (*fn)(void *, int, int, uint8_t *), void *u
     return 0;
 }
 
+void hw_rowsrc_spare(hw_rowsrc *s, int whole, const uint8_t *lo, uint8_t *hi, const uint8_t *kept_lo,
+                     const uint8_t *kept_hi)
+{
+    s->slots = 0;
+    s->whole = whole;
+    if (!hi)
+        return;
+    const uintptr_t size = (uintptr_t)s->w * HW_ROW_ALIGN;
+    int held = 0;
+    for (int i = 0; i < HW_ROW_SLOTS; i++) {
+        const uintptr_t b = (uintptr_t)s->end - i * size;   /* (as numbers: only the slots in use lie in the memory) */
+        if (s->slot[i] && !(b - size >= (uintptr_t)kept_lo && b <= (uintptr_t)kept_hi))
+            s->slot[i] = 0;
+        held |= s->slot[i];
+    }
+    if (!held)
+        s->end = hi;
+    for (int i = 0; i < HW_ROW_SLOTS; i++) {
+        const uintptr_t b = (uintptr_t)s->end - i * size;
+        if (b <= (uintptr_t)hi && b >= (uintptr_t)lo && b - (uintptr_t)lo >= size)
+            s->slots |= 1 << i;
+        else
+            s->slot[i] = 0;
+    }
+}
+
+/* rows [y0, y1), y0 a multiple of HW_ROW_ALIGN, y1 too or the height, written at `out`: from the spare memory, or from
+   fn and then kept there, in place of the group of rows farthest from them (the crops go down the photo, over and
+   over). 0, or the failure of fn. */
+static int rowsrc_rows(hw_rowsrc *s, int y0, int y1, uint8_t *out)
+{
+    const size_t size = (size_t)s->w * HW_ROW_ALIGN;
+    int asked = y0;   /* the rows [asked, y) are to be asked of fn */
+    for (int y = y0;; y += HW_ROW_ALIGN) {
+        int held = -1;
+        for (int i = 0; i < HW_ROW_SLOTS && y < y1; i++)
+            if (s->slots >> i & 1 && s->slot[i] == 1 + y / HW_ROW_ALIGN)
+                held = i;
+        if (held < 0 && y < y1)
+            continue;
+        const int to = y < y1 ? y : y1;
+        if (held >= 0)   /* first: the rows asked below may take its slot */
+            memcpy(out + (size_t)(y - y0) * s->w, s->end - (held + 1) * size,
+                   (size_t)((y + HW_ROW_ALIGN < y1 ? y + HW_ROW_ALIGN : y1) - y) * s->w);
+        if (asked < to) {
+            s->calls++;
+            s->fetched += to - asked;
+            const int done = s->fn(s->user, asked, to, out + (size_t)(asked - y0) * s->w);
+            if (done)
+                return done;
+            for (int g = asked; g < to; g += HW_ROW_ALIGN) {
+                const int group = g / HW_ROW_ALIGN;
+                int at = -1, far = -1;
+                for (int i = 0; i < HW_ROW_SLOTS; i++) {
+                    if (!(s->slots >> i & 1) || (s->whole && s->slot[i]))
+                        continue;
+                    const int d = s->slot[i] - 1 - group, away = !s->slot[i] ? 1 << 20 : d < 0 ? -d : d;
+                    if (away > far)
+                        far = away, at = i;
+                }
+                if (at >= 0) {
+                    memcpy(s->end - (at + 1) * size, out + (size_t)(g - y0) * s->w,
+                           (size_t)((g + HW_ROW_ALIGN < to ? g + HW_ROW_ALIGN : to) - g) * s->w);
+                    s->slot[at] = (int16_t)(1 + group);
+                }
+            }
+        }
+        if (y >= y1)
+            return 0;
+        asked = y + HW_ROW_ALIGN;
+    }
+}
+
 /* the band filled from row `start` (a multiple of HW_ROW_ALIGN); the rows it holds already are moved, not asked again */
 static void rowsrc_fetch(hw_rowsrc *s, int start)
 {
@@ -3088,14 +3161,10 @@ static void rowsrc_fetch(hw_rowsrc *s, int start)
         y1 = s->b0;
     }
     s->b0 = s->b1 = 0;
-    if (y0 < y1) {
-        s->calls++;
-        s->fetched += y1 - y0;
-        if (s->fn(s->user, y0, y1, s->band + (size_t)at * s->w)) {
-            s->failed = 1;
-            memset(s->band, 0, (size_t)s->w);
-            return;
-        }
+    if (y0 < y1 && rowsrc_rows(s, y0, y1, s->band + (size_t)at * s->w)) {
+        s->failed = 1;
+        memset(s->band, 0, (size_t)s->w);
+        return;
     }
     s->b0 = start;
     s->b1 = end;

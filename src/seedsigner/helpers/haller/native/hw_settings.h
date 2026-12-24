@@ -154,6 +154,9 @@ typedef struct {
     int compensated_sum;
     double seed_lengths[8];
     int seed_lengths_count;
+    int check_order;
+    double last_line_fit;
+    double edge_gap;
 } hw_settings;
 
 /* the settings of production, with their reasons (hw_settings_default.c) */

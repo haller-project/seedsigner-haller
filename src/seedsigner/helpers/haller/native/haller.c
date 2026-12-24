@@ -878,6 +878,19 @@ static void use_review_memory(haller_ctx *c)
     c->hw.analysis_whole = 1;   /* one analysis: its state where it is computed, within REVIEW_BYTES */
 }
 
+int haller_order_doubt(const haller_result *r)
+{
+    state st;
+    int confirmed = 0;
+    if (!r || state_of(r, &st) || r->status == HALLER_VERIFIED)
+        return 0;
+    for (int k = 0; k < r->count; k++)
+        confirmed += r->words[k].confirmed != 0;
+    const int doubt = st.ambiguous && confirmed < r->count;
+    hw_wipe(&st, sizeof st);   /* it may hold a seed */
+    return doubt;
+}
+
 int haller_review_analysis(haller_ctx *c, const haller_result *r, int free_position, hw_analysis *a)
 {
     state st;
@@ -1066,6 +1079,11 @@ static void words_of(const haller_ctx *ctx, const hw_seed_reading *s, haller_res
     for (int i = 0; i < l->cut_after_n; i++)
         st->cut_across |= l->cut_after[i] == 0;
     st->ambiguous = (uint8_t)s->ambiguous_order;
+    if (ctx->settings.check_order && !s->verified && !ctx->hw.words_only && !st->ambiguous
+        && hw_order_in_doubt(&ctx->hw, s)) {
+        st->ambiguous = 1;
+        st->doubtful = r->count < 32 ? (1u << r->count) - 1 : 0xffffffffu;
+    }
     for (int k = 0; k < r->count; k++) {
         haller_word *w = &r->words[k];
         const hw_word_reading *v = &s->words[k];

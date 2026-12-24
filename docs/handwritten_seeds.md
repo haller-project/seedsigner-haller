@@ -505,7 +505,10 @@ confirmation (`finish` in `native/haller.c`).
 The caveat reported is the first that applies, in this order:
 `FINGERPRINT_MISMATCH`, `CARD_AT_EDGE`, `AMBIGUOUS_ORDER`,
 `NUMBERS_DISAGREE`, `UNKNOWN_WORD`, `NO_FINGERPRINT`. A verified reading has
-none. The level does not change the reading itself.
+none. `haller_order_doubt` (C) tells whether the words may be out of order even
+when an earlier caveat is the one reported. The check behind it
+(`check_order`) is experimental and off by default. The level does not change the
+reading itself.
 
 The lower bounds (`trust_rates`) were chosen with Haller-1, on tuning pages
 only (usual pages, tight columns and lists with a fingerprint, 2,757 pages).

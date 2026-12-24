@@ -7,8 +7,8 @@
  *   without libFuzzer:  make -C .. fuzz-gcc   then  ./fuzz_<target>_run N   (N pseudo-random inputs, seed fixed)
  *
  * Target chosen at compile time: -DHW_FUZZ_WORD, -DHW_FUZZ_READER, -DHW_FUZZ_CROP, -DHW_FUZZ_INK, -DHW_FUZZ_ANALYSIS,
- * -DHW_FUZZ_BOX, -DHW_FUZZ_DETECTOR, -DHW_FUZZ_LINE, -DHW_FUZZ_SEARCH, -DHW_FUZZ_HALLER, -DHW_FUZZ_MODEL (the last two
- * read the weights blob named by the environment variable HW_FUZZ_BLOB).
+ * -DHW_FUZZ_BOX, -DHW_FUZZ_DETECTOR, -DHW_FUZZ_LINE, -DHW_FUZZ_ORDER, -DHW_FUZZ_SEARCH, -DHW_FUZZ_HALLER,
+ * -DHW_FUZZ_MODEL (the last two read the weights blob named by the environment variable HW_FUZZ_BLOB).
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -416,6 +416,24 @@ static void run(input *in)
         hw_principal_moments(pixels + 2 * (size_t)ends[k - 1], ends[k] - ends[k - 1], mwork,
                              moments);
     hw_sigmoid_f(z, n, zo);
+    /* the link map as the build stores it: floats, 8-bit codes, or those coded row by row (as hw_maps.c makes it) */
+#ifdef HW_LINK_Q
+    hw_link_t *raw = malloc(sizeof(hw_link_t) * n);
+    for (size_t i = 0; i < n; i++)
+        raw[i] = hw_link_store(z[i] == z[i] ? z[i] : 0.0f);   /* the network gives numbers */
+#else
+    const hw_link_t *raw = z;
+#endif
+#ifdef HW_LINK_CODED
+    hw_link_map *link = malloc(hw_link_encode(raw, h, w, NULL));
+    hw_link_encode(raw, h, w, link);
+    hw_link_cursor at = {-1, 0, 0, 0, 0};
+    for (size_t i = 0; i < n; i++)
+        if (hw_link_code_at(link, h, (int)(i / w), (int)(i % w), &at) != raw[i])
+            abort();
+#else
+    const hw_link_map *link = raw;
+#endif
     /* detection: shares of the kernels on the mask, card centers and cards of points, link scores, median */
     if (count > 0) {
         double *cover = malloc(sizeof(double) * count), *centers = malloc(sizeof(double) * 2 * count);
@@ -431,7 +449,7 @@ static void run(input *in)
     for (int i = 0; i < 10; i++) {
         const double ax = take_real(in, -300, 300), ay = take_real(in, -300, 300);
         const double bx = ax + take_real(in, -700, 700), by = ay + take_real(in, -700, 700);
-        hw_link_score(z, h, w, ax, ay, bx, by, lwork);
+        hw_link_score(link, h, w, ax, ay, bx, by, lwork);
     }
     free(lwork);
     double *mwork2 = malloc(sizeof(double) * 1000);   /* hw_median: 2 * n doubles of work */
@@ -466,7 +484,7 @@ static void run(input *in)
             const size_t ws = (size_t)48 * nl * nn + nl + nn + 16448 + 64;
             void *lw = malloc(ws);
             int32_t *pairs = malloc(sizeof(int32_t) * 2 * (nl * nn + 1));
-            hw_link_numbers(lb, nl, nbx, nn, z, h, w, take_int(in, 0, 1), 0.3, 3.0, 0.55, pairs, lw, ws);
+            hw_link_numbers(lb, nl, nbx, nn, link, h, w, take_int(in, 0, 1), 0.3, 3.0, 0.55, pairs, lw, ws);
             int64_t *pxs = malloc(sizeof(int64_t) * nl), *opx = malloc(sizeof(int64_t) * nl * (nn + 1));
             for (int i = 0; i < nl; i++) pxs[i] = take_int(in, 1, 500);
             int32_t *src = malloc(sizeof(int32_t) * nl * (nn + 1)), *tmp2 = malloc(sizeof(int32_t) * (nn + 1));
@@ -475,6 +493,12 @@ static void run(input *in)
             free(spans); free(tmp2); free(src); free(opx); free(pxs); free(pairs); free(lw); free(nbx); free(lb);
         }
     }
+#ifdef HW_LINK_CODED
+    free(link);
+#endif
+#ifdef HW_LINK_Q
+    free(raw);
+#endif
     free(mwork2);
     /* numbers.anchored_slots: up to 60 words and 40 numbers taken from the values above */
     const int nw = (int)(n < 240 ? n / 4 : 60), nn = (int)(n < 160 ? n / 4 : 40);
@@ -674,6 +698,85 @@ static int fuzz_rows_fn(void *user, int y0, int y1, uint8_t *out)
 }
 #endif
 
+#ifdef HW_FUZZ_ORDER
+#include <stdio.h>
+/* hw_order_in_doubt on a reading made up here: 1 to 40 words (more than a seed: its tables hold 24), 1 to 3 reading
+   orders, outlines in one column, in two groups of left edges, anywhere or empty, any fit. Every table has the exact
+   size of the words. The answer is compared with the rules written again for the cases they decide alone. */
+static void run(input *in)
+{
+    const int n = take_int(in, 0, 3) ? 12 + 12 * take_int(in, 0, 1) : take_int(in, 1, 40);
+    hw_settings s = hw_settings_default;
+    s.edge_gap = take_int(in, 0, 2) ? take_real(in, 0.1, 3) : 0.0;
+    hw_ctx ctx = {0};
+    ctx.s = &s;
+    hw_layout l = {0};
+    l.variants = 1;
+    l.count = take_int(in, 0, 15) ? n : take_int(in, 0, 40);
+    l.numbers_linked = take_int(in, 0, 3) == 0;
+    l.orders.n = take_int(in, 0, 1) ? 1 : take_int(in, 1, 3);
+    l.orders.count = n;
+    int32_t *orders[3];
+    for (int o = 0; o < l.orders.n; o++) {
+        orders[o] = malloc(sizeof(int32_t) * n);
+        for (int k = 0; k < n; k++)
+            orders[o][k] = k;
+        for (int k = n - 1; o && k > 0; k--) {
+            const int j = take_int(in, 0, k), x = orders[o][k];
+            orders[o][k] = orders[o][j];
+            orders[o][j] = x;
+        }
+    }
+    l.orders.order = orders;
+    l.quads = malloc(sizeof(double) * 8 * n);
+    const int shape = take_int(in, 0, 7);   /* 0: anywhere, 1: empty, else lines, in two groups from 4 on */
+    const double angle = take_real(in, -0.5, 0.5), c = hw_cos(angle), d = hw_sin(angle), size = take_real(in, 0.5, 60);
+    for (int k = 0; k < n; k++) {
+        const double x = 100 + size * take_real(in, 0, 0.5) + (shape >= 4 && k % 2 ? 4 * size : 0), y = 50 + 1.5 * size * k;
+        const double w = size * take_real(in, 1, 5), px[4] = {x, x + w, x + w, x}, py[4] = {y, y, y + size, y + size};
+        for (int i = 0; i < 4; i++) {
+            l.quads[8 * k + 2 * i] = shape == 0 ? take_real(in, -2000, 2000) : shape == 1 ? 7.0 : c * px[i] - d * py[i];
+            l.quads[8 * k + 2 * i + 1] = shape == 0 ? take_real(in, -2000, 2000) : shape == 1 ? 7.0 : d * px[i] + c * py[i];
+        }
+    }
+    hw_seed_reading r = {0};
+    r.n = n;
+    r.layout = &l;
+    r.numbered = take_int(in, 0, 3) == 0;
+    const int kept = take_int(in, 0, l.orders.n - 1);
+    r.order = orders[kept];
+    r.words = calloc(n, sizeof(hw_word_reading));
+    r.analysis.status = take_int(in, 0, 2);
+    r.analysis.mnemonic = take_int(in, 0, 7) ? malloc(sizeof(int32_t) * n) : NULL;
+    int replaced = 0;
+    for (int k = 0; k < n; k++) {
+        r.words[k].word[0] = (hw_word_id)take_int(in, 0, 2047);
+        r.words[k].fit = take_int(in, 0, 7) ? take_real(in, -10, 0) : take_real(in, -200, 0);
+        const int other = take_int(in, 0, 15) == 0;
+        if (r.analysis.mnemonic) {
+            r.analysis.mnemonic[k] = (r.words[k].word[0] + other) % 2048;
+            replaced |= other;
+        }
+    }
+    const int doubt = hw_order_in_doubt(&ctx, &r);
+    const int moved = memcmp(orders[kept], orders[0], sizeof(int32_t) * n) != 0;
+    const int other_order = l.count == n && moved && !r.numbered && r.analysis.status && replaced;
+    const int last_line = l.count == n && !l.numbers_linked && r.words[n - 1].fit < s.last_line_fit;
+    const int edges = l.count == n && !l.numbers_linked && l.orders.n == 1 && s.edge_gap > 0 && n >= 4 && n <= 24;
+    if (doubt != (other_order || last_line) && !(doubt == 1 && edges))
+        abort();
+    static long seen[4];   /* what the inputs reach: neither rule, another order, the last line, the two edges */
+    const long inputs = ++seen[other_order ? 1 : last_line ? 2 : doubt ? 3 : 0];
+    if (getenv("HW_FUZZ_VERBOSE") && !(inputs & (inputs - 1)))
+        fprintf(stderr, "no doubt %ld, another order %ld, last line %ld, two edges %ld\n", seen[0], seen[1], seen[2], seen[3]);
+    free(r.analysis.mnemonic);
+    free(r.words);
+    free(l.quads);
+    for (int o = 0; o < l.orders.n; o++)
+        free(orders[o]);
+}
+#endif
+
 #ifdef HW_FUZZ_SEARCH
 /* find_words (hw_words.c and the modules it calls) on random maps of a reassigned detector given in place of its
    network (tools/hw_inject.c) and a random photo of 64 to 900 x 64 to 1 200 pixels, the lines read by the reader of
@@ -824,8 +927,12 @@ static void run(input *in)
 #endif
     if (ready && !haller_read(ctx, gray, w, h, stride, on_progress, &last, &r)) {
         if (getenv("HW_FUZZ_VERBOSE"))   /* what the input reaches: status, words, fingerprint line, code line */
-            fprintf(stderr, "%dx%d status %d count %d fingerprint %d code %d\n", w, h, r.status, r.count,
-                    r.fingerprint, r.check_code);
+            fprintf(stderr, "%dx%d status %d count %d fingerprint %d code %d caveat %d\n", w, h, r.status, r.count,
+                    r.fingerprint, r.check_code, r.caveat);
+        if (r.status == HALLER_VERIFIED && (r.caveat != HALLER_CAVEAT_NONE || haller_order_doubt(&r)))
+            abort();   /* a verified reading has no warning */
+        if (r.caveat == HALLER_CAVEAT_AMBIGUOUS_ORDER && !haller_order_doubt(&r))
+            abort();
         if (r.count > 0) {
             const int position = control[0] % r.count;
             haller_choice choice[8];

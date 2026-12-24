@@ -107,6 +107,74 @@ static int guard_roles(hw_ctx *ctx, hw_seed_reading *r)
     return more ? hw_analyze(ctx, r->words, r->n, r->doubtful, r->min_seed_probability, &r->analysis) : 0;
 }
 
+/* ---------- order in doubt ---------- */
+
+static float median_in_place(float *v, int n)
+{
+    for (int i = 1; i < n; i++) {
+        const float x = v[i];
+        int j = i;
+        for (; j > 0 && v[j - 1] > x; j--)
+            v[j] = v[j - 1];
+        v[j] = x;
+    }
+    return (v[(n - 1) / 2] + v[n / 2]) / 2;
+}
+
+/* 1 if the left edges of the words, in the order read, go back and forth between two groups */
+static int zigzag(const hw_ctx *ctx, const hw_seed_reading *r)
+{
+    enum { MOST = 24 };
+    const int n = r->n;
+    float edge[MOST], v[MOST], h, ux, uy;
+    if (n < 4 || n > MOST)
+        return 0;
+#define QUAD(k) (r->layout->quads + 8 * (size_t)r->order[k])
+    for (int k = 0; k < n; k++)
+        v[k] = (float)hw_hypot(QUAD(k)[6] - QUAD(k)[0], QUAD(k)[7] - QUAD(k)[1]);
+    h = median_in_place(v, n);
+    for (int axis = 0; axis < 2; axis++) {
+        for (int k = 0; k < n; k++) {
+            const double length = hw_hypot(QUAD(k)[2] - QUAD(k)[0], QUAD(k)[3] - QUAD(k)[1]);
+            v[k] = length > 0 ? (float)((QUAD(k)[2 + axis] - QUAD(k)[axis]) / length) : 0.0f;
+        }
+        *(axis ? &uy : &ux) = median_in_place(v, n);
+    }
+    if (!(h > 0))
+        return 0;
+    for (int k = 0; k < n; k++)
+        v[k] = edge[k] = ((float)(QUAD(k)[0] + QUAD(k)[6]) * ux + (float)(QUAD(k)[1] + QUAD(k)[7]) * uy) / (2 * h);
+#undef QUAD
+    median_in_place(v, n);   /* sorted */
+    int split = 1;
+    for (int i = 2; i < n; i++)
+        if (v[i] - v[i - 1] > v[split] - v[split - 1])
+            split = i;
+    if (!(v[split] - v[split - 1] > (float)ctx->s->edge_gap) || split < n / 3 || n - split < n / 3)
+        return 0;
+    const float middle = (v[split] + v[split - 1]) / 2;
+    int turns = 0;
+    for (int k = 1; k < n; k++)
+        turns += (edge[k] > middle) != (edge[k - 1] > middle);
+    return turns >= n / 2;
+}
+
+int hw_order_in_doubt(const hw_ctx *ctx, const hw_seed_reading *r)
+{
+    const hw_layout *l = r->layout;
+    const int n = r->n;
+    if (n < 1 || n != l->count)
+        return 0;
+    if (l->orders.n > 1 && !r->numbered && r->analysis.status && r->analysis.mnemonic
+        && memcmp(r->order, l->orders.order[0], (size_t)n * sizeof(int32_t)))
+        for (int k = 0; k < n; k++)
+            if (r->analysis.mnemonic[k] != r->words[k].word[0])
+                return 1;
+    if (l->numbers_linked)
+        return 0;
+    return r->words[n - 1].fit < ctx->s->last_line_fit || (ctx->s->edge_gap > 0 && l->orders.n == 1 && zigzag(ctx, r));
+}
+
 /* ---------- the Word Check Code: two parity symbols of the words, written as 6 letters below them ---------- */
 
 static const char CODE_LETTERS[] = "GHJKMNPQRSTUWXYZ";

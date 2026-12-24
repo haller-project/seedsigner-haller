@@ -13,6 +13,11 @@
 #define HW_BEAM_WIDTH 512
 #endif
 
+/* 1: a build that shows the warning of an order in doubt (check_order below) */
+#ifndef HW_CHECK_ORDER
+#define HW_CHECK_ORDER 0
+#endif
+
 const hw_settings hw_settings_default = {
 
     /* ---------- decoding of the maps of the detector */
@@ -442,4 +447,16 @@ const hw_settings hw_settings_default = {
     /* ---------- documents */
     .seed_lengths = {12.0, 15.0, 18.0, 21.0, 24.0},
     .seed_lengths_count = 5,
+
+    /* ---------- order in doubt (hw_order_in_doubt) */
+    /* 1: a reading not verified whose words may be out of order gets the caveat of an ambiguous order, all its words
+     * uncertain. The words and the seed are the same. Experimental, off unless the build asks for it */
+    .check_order = HW_CHECK_ORDER,
+    /* without line numbers, a last line whose best word scores this much below the free reading may be a fingerprint, a
+     * code or a note taken for a word: a word above it is missing (chosen on tuning pages) */
+    .last_line_fit = -15.0,
+    /* a list read as one column whose left edges fall in two groups further apart than this, in word heights, may be two
+     * columns with their rows interleaved. 0: not looked at (1.0 found one page of the test sets, no other page has
+     * confirmed it) */
+    .edge_gap = 0.0,
 };

@@ -198,6 +198,10 @@ int haller_read_words_rows(haller_ctx *ctx, haller_rows_fn rows, void *rows_user
  * verified seed. `in` and `out` may be the same struct. */
 int haller_confirm(haller_ctx *ctx, const haller_result *in, int position, uint16_t word, haller_result *out);
 
+/* 1 if the words of `result` may be out of order (or one is missing), whatever its caveat: only the first that applies is
+ * told there. 0 when VERIFIED, or once every word is confirmed. */
+int haller_order_doubt(const haller_result *result);
+
 /* Up to `max` readings of `position` compatible with the other confirmed words, most probable first: their number,
  * or HALLER_ERR_*. */
 typedef struct { uint16_t word; float probability; } haller_choice;

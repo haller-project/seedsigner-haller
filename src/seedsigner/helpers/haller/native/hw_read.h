@@ -617,6 +617,11 @@ typedef struct {
 /* the English BIP39 word list (hw_bip39.c) */
 extern const char *const hw_bip39_words[2048];
 
+/* 1 if the words of the reading may be out of order: no line number settles it, and the kept order is not the first one
+   and passes the checksum only with a word other than its best reading; or a list read as one column zigzags between two
+   left edges (with the setting edge_gap); or the last line reads as no word (hw_seed.c) */
+int hw_order_in_doubt(const hw_ctx *ctx, const hw_seed_reading *r);
+
 /* ---------- verification by the fingerprint (hw_verify.c) ---------- */
 
 #define HW_FP_READINGS 6          /* readings of a line: 3 crops of each of 2 lines */

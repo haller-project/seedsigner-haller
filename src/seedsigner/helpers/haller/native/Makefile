@@ -37,7 +37,7 @@ clean:
 # Fuzzing of the engine under AddressSanitizer and UBSan (float-to-int overflows included, any error stops the run):
 #   make fuzz-gcc  -> fuzz/fuzz_<target>_run N : N pseudo-random inputs (gcc, no libFuzzer)
 #   make fuzz      -> fuzz/fuzz_<target> [libFuzzer options] (clang with libFuzzer; CLANG=clang-19 to choose it)
-FUZZ_TARGETS = word reader crop ink analysis box detector line search haller model
+FUZZ_TARGETS = word reader crop ink analysis box detector line order search haller model
 FUZZ_SOURCES = fuzz/fuzz.c tools/hw_inject.c $(SOURCES)
 SANITIZE = -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer
 FUZZ_FLAGS = -O1 -g -ffp-contract=off -std=gnu99 -Wall -Wextra -DHW_GENERIC $(SANITIZE)

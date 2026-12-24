@@ -16,7 +16,7 @@ from conftest import NATIVE, make
 
 # the targets are built in parallel: each one compiles the whole engine under the sanitizers
 JOBS = f"-j{os.cpu_count() or 1}"
-TARGETS = ("word", "reader", "crop", "ink", "analysis", "box", "detector", "line", "search", "haller", "model")
+TARGETS = ("word", "reader", "crop", "ink", "analysis", "box", "detector", "line", "order", "search", "haller", "model")
 
 
 def environment() -> dict:

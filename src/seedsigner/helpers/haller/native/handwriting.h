@@ -17,6 +17,10 @@
  * on one core. */
 #if defined(HW_PARALLEL)
 void hw_parallel2(void (*fn)(void *, int), void *ctx);
+#else
+/* Builds without HW_PARALLEL: the dictionary decoder on two cores from now on. run(fn, a, b) runs fn(a) and fn(b), one
+ * on each core, and returns when both are done; NULL, as at the start: one core. The same scores, bit for bit. */
+void hw_two_cores(void (*run)(void (*fn)(void *), void *a, void *b));
 #endif
 static inline void hw_halves(void (*fn)(void *, int), void *ctx)
 {

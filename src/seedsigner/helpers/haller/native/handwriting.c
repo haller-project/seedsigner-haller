@@ -1389,7 +1389,7 @@ static const float lut[LUT_SIZE + 1] = {
 
 static inline float logadd(float a, float b)
 {
-    float m = a > b ? a : b, d = a > b ? a - b : b - a;
+    float m = a > b ? a : b, d = fabsf(a - b);
     if (!(d < 16.0f))   /* (also NaN: both -inf, the sum is -inf) */
         return m;
     float f = d * 64.0f;
@@ -1408,9 +1408,18 @@ static float prefix_logprob(const float *lp, int classes, int frames, int t)
 }
 
 
+#if !defined(HW_PARALLEL)
+static size_t walk_size(int nodes);
+#endif
+
 size_t hw_decoder_work_size(const hw_trie *trie)
 {
-    return 2 * (size_t)trie->nodes * sizeof(float);
+    size_t size = 2 * (size_t)trie->nodes * sizeof(float);
+#if !defined(HW_PARALLEL)
+    if ((size_t)trie->words * sizeof(float) < walk_size(trie->nodes))
+        size += walk_size(trie->nodes);
+#endif
+    return size;
 }
 
 
@@ -1427,6 +1436,7 @@ void hw_word_scores(const hw_trie *trie, const float *lp, int frames, float beam
 }
 
 
+#if defined(HW_PARALLEL)
 /* Levels of the trie (nodes of one length, in increasing order, a parent before its children, the prefixes sorted
  * within a level: the parents of a level never decrease). The nodes are split in two parts by their first letter: a
  * level's nodes whose first letter comes before the cut letter are the run [start, cut) of the level. A part reads
@@ -1568,6 +1578,323 @@ void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, i
         out[m] = logadd(L[n], B[n]);
     }
 }
+
+#else   /* one core */
+
+/*
+ * One core: only the nodes that can hold a score are visited. A frame leaves a node at NEG unless the node or its
+ * parent was within the beam; the walk goes over the parents, last one first (a parent is read by its children before
+ * it is itself updated), and `wake` keeps one bit per node to visit: a node that holds a score, or one of its children
+ * does. Same operations on the same values as the walk over all the nodes, hence the same bits.
+ *
+ * The nodes are ordered by level and by parent: the children of p are the run [first[p], first[p + 1]). `first`
+ * (nodes + 1 values), `wake` and `inner` (one bit per node that has children: a leaf has nothing to visit) lie in the
+ * output array, written at the end only, or after the states in the work when it is too small.
+ *
+ * Two cores (hw_two_cores): the tree is cut in two by the first letter. The nodes of a level whose first letter comes
+ * before the cut are a run of the level, and so are the others: a half reads and writes only its own nodes and its own
+ * words of `wake`, in which the bits of its runs follow each other. The scores do not depend on how it is cut.
+ */
+typedef uint16_t __attribute__((may_alias)) walk_first;
+typedef uint32_t __attribute__((may_alias)) walk_bits;
+typedef struct {
+    float L, B;   /* the word so far ends at this node: on its letter, or on a blank after it */
+} node_state;
+
+/* the words of the bits of a half: those of its nodes, and one that wake_run may write back as it was */
+#define WALK_WORDS(n) (((n) + 31) / 32 + 1)
+
+static size_t walk_size(int nodes)
+{
+    return (((size_t)nodes + 2) / 2 + 2 * ((size_t)nodes / 32 + 4)) * sizeof(uint32_t);
+}
+
+/* the first child of every node; 0, or -1 if the nodes are not ordered as above */
+static int first_children(const hw_trie *trie, walk_first *first)
+{
+    const int N = trie->nodes;
+    const int32_t *parent = trie->parent;
+    if (N < 1 || N > 65535)
+        return -1;
+    int p = 0;
+    first[0] = 1;
+    for (int n = 1; n < N; n++) {
+        const int q = parent[n];
+        if (q < p || q >= n)
+            return -1;
+        while (p < q)
+            first[++p] = (uint16_t)n;
+    }
+    while (p < N)
+        first[++p] = (uint16_t)N;
+    return 0;
+}
+
+#define WALK_LEVELS 32
+
+/* the nodes of a half: those of level k from[k] .. to[k], whose bits start at bit[k] */
+typedef struct {
+    uint16_t from[WALK_LEVELS], to[WALK_LEVELS], bit[WALK_LEVELS];
+    walk_bits *wake, *inner;
+    int words;
+} walk_half;
+
+typedef struct {
+    const walk_first *first; const int16_t *letter; node_state *state;
+    int levels; float blank, P, floor; float lp[HW_MAX_CLASSES];
+    walk_half half[2];
+} walk;
+
+#define WAKE(w, n) ((w)[(n) >> 5] |= 1u << ((n) & 31))
+
+/* the bits [a, b) of `wake`, a < b */
+static inline __attribute__((always_inline)) void wake_run(walk_bits *wake, int a, int b)
+{
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (__builtin_expect(b - a <= 25, 1)) {   /* nearly always: a node has few children. The 4 bytes that hold them */
+        uint8_t *const at = (uint8_t *)wake + (a >> 3);
+        uint32_t m;
+        memcpy(&m, at, sizeof m);
+        m |= ((1u << (b - a)) - 1) << (a & 7);
+        memcpy(at, &m, sizeof m);
+        return;
+    }
+#endif
+    for (; a < b; a++)
+        WAKE(wake, a);
+}
+
+#if defined(__ARM_ARCH_8M_MAIN__) && (__ARM_FP & 4)
+/* the larger of two values, `best` when x is NaN (the sign of a zero is of no use here): one instruction, which gcc 14
+ * does not find by itself for this core */
+static inline __attribute__((always_inline)) float larger(float x, float best)
+{
+    __asm__("vmaxnm.f32 %0, %1, %2" : "=t"(best) : "t"(x), "t"(best));
+    return best;
+}
+#else
+static inline float larger(float x, float best)
+{
+    return x > best ? x : best;
+}
+#endif
+
+/* logadd, the same bits with fewer comparisons */
+static inline __attribute__((always_inline)) float walk_logadd(float a, float b)
+{
+    const float d = fabsf(a - b);
+    if (__builtin_expect(!(d < 16.0f), 0))   /* (also NaN) */
+        return a > b ? a : b;
+    const float f = d * 64.0f;
+    const int i = (int)f;
+    return larger(a, b) + lut[i] + (f - (float)i) * (lut[i + 1] - lut[i]);
+}
+
+/* the new state of the node e of letter l, whose parent holds p; repeated: the letter of the parent; the largest value
+ * so far */
+static inline __attribute__((always_inline)) float walk_node(node_state *e, node_state p, int repeated, int l,
+                                                             const float *lp, float blank, float best)
+{
+    const float Ln = e->L, Bn = e->B;
+    float v = walk_logadd(Ln, p.B);
+    if (!repeated)
+        v = walk_logadd(v, p.L);
+    const float l2 = v + lp[l], b2 = walk_logadd(Bn, Ln) + blank;
+    e->L = l2, e->B = b2;
+    return larger(b2, larger(l2, best));
+}
+
+/* One frame; returns the largest value written, from -infinity. HW_DECODE_FRAME: where a device build places the
+ * function (an attribute, e.g. a section run from SRAM). */
+#ifndef HW_DECODE_FRAME
+#define HW_DECODE_FRAME
+#endif
+HW_DECODE_FRAME static __attribute__((noinline)) float walk_frame(const walk *w, const walk_half *h)
+{
+    const walk_first *const first = w->first;
+    const int16_t *const letter = w->letter;
+    node_state *const state = w->state;
+    walk_bits *const wake = h->wake;
+    const float *const lp = w->lp;
+    const float floor = w->floor, blank = w->blank;
+    float best = -INFINITY;
+    /* the parents, level by level (the last one has none) */
+    for (int v = w->levels - 2; v >= 0; v--) {
+        const int shift = h->bit[v] - h->from[v], below = h->bit[v + 1] - h->from[v + 1];
+        const int b0 = h->bit[v], b1 = b0 + h->to[v] - h->from[v] - 1;   /* first and last bit */
+        for (int k = b1 >> 5; k >= b0 >> 5 && b1 >= b0; k--) {
+            /* the bits of this level in the word; the others are of the levels next to it */
+            uint32_t mask = ~0u, again = 0;
+            if (k == b1 >> 5)
+                mask = ~0u >> (31 - (b1 & 31));
+            if (k == b0 >> 5)
+                mask &= ~0u << (b0 & 31);
+            uint32_t todo = wake[k] & h->inner[k] & mask;
+            wake[k] &= ~mask;
+            const int last = k * 32 + 31 - shift;
+            while (todo) {
+                const int j = __builtin_clz(todo), p = last - j;
+                const uint32_t bit = 0x80000000u >> j;
+                todo &= ~bit;
+                const node_state s = state[p];
+                const int c0 = first[p], c1 = first[p + 1], from = letter[p];
+                const node_state *const end = state + c0;
+                node_state *e = state + c1;
+                const int16_t *l = letter + c1;
+                if (!(s.L < floor && s.B < floor)) {
+                    /* all the children: entered from their parent */
+                    again |= bit;
+                    wake_run(wake, c0 + below, c1 + below);
+                    do {
+                        const int c = *--l;
+                        e--;
+                        best = walk_node(e, s, c == from, c, lp, blank, best);
+                    } while (e != end);
+                    continue;
+                }
+                /* the children within the beam only */
+                do {
+                    e--, l--;
+                    if (e->L < floor && e->B < floor) {
+                        e->L = e->B = NEG;
+                        continue;
+                    }
+                    best = walk_node(e, s, *l == from, *l, lp, blank, best);
+                    WAKE(wake, (int)(e - state) + below);
+                    again |= bit;
+                } while (e != end);
+            }
+            wake[k] |= again;   /* for the next frame */
+        }
+    }
+    /* the first letters, last: entered from the prefix, whatever the letter */
+    const node_state s = {w->P, w->P};
+    const int out = s.B < floor;
+    for (int n = (h->to[0] < first[1] ? h->to[0] : first[1]) - 1; n >= h->from[0]; n--) {
+        node_state *const e = state + n;
+        if (out && e->L < floor && e->B < floor) {
+            e->L = e->B = NEG;
+            continue;
+        }
+        best = walk_node(e, s, 1, letter[n], lp, blank, best);
+        WAKE(wake, h->bit[0] + n - h->from[0]);
+    }
+    return best;
+}
+
+/* the levels, cut in two halves of about as many nodes, and their bits in `bits`; the nodes that have children marked.
+ * Without a second core, or with more levels than the table holds: one half, the levels one after the other */
+static void walk_cut(walk *w, int N, int two, walk_bits *bits)
+{
+    const walk_first *first = w->first;
+    int start[WALK_LEVELS + 1], n = 0;
+    start[0] = 1;
+    while (start[n] < N && n < WALK_LEVELS)
+        start[n + 1] = first[start[n]], n++;
+    int best = N;
+    if (start[n] < N)   /* too many levels: one of all the nodes, its own parents: the bits are those of the nodes */
+        two = 0, n = 2, start[1] = start[2] = N;
+    if (two && n)
+        for (int c = 1, least = N; c <= start[1]; c++) {
+            int size = 0;
+            for (int v = 0, at = c; v < n; at = first[at], v++)
+                size += at - start[v];
+            const int d = 2 * size > N - 1 ? 2 * size - (N - 1) : (N - 1) - 2 * size;
+            if (d < least)
+                least = d, best = c;
+        }
+    w->levels = n;
+    w->half[0].from[0] = w->half[0].to[0] = w->half[1].from[0] = w->half[1].to[0] = 1;   /* no level at all */
+    for (int h = 0; h < 2; h++) {
+        walk_half *q = &w->half[h];
+        int bit = 0;
+        for (int v = 0, at = best; v < n; v++) {
+            const int end = start[v + 1], cut = two ? at : end;
+            q->from[v] = (uint16_t)(h ? cut : start[v]), q->to[v] = (uint16_t)(h ? end : cut);
+            q->bit[v] = (uint16_t)bit;
+            bit += q->to[v] - q->from[v];
+            if (two && v + 1 < n)
+                at = first[at];
+        }
+        q->words = bit ? WALK_WORDS(bit) : 0;
+        q->wake = bits, q->inner = bits + q->words;
+        bits += 2 * q->words;
+        memset(q->wake, 0, 2 * (size_t)q->words * sizeof(uint32_t));
+        for (int v = 0; v < n; v++)
+            for (int m = q->from[v]; m < q->to[v]; m++)
+                if (first[m] != first[m + 1])
+                    WAKE(q->inner, q->bit[v] + m - q->from[v]);
+    }
+}
+
+static void (*two_cores)(void (*)(void *), void *, void *);
+
+void hw_two_cores(void (*run)(void (*fn)(void *), void *a, void *b))
+{
+    two_cores = run;
+}
+
+typedef struct {
+    const walk *w; const walk_half *half; float best;
+} walk_job;
+
+HW_DECODE_FRAME static void walk_run(void *job)
+{
+    walk_job *j = job;
+    j->best = walk_frame(j->w, j->half);
+}
+
+void hw_word_scores_classes(const hw_trie *trie, const float *lp, int classes, int frames, float beam, void *work,
+                            float *out)
+{
+    const int N = trie->nodes;
+    node_state *state = work;
+    walk_first *first = (size_t)trie->words * sizeof(float) >= walk_size(N) ? (void *)out : (void *)(state + N);
+    if (first_children(trie, first) != 0) {
+        for (int m = 0; m < trie->words; m++)
+            out[m] = NAN;
+        return;
+    }
+    walk w;
+    w.first = first, w.letter = trie->letter, w.state = state;
+    const int two = two_cores != NULL;
+    walk_cut(&w, N, two, (walk_bits *)first + ((size_t)N + 2) / 2);
+
+    float P = prefix_logprob(lp, classes, frames, 0), best = P;
+    for (int n = 0; n < N; n++)
+        state[n].L = state[n].B = NEG;
+    for (int n = first[0]; n < first[1]; n++) {
+        state[n].L = lp[(size_t)trie->letter[n] * frames];
+        best = state[n].L > best ? state[n].L : best;
+    }
+    for (int h = 0; h < 2; h++)
+        for (int n = w.half[h].from[0]; n < w.half[h].to[0] && n < first[1]; n++)
+            WAKE(w.half[h].wake, n - w.half[h].from[0]);
+    walk_job job[2] = {{&w, &w.half[0], 0}, {&w, &w.half[1], 0}};
+    for (int t = 1; t < frames; t++) {
+        for (int c = 0; c < classes && c < HW_MAX_CLASSES; c++)
+            w.lp[c] = lp[(size_t)c * frames + t];
+        const float pref = prefix_logprob(lp, classes, frames, t);
+        w.blank = lp[t], w.P = P, w.floor = beam > 0.0f ? best - beam : NEG;
+        if (!(NEG < w.floor))   /* nothing below the beam: every node is visited */
+            for (int h = 0; h < 2; h++)
+                memset(w.half[h].wake, 0xff, (size_t)w.half[h].words * sizeof(uint32_t));
+        /* the maximum of the values that are not NaN, from P + pref */
+        if (two)
+            two_cores(walk_run, &job[0], &job[1]);
+        else
+            walk_run(&job[0]);
+        best = P + pref;
+        for (int h = 0; h <= two; h++)
+            best = job[h].best > best ? job[h].best : best;
+        P += pref;
+    }
+    for (int m = 0; m < trie->words; m++) {
+        const node_state e = state[trie->word_end[m]];
+        out[m] = logadd(e.L, e.B);
+    }
+}
+#endif
 
 
 /* ---------- word detector ---------- */

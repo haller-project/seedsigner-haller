@@ -65,20 +65,20 @@ int hw_inject_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int ink_wid
     m.hash = hash;
     m.w = w;
     m.h = h;
+#ifndef HW_LEAN_SEARCH
     uint8_t *copy = hw_take(&ctx->arena, (size_t)w * (size_t)h);
     if (!copy)
         return -1;
     memcpy(copy, pixels, (size_t)w * (size_t)h);
     m.pixels = copy;
+#endif
     if (ink_width) {
-        const int classes = ctx->e->classes, height = ctx->e->word.input_height;
+        const int classes = ctx->e->classes;
         m.ink_width = ink_width;
         m.frames = frames;
-        m.ink = hw_take(&ctx->arena, (size_t)height * ink_width);
         m.log_probs = hw_take(&ctx->arena, (size_t)classes * frames * sizeof(float));
-        if (!m.ink || !m.log_probs)
+        if (!m.log_probs)
             return -1;
-        memset(m.ink, 0, (size_t)height * ink_width);
         memcpy(m.log_probs, log_probs, (size_t)classes * frames * sizeof(float));
     }
     ctx->memo[ctx->memos++] = m;

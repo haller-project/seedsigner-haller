@@ -94,26 +94,17 @@ static int is_plausible(const hw_ctx *ctx, const hw_analysis *a)
 
 /* ---------- reading of one crop ---------- */
 
-/* scores of the full and abbreviated forms of every word for the outputs of a memo entry (the space merged into the
-   blank unless space_grammar, digits and space paying prefix_cost), kept in it: 0, 1 if the memo is exhausted
-   (nothing kept), HW_FAIL on error */
-static int word_raw(hw_ctx *ctx, hw_line_memo *m)
+/* scores of the full words, then of their abbreviated forms (raw), for the outputs of a memo entry: the space merged
+   into the blank unless space_grammar, digits and space paying prefix_cost. The work is taken from `a`. */
+static int word_raw(hw_ctx *ctx, hw_arena a, const hw_line_memo *m, float *raw)
 {
-    if (m->raw_full)
-        return 0;
     const hw_engine *e = ctx->e;
     const hw_settings *s = ctx->s;
-    const int n = e->words, frames = m->frames;
-    hw_arena a = hw_scratch(ctx);
-    float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
+    const int frames = m->frames;
     float *lp = hw_take(&a, (size_t)e->classes * frames * sizeof(float));
     void *work = hw_take(&a, hw_decoder_work_size(e->trie) + 8);
     if (a.failed)
         return HW_FAIL;
-    /* the two arrays kept in the memo entry; the memo full: emptied by the caller, then the crop again */
-    float *full = hw_take(&ctx->arena, (size_t)n * sizeof(float)), *shortf = hw_take(&ctx->arena, (size_t)n * sizeof(float));
-    if (!full || !shortf)
-        return 1;
     int classes = e->classes;
     const float *in = m->log_probs;
     if (!s->space_grammar && classes != HW_NUM_CLASSES) {
@@ -138,13 +129,6 @@ static int word_raw(hw_ctx *ctx, hw_line_memo *m)
         hw_word_scores(e->trie, in, frames, e->beam, work, raw);
     else
         hw_word_scores_classes(e->trie, in, classes, frames, e->beam, work, raw);
-    memcpy(full, raw, (size_t)n * sizeof(float));
-    for (int i = 0; i < n; i++)
-        shortf[i] = -__builtin_inff();
-    for (int k = 0; k < e->abbreviated; k++)
-        shortf[e->abbreviable[k]] = raw[n + k];
-    m->raw_full = full;
-    m->raw_short = shortf;
     return 0;
 }
 
@@ -164,21 +148,26 @@ static int ranked_compare(const void *x, const void *y, const void *context)
 static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_crop *crop, hw_line_memo **m)
 {
     const double *q = l->quads + ((size_t)variant * l->count + k) * 8;
-    const int done = hw_crop_reduced(ctx, 1, q, l->fill, &crop->pixels, &crop->h, &crop->w);
-    if (done)
-        return done;
     crop->box = -1;
-    crop->framed = 0;
 #ifdef HW_RECUT_CROPS
-    /* board: the pixels go back to the arena once read (the memo keeps its own copy); cut again when read again */
+    /* board: the pixels go back to the arena once read; cut again when read again, unless the memo holds the outputs */
     memcpy(crop->quad, q, sizeof crop->quad);
     crop->fill = l->fill;
     crop->framed = 2;
-    const int r = hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, m);
-    hw_recut_done(ctx, crop, crop->pixels);
     crop->pixels = NULL;
+    hw_crop_size(q, &crop->w, &crop->h);
+    uint8_t *px;
+    const int done = hw_line_crop(ctx, crop, 0, crop->h, &px);
+    if (done)
+        return done;
+    const int r = hw_line_outputs(ctx, px, crop->w, crop->h, 0, m);
+    hw_line_crop_done(ctx, crop, px);
     return r < 0 ? HW_FAIL : 0;
 #else
+    const int done = hw_crop_reduced(ctx, 1, q, l->fill, &crop->pixels, &crop->h, &crop->w);
+    if (done)
+        return done;
+    crop->framed = 0;
     return hw_line_outputs(ctx, crop->pixels, crop->w, crop->h, 0, m) < 0 ? HW_FAIL : 0;
 #endif
 }
@@ -209,63 +198,34 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
         return 0;
     }
     out->ink = 1;
-    int raw = word_raw(ctx, m);
-    if (raw == 1) {
-        /* the memo is a cache: emptied when exhausted, then the crop again */
-        hw_ctx_clear(ctx);
-#ifdef HW_RECUT_CROPS
-        uint8_t *px;
-        if (hw_recut(ctx, &image, &px))
-            return HW_FAIL;
-        const int got = hw_line_outputs(ctx, px, image.w, image.h, 0, &m);
-        hw_recut_done(ctx, &image, px);
-        if (got <= 0)
-            return HW_FAIL;
-#else
-        if (hw_line_outputs(ctx, image.pixels, image.w, image.h, 0, &m) <= 0)
-            return HW_FAIL;
-#endif
-        raw = word_raw(ctx, m);
-        if (raw == 1) {
-            /* the crop and the arrays do not fit the empty memo together: the entry without its pixels */
-            hw_ctx_clear(ctx);
-            ctx->memo_bare = 1;
-#ifdef HW_RECUT_CROPS
-            if (hw_recut(ctx, &image, &px)) {
-                ctx->memo_bare = 0;
-                return HW_FAIL;
-            }
-            const int again = hw_line_outputs(ctx, px, image.w, image.h, 0, &m);
-            hw_recut_done(ctx, &image, px);
-#else
-            const int again = hw_line_outputs(ctx, image.pixels, image.w, image.h, 0, &m);
-#endif
-            ctx->memo_bare = 0;
-            if (again <= 0)
-                return HW_FAIL;
-            raw = word_raw(ctx, m);
-        }
-    }
-    if (raw)
-        return HW_FAIL;
     const int n = e->words;
+    /* the scores of the words stay in the scratch part (16 KB: kept in the memo they would empty it, a cache of the
+       reader's outputs); a word is seldom read twice from the same crop */
+    double free;
+    if (hw_free_reading_of(ctx, m, &free))
+        return HW_FAIL;
     hw_arena a = hw_scratch(ctx);
-    float *model = hw_take(&a, (size_t)n * sizeof(float)), *lead = hw_take(&a, (size_t)n * sizeof(float));
+    float *model = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
+    if (!model || word_raw(ctx, a, m, model))
+        return HW_FAIL;
+    float *shortf = hw_take(&a, (size_t)n * sizeof(float)), *lead = hw_take(&a, (size_t)n * sizeof(float));
     ranked *r = hw_take(&a, (size_t)n * sizeof(ranked)), *tmp = hw_take(&a, (size_t)n * sizeof(ranked));
-    float *merged = hw_take(&a, (size_t)HW_NUM_CLASSES * m->frames * sizeof(float));
-    float *work = hw_take(&a, (size_t)(m->frames + 1) * sizeof(float));
     if (a.failed)
         return HW_FAIL;
-    hw_combine_forms(m->raw_full, m->raw_short, n, (float)penalty, s->abbreviations, model, lead);
+    for (int i = 0; i < n; i++)
+        shortf[i] = -__builtin_inff();
+    for (int k = 0; k < e->abbreviated; k++)
+        shortf[e->abbreviable[k]] = model[n + k];
     /* evidence of an abbreviation: best abbreviated form less best full word (float32) */
-    float best_full = m->raw_full[0], best_short = m->raw_short[0];
+    float best_full = model[0], best_short = shortf[0];
     for (int i = 1; i < n; i++) {
-        if (m->raw_full[i] > best_full)
-            best_full = m->raw_full[i];
-        if (m->raw_short[i] > best_short)
-            best_short = m->raw_short[i];
+        if (model[i] > best_full)
+            best_full = model[i];
+        if (shortf[i] > best_short)
+            best_short = shortf[i];
     }
     *evidence = (double)(best_short - best_full);
+    hw_combine_forms(model, shortf, n, (float)penalty, s->abbreviations, model, lead);
     const float temperature = (float)s->temperature;
     for (int i = 0; i < n; i++)
         r[i].score = model[i] / temperature, r[i].index = i;
@@ -279,12 +239,7 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
             out->abbreviated[out->nabbreviated++] = r[i].index;
     }
     /* fit: the best word less the free reading of the network (space merged into the blank) */
-    const float *lp = m->log_probs;
-    if (e->classes != HW_NUM_CLASSES) {
-        hw_merge_space(m->log_probs, e->classes, m->frames, merged);
-        lp = merged;
-    }
-    out->fit = (double)model[r[0].index] - hw_free_reading(lp, HW_NUM_CLASSES, m->frames, work);
+    out->fit = (double)model[r[0].index] - free;
     return 0;
 }
 

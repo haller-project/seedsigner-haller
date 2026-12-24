@@ -165,14 +165,15 @@ const hw_lattice_tables *hw_lattice(int length);
 typedef struct {
     uint64_t hash;
     int w, h;
-    const uint8_t *pixels;        /* copy of the crop */
+    const uint8_t *pixels;        /* copy of the crop (HW_LEAN_SEARCH: NULL, an entry is found by its hash and size) */
     int ink_width;                /* 0: no ink found (no outputs) */
-    uint8_t *ink;                 /* HW_INPUT_HEIGHT x ink_width */
     int frames;
     float *log_probs;             /* classes x frames, the outputs of the reader */
-    float *scores;                /* scores of the dictionary words on log_probs, NULL until asked */
-    float *raw_full, *raw_short;  /* scores of the full and abbreviated forms of a word crop, the digits before the
-                                     word paying prefix_cost; NULL until asked */
+    int scored;                   /* 1: best_score is known (computed when asked) */
+    float best_score;             /* the highest score of the dictionary words on log_probs */
+#ifdef HW_RECUT_CROPS
+    uint64_t cut;                 /* where the crop was cut (hw_line_crop), 0 not known */
+#endif
 } hw_line_memo;
 
 /* memos of word crops a reading keeps (the cache of the reader outputs); a board build sets a smaller table */
@@ -209,9 +210,11 @@ typedef struct {
     size_t search_size;
     void *scratch;                /* work memory of one call (networks, decoder, lattices) */
     size_t scratch_size;
-    hw_line_memo *memo;
+    hw_line_memo *memo;           /* HW_LEAN_SEARCH: the least recently used entry first */
     int memos;
-    int memo_bare;                /* 1: new memo entries keep no copy of their pixels (never found again) */
+#ifdef HW_RECUT_CROPS
+    uint64_t cut;                 /* the crop given by hw_line_crop, until hw_line_crop_done; 0 none */
+#endif
     hw_obox *boxes;               /* boxes of the search of the photo (read by HW_BOX) */
     int nboxes, box_capacity;
     int det_boxes;                /* HW_LEAN_SEARCH: boxes of the table once the detection is made (the later ones are
@@ -321,13 +324,15 @@ _Static_assert(sizeof(hw_obox) <= 80, "hw_obox of HW_LEAN_SEARCH: 80 bytes");
 
 /*
  * The memo entry of a crop (h x w gray bytes): its ink map and the outputs of the reader, and with `scores` the
- * scores of the words on them. Returns 1 with ink, 0 without (no outputs), -1 if the memory of the context is
- * exhausted (the memo is then emptied: call again) or for an invalid crop.
+ * highest score of the words on them. Returns 1 with ink, 0 without (no outputs), -1 if the memory of the context is
+ * exhausted (the memo is then emptied: call again) or for an invalid crop. pixels NULL: the crop of hw_line_crop, held
+ * by the memo.
  */
 int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores, hw_line_memo **out);
 
 /*
- * A memo entry is valid until the next call that may read a crop (the memo is a cache, emptied when exhausted).
+ * A memo entry is valid until the next call that may read a crop (the memo is a cache, emptied when exhausted;
+ * HW_LEAN_SEARCH: its least recently used entries dropped, the others moved).
  * hw_memo_keep copies its outputs (frames, log_probs) in the objects of the photo, for a reading kept longer;
  * NULL if that memory is exhausted.
  */
@@ -361,6 +366,10 @@ int hw_read_code_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *
  * the free reading (fit). Returns 0, or -1 if the scratch memory is too small. */
 int hw_fp_margins(hw_ctx *ctx, const hw_line_memo *m, double *margin, double *fit);
 
+/* hw_free_reading of the outputs of a memo entry, the space merged into the blank. Returns 0, or -1 if the scratch
+   memory is too small. */
+int hw_free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out);
+
 
 /* a crop of the photo under a box tried as a line (hw_fp_crop): its frame is kept for hw_read_crop */
 typedef struct hw_crop {
@@ -382,6 +391,12 @@ void hw_recut_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
    fill; hw_crop_pixels_done gives the cut back. 0, or < 0 on error */
 int hw_crop_pixels(hw_ctx *ctx, const hw_crop *c, uint8_t **pixels);
 void hw_crop_pixels_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
+
+/* the same for hw_line_outputs (and hw_line_llr, hw_read_code_line) on the rows top .. top + h of the crop: with
+   HW_RECUT_CROPS, *pixels NULL and nothing cut when the memo holds the outputs of the same cut (same quad, fill and rows,
+   by a hash of 64 bits: the same pixels). To be followed by hw_line_crop_done. */
+int hw_line_crop(hw_ctx *ctx, const hw_crop *c, int top, int h, uint8_t **pixels);
+void hw_line_crop_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels);
 
 #ifndef HW_CROP_CAPACITY
 #define HW_CROP_CAPACITY 4096

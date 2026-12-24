@@ -440,10 +440,10 @@ int hw_check_fingerprint(hw_ctx *ctx, hw_seed_reading *reading, const hw_pool *p
         hw_line_memo *m;
 #ifdef HW_RECUT_CROPS
         uint8_t *px;
-        if (hw_crop_pixels(ctx, from[i], &px))
+        if (hw_line_crop(ctx, from[i], top[i], crops[i].h, &px))
             return HW_FAIL;
-        const int found = hw_line_outputs(ctx, px + (size_t)top[i] * crops[i].w, crops[i].w, crops[i].h, 0, &m);
-        hw_crop_pixels_done(ctx, from[i], px);
+        const int found = hw_line_outputs(ctx, px, crops[i].w, crops[i].h, 0, &m);
+        hw_line_crop_done(ctx, from[i], px ? px - (size_t)top[i] * crops[i].w : NULL);
 #else
         const int found = hw_line_outputs(ctx, crops[i].pixels, crops[i].w, crops[i].h, 0, &m);
 #endif

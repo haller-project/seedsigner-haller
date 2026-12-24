@@ -235,22 +235,16 @@ uint64_t hw_crop_hash(const uint8_t *p, int w, int h)
     return x;
 }
 
-/* scores of the dictionary words on log_probs, each the best of its full and abbreviated forms (hw_combine_forms) */
-static int word_scores(hw_ctx *ctx, const float *lp, int frames, float *out)
+/* the highest score of the dictionary words on log_probs, each the best of its full and abbreviated forms
+   (hw_combine_forms), in float32 (no NaN among the scores of the decoder); the scores stay in the scratch part */
+static int best_word_score(hw_ctx *ctx, const float *lp, int frames, float *best)
 {
     const hw_engine *e = ctx->e;
     const hw_settings *s = ctx->s;
     hw_arena a = hw_scratch(ctx);
     const int n = e->words;
     float *raw = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
-#ifdef HW_LEAN_SEARCH
-    /* board: the forms and leads taken once the decoder is done, in place of its work */
     uint8_t *after_raw = a.next;
-    float *shortf = NULL, *lead = NULL;
-#else
-    float *shortf = hw_take(&a, (size_t)n * sizeof(float));
-    float *lead = hw_take(&a, (size_t)n * sizeof(float));
-#endif
     void *work = hw_take(&a, hw_decoder_work_size(e->trie) + 8);
     if (a.failed)
         return -1;
@@ -268,23 +262,73 @@ static int word_scores(hw_ctx *ctx, const float *lp, int frames, float *out)
         hw_word_scores(e->trie, in, frames, e->beam, work, raw);
     else
         hw_word_scores_classes(e->trie, in, classes, frames, e->beam, work, raw);
-#ifdef HW_LEAN_SEARCH
+    /* the forms and leads in place of the work of the decoder */
     hw_rewind(&a, after_raw);
-    shortf = hw_take(&a, (size_t)n * sizeof(float));
-    lead = hw_take(&a, (size_t)n * sizeof(float));
+    float *shortf = hw_take(&a, (size_t)n * sizeof(float)), *lead = hw_take(&a, (size_t)n * sizeof(float));
     if (a.failed)
         return -1;
-#endif
     for (int i = 0; i < n; i++)
         shortf[i] = -__builtin_inff();
     for (int k = 0; k < e->abbreviated; k++)
         shortf[e->abbreviable[k]] = raw[n + k];
-    hw_combine_forms(raw, shortf, n, (float)s->abbreviation_penalty, s->abbreviations, out, lead);
+    hw_combine_forms(raw, shortf, n, (float)s->abbreviation_penalty, s->abbreviations, raw, lead);
+    *best = raw[0];
+    for (int i = 1; i < n; i++)
+        if (raw[i] > *best)
+            *best = raw[i];
     return 0;
 }
 
+#ifdef HW_LEAN_SEARCH
+/*
+ * Board: entries without the pixels of their crop, found by its hash and size. Two crops of a photo with the same size
+ * and hash (about n^2 / 2^65 for n crops) would share the outputs of the first: a misreading, which the checks of the
+ * reading (checksum, fingerprint, Word Check Code) see as any other.
+ */
+static hw_line_memo *memo_by_hash(hw_ctx *ctx, int w, int h, uint64_t hash)
+{
+    for (int i = 0; i < ctx->memos; i++)
+        if (ctx->memo[i].hash == hash && ctx->memo[i].w == w && ctx->memo[i].h == h) {
+            /* used: the last of the table */
+            const hw_line_memo m = ctx->memo[i];
+            memmove(ctx->memo + i, ctx->memo + i + 1, (size_t)(ctx->memos - 1 - i) * sizeof m);
+            ctx->memo[ctx->memos - 1] = m;
+            return &ctx->memo[ctx->memos - 1];
+        }
+    return NULL;
+}
+
+/* room for one more entry and `bytes` of the arena: the least recently used entries dropped, the outputs of the others
+   moved over theirs; 0, or -1 if the empty memo has not that room */
+static int memo_room(hw_ctx *ctx, size_t bytes)
+{
+    while (ctx->memos >= HW_LINE_MEMOS || ctx->arena.left < bytes) {
+        if (ctx->memos <= 1) {
+            hw_ctx_clear(ctx);
+            return ctx->arena.left < bytes ? -1 : 0;
+        }
+        const hw_line_memo old = ctx->memo[0];
+        memmove(ctx->memo, ctx->memo + 1, (size_t)--ctx->memos * sizeof old);
+        if (!old.log_probs)
+            continue;
+        const size_t size = ((size_t)ctx->e->classes * old.frames * sizeof(float) + 7) & ~(size_t)7;
+        uint8_t *at = (uint8_t *)old.log_probs;
+        memmove(at, at + size, (size_t)(ctx->arena.next - (at + size)));
+        hw_rewind(&ctx->arena, ctx->arena.next - size);
+        for (int i = 0; i < ctx->memos; i++)
+            if (ctx->memo[i].log_probs > old.log_probs)
+                ctx->memo[i].log_probs = (float *)((uint8_t *)ctx->memo[i].log_probs - size);
+    }
+    return 0;
+}
+#endif
+
 hw_line_memo *hw_memo_find(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t hash)
 {
+#ifdef HW_LEAN_SEARCH
+    (void)pixels;
+    return memo_by_hash(ctx, w, h, hash);
+#else
     const size_t n = (size_t)w * (size_t)h;
     for (int i = 0; i < ctx->memos; i++) {
         hw_line_memo *m = &ctx->memo[i];
@@ -292,6 +336,7 @@ hw_line_memo *hw_memo_find(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uin
             return m;
     }
     return NULL;
+#endif
 }
 
 /* a new entry of the memo for the crop; copy 0: the pixels are not copied and the entry is never found again (an
@@ -299,8 +344,14 @@ hw_line_memo *hw_memo_find(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uin
 static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t hash, int copy, hw_line_memo **out)
 {
     const hw_engine *e = ctx->e;
+#ifdef HW_LEAN_SEARCH
+    copy = 0;
+    if (memo_room(ctx, 0))
+        return -1;
+#else
     if (ctx->memos >= HW_LINE_MEMOS)
         return -1;
+#endif
     hw_line_memo m;
     memset(&m, 0, sizeof m);
     m.hash = hash;
@@ -331,12 +382,19 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         return -1;   /* (an engine without a reader: the fuzzing targets give the outputs, tools/hw_inject.c) */
     if (width > 0) {
         m.ink_width = width;
-        m.ink = hw_take(&ctx->arena, (size_t)e->word.input_height * width);
         const int frames = width / 4 > 1 ? width / 4 : 1;
-        m.log_probs = hw_take(&ctx->arena, (size_t)e->classes * frames * sizeof(float));
-        if (!m.ink || !m.log_probs)
+        const size_t out_size = (size_t)e->classes * frames * sizeof(float);
+        const size_t ink_size = (size_t)e->word.input_height * width;
+#ifdef HW_LEAN_SEARCH
+        if (memo_room(ctx, out_size + ink_size + 16))
             return -1;
-        memcpy(m.ink, ink, (size_t)e->word.input_height * width);
+#endif
+        m.log_probs = hw_take(&ctx->arena, out_size);
+        /* the ink map, out of the work memory that the reader takes, given back once read */
+        uint8_t *read_ink = hw_take(&ctx->arena, ink_size);
+        if (!read_ink || !m.log_probs)
+            return -1;
+        memcpy(read_ink, ink, ink_size);
         /* the log-probabilities of the reader */
         hw_arena b = hw_scratch(ctx);
 #if defined(HW_DETECTOR_ORIENT) && defined(HW8_BENCH)
@@ -348,7 +406,7 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         void *nwork = hw_take(&b, nsize);
 #ifdef HW8_IN_PLACE
         /* a device build: the int8 reader runs in that work (0: no int8 reader, the engine's own below) */
-        m.frames = nwork ? hw8_bench_reader_logits(m.ink, width, m.log_probs, nwork, nsize) : -1;
+        m.frames = nwork ? hw8_bench_reader_logits(read_ink, width, m.log_probs, nwork, nsize) : -1;
         if (m.frames < 0)
             return -1;
         if (m.frames == 0) {
@@ -361,7 +419,7 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         }
         if (!nwork || !own)
             return -1;
-        m.frames = hw_network_logits(e->net, m.ink, width, own, m.log_probs);
+        m.frames = hw_network_logits(e->net, read_ink, width, own, m.log_probs);
 #ifdef HW8_IN_PLACE
         }
 #endif
@@ -369,10 +427,11 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
         void *nwork = hw_take(&b, hw_network_work_size(e->net, width) + 8);
         if (!nwork)
             return -1;
-        m.frames = hw_network_logits(e->net, m.ink, width, nwork, m.log_probs);
+        m.frames = hw_network_logits(e->net, read_ink, width, nwork, m.log_probs);
 #endif
         if (m.frames != frames)
             return -1;
+        hw_give_back(&ctx->arena, read_ink, ink_size);
 #ifdef HW_MEMORY_STATS
         ctx->reader_runs++;   /* bench: the reader's runs and their columns (the time the memo saves) */
         ctx->reader_columns += width;
@@ -387,13 +446,66 @@ static int new_memo(hw_ctx *ctx, const uint8_t *pixels, int w, int h, uint64_t h
     return 0;
 }
 
+#ifdef HW_RECUT_CROPS
+/* the key of the rows top .. top + h of a crop cut from its quad: a hash of what the pixels depend on; never 0 */
+static uint64_t cut_key(const hw_crop *c, int top, int h)
+{
+    struct { double quad[8]; int32_t v[4]; } k;
+    memset(&k, 0, sizeof k);
+    memcpy(k.quad, c->quad, sizeof k.quad);
+    k.v[0] = c->fill, k.v[1] = top, k.v[2] = h;
+    return hw_crop_hash((const uint8_t *)&k, sizeof k, 1) | 1;
+}
+
+/* the entry of the crop given by hw_line_crop, or NULL */
+static hw_line_memo *memo_by_cut(hw_ctx *ctx, int w, int h)
+{
+    for (int i = 0; ctx->cut && i < ctx->memos; i++)
+        if (ctx->memo[i].cut == ctx->cut && ctx->memo[i].w == w && ctx->memo[i].h == h)
+            return memo_by_hash(ctx, w, h, ctx->memo[i].hash);
+    return NULL;
+}
+#endif
+
+int hw_line_crop(hw_ctx *ctx, const hw_crop *c, int top, int h, uint8_t **pixels)
+{
+#ifdef HW_RECUT_CROPS
+    ctx->cut = c->pixels ? 0 : cut_key(c, top, h);
+    if (memo_by_cut(ctx, c->w, h)) {
+        *pixels = NULL;
+        return 0;
+    }
+#endif
+    const int done = hw_crop_pixels(ctx, c, pixels);
+    if (!done)
+        *pixels += (size_t)top * c->w;
+    return done;
+}
+
+void hw_line_crop_done(hw_ctx *ctx, const hw_crop *c, uint8_t *pixels)
+{
+#ifdef HW_RECUT_CROPS
+    ctx->cut = 0;
+#endif
+    if (pixels)
+        hw_crop_pixels_done(ctx, c, pixels);
+}
+
 int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores, hw_line_memo **out)
 {
-    if (w <= 0 || h <= 0 || !pixels || !ctx->memo)
+    if (w <= 0 || h <= 0 || !ctx->memo)
         return -1;
-    const uint64_t hash = hw_crop_hash(pixels, w, h);
-    hw_line_memo *m = hw_memo_find(ctx, pixels, w, h, hash);
-    if (!m && new_memo(ctx, pixels, w, h, hash, !ctx->memo_bare, &m)) {
+    hw_line_memo *m = NULL;
+#ifdef HW_RECUT_CROPS
+    if (!pixels)
+        m = memo_by_cut(ctx, w, h);
+#endif
+    if (!pixels && !m)
+        return -1;
+    const uint64_t hash = pixels ? hw_crop_hash(pixels, w, h) : 0;
+    if (!m)
+        m = hw_memo_find(ctx, pixels, w, h, hash);
+    if (!m && new_memo(ctx, pixels, w, h, hash, 1, &m)) {
         /* the memo is a cache: emptied when the memory is exhausted, then the crop again; an entry larger than the
            empty memo is read without its pixels kept (never found again) */
         hw_ctx_clear(ctx);
@@ -403,29 +515,17 @@ int hw_line_outputs(hw_ctx *ctx, const uint8_t *pixels, int w, int h, int scores
                 return -1;
         }
     }
+#ifdef HW_RECUT_CROPS
+    if (ctx->cut)
+        m->cut = ctx->cut;
+#endif
     *out = m;
     if (!m->ink_width)
         return 0;
-    if (scores && !m->scores) {
-        float *sc = hw_take(&ctx->arena, (size_t)ctx->e->words * sizeof(float));
-        if (!sc) {
-            /* memory exhausted: the memo emptied, the crop computed again with its scores (without its pixels kept
-               if it does not fit otherwise) */
-            for (int copy = 1; copy >= 0 && !sc; copy--) {
-                hw_ctx_clear(ctx);
-                if (new_memo(ctx, pixels, w, h, hash, copy, &m))
-                    continue;
-                *out = m;
-                if (!m->ink_width)
-                    return 0;
-                sc = hw_take(&ctx->arena, (size_t)ctx->e->words * sizeof(float));
-            }
-            if (!sc)
-                return -1;
-        }
-        if (word_scores(ctx, m->log_probs, m->frames, sc))
+    if (scores && !m->scored) {
+        if (best_word_score(ctx, m->log_probs, m->frames, &m->best_score))
             return -1;
-        m->scores = sc;
+        m->scored = 1;
     }
     return 1;
 }
@@ -454,18 +554,14 @@ const hw_line_memo *hw_memo_keep(hw_ctx *ctx, const hw_line_memo *m)
 #ifdef HW_LEAN_SEARCH
 int hw_memo_again(hw_ctx *ctx, uint64_t hash, int w, int h, const hw_crop *crop, int top, const hw_line_memo **out)
 {
-    /* by hash and size: an entry kept without its pixels is found too (its outputs are those of the crop) */
-    for (int i = 0; i < ctx->memos; i++) {
-        const hw_line_memo *m = &ctx->memo[i];
-        if (m->hash == hash && m->w == w && m->h == h && m->ink_width) {
-            *out = m;
-            return 0;
-        }
+    hw_line_memo *m = memo_by_hash(ctx, w, h, hash);
+    if (m && m->ink_width) {
+        *out = m;
+        return 0;
     }
     uint8_t *px;
     if (hw_crop_pixels(ctx, crop, &px))
         return HW_FAIL;
-    hw_line_memo *m;
     const int found = hw_line_outputs(ctx, px + (size_t)top * crop->w, w, h, 0, &m);
     hw_crop_pixels_done(ctx, crop, px);
     if (found <= 0 || m->hash != hash)
@@ -488,8 +584,7 @@ static const float *merged_space(hw_ctx *ctx, hw_arena *a, const hw_line_memo *m
     return out;
 }
 
-/* hw_free_reading of the log-probabilities with the space merged into the blank */
-static int free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out)
+int hw_free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out)
 {
     hw_arena a = hw_scratch(ctx);
     const float *lp = merged_space(ctx, &a, m);
@@ -516,22 +611,12 @@ static int every_string(hw_ctx *ctx, const hw_line_memo *m, const hw_lattice_tab
     return 0;
 }
 
-/* the highest score, in float32 (no NaN among the scores of the decoder) */
-static double max_score(const float *scores, int n)
-{
-    float best = scores[0];
-    for (int i = 1; i < n; i++)
-        if (scores[i] > best)
-            best = scores[i];
-    return (double)best;
-}
-
 int hw_fp_margins(hw_ctx *ctx, const hw_line_memo *m, double *margin, double *fit)
 {
     double hexadecimal, free;
-    if (every_string(ctx, m, &FP_TABLES, &hexadecimal) || free_reading_of(ctx, m, &free))
+    if (every_string(ctx, m, &FP_TABLES, &hexadecimal) || hw_free_reading_of(ctx, m, &free))
         return -1;
-    *margin = hexadecimal - max_score(m->scores, ctx->e->words);
+    *margin = hexadecimal - (double)m->best_score;
     *fit = hexadecimal - free;
     return 0;
 }
@@ -578,9 +663,9 @@ int hw_read_code_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *
                         t->valid, t->differs, t->last, t->same_as_last, t->classes, work, &ll, letters);
     /* margin against the dictionary words, fit against the free reading */
     double free;
-    if (free_reading_of(ctx, m, &free))
+    if (hw_free_reading_of(ctx, m, &free))
         return -1;
-    const double margin = ll - max_score(m->scores, ctx->e->words), fit = ll - free;
+    const double margin = ll - (double)m->best_score, fit = ll - free;
     double bound = margin;
     if (fit + s->code_other_text_penalty < bound)
         bound = fit + s->code_other_text_penalty;

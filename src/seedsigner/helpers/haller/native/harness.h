@@ -73,7 +73,7 @@ void hw_merge_space(const float *lp, int classes, int frames, float *out);
  * Scores of n words combining their full and abbreviated forms: out =
  * logaddexp(full, short - penalty) and lead = short - penalty - full where the
  * abbreviated score is finite, else full and -inf (penalty already in
- * float32; abbreviations: 0 to ignore the abbreviated forms).
+ * float32; abbreviations: 0 to ignore the abbreviated forms). out may be full.
  */
 void hw_combine_forms(const float *full, const float *shortf, int n, float penalty, int abbreviations, float *out,
                       float *lead);

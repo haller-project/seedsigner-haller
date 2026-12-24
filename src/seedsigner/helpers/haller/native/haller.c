@@ -32,7 +32,8 @@ int64_t haller_platform_clock_us(void);
 /* The parts of the block of a reading: the cache of the outputs of the networks, the work of one call, the objects of
    the photo (plus SEARCH_PER_PIXEL bytes per pixel: the copy of its region, the reductions read for the ink), and a
    copy of a photo whose rows are not contiguous. Each may be set at build time (-DMEMO_BYTES=...; the ESP32-P4 sets
-   all three). The cache is emptied when full: its size changes the time of a reading, never its result; 16 MB holds
+   all three). The cache is emptied when full (HW_LEAN_SEARCH: the least
+   recently used entries dropped): its size changes the time of a reading, never its result; 16 MB holds
    the most measured on the benches (11.7 MB). The work of one call is that of the detector (9.6 MB). The objects of
    the photo are no cache: too small, the reading fails (HALLER_ERR_MEMORY). */
 #ifndef MEMO_BYTES
@@ -67,8 +68,8 @@ _Static_assert((uint64_t)HALLER_MAX_SIDE * HALLER_MAX_SIDE <= INT32_MAX && HALLE
 #define REVIEW_BYTES ((size_t)512 << 10)
 #endif
 #define ALIGN(n) (((n) + 15) & ~(size_t)15)
-/* the smallest cache haller_init_parts takes: a word entry needs its outputs, its two score arrays and the table of
-   the entries at once; below the floor measured on the benches some pages return HALLER_ERR_MEMORY. A build that
+/* the smallest cache haller_init_parts takes: a word entry needs its outputs and the table of the entries at
+   once; below the floor measured on the benches some pages return HALLER_ERR_MEMORY. A build that
    measured a smaller floor sets it (-DMEMO_FLOOR=...). */
 #ifndef MEMO_FLOOR
 #define MEMO_FLOOR MEMO_BYTES

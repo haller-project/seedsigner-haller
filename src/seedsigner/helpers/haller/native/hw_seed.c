@@ -43,10 +43,10 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
             continue;
         hw_line_memo *m;
         uint8_t *px;
-        if (hw_recut(ctx, c, &px))
+        if (hw_line_crop(ctx, c, 0, c->h, &px))
             return HW_FAIL;
         const int ink = hw_line_outputs(ctx, px, c->w, c->h, 0, &m);
-        hw_recut_done(ctx, c, px);
+        hw_line_crop_done(ctx, c, px);
 #else
         if (!c->pixels || !c->w || !c->h)
             continue;
@@ -89,10 +89,10 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
         } else if (digits >= 1) {
             /* one digit after a letter: the crop read as a fingerprint against its best word (loose margin) */
 #ifdef HW_RECUT_CROPS
-            if (hw_recut(ctx, c, &px))
+            if (hw_line_crop(ctx, c, 0, c->h, &px))
                 return HW_FAIL;
             const int got = hw_line_outputs(ctx, px, c->w, c->h, 1, &m);
-            hw_recut_done(ctx, c, px);
+            hw_line_crop_done(ctx, c, px);
             if (got < 0)
                 return HW_FAIL;
 #else
@@ -160,16 +160,16 @@ static int read_code(hw_ctx *ctx, hw_crop *crop, hw_code_check *c)
 {
     memset(c, 0, sizeof *c);
     uint8_t *px;
-    if (hw_crop_pixels(ctx, crop, &px))
+    if (hw_line_crop(ctx, crop, 0, crop->h, &px))
         return HW_FAIL;
     const int r = hw_read_code_line(ctx, px, crop->w, crop->h, &c->llr, &c->ll, c->letters);
     if (r <= 0) {
-        hw_crop_pixels_done(ctx, crop, px);
+        hw_line_crop_done(ctx, crop, px);
         return r;
     }
     hw_line_memo *m;
     const int got = hw_line_outputs(ctx, px, crop->w, crop->h, 0, &m);
-    hw_crop_pixels_done(ctx, crop, px);
+    hw_line_crop_done(ctx, crop, px);
     if (got <= 0)
         return HW_FAIL;
 #ifdef HW_LEAN_SEARCH

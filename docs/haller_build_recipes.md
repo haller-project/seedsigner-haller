@@ -36,10 +36,10 @@ pages of the regression set marked `pending` in
 in one process. The engine tests (`tests/haller_internal`) take most of the
 time; they build the tools library when it is missing.
 
-The readings are bit-identical on every platform: the frozen reference
+The readings are bit-identical on x86 and ARM: the frozen reference
 `tests/haller_internal/haller_reference.json` (SHA-256 of every reading of the
-regression set) holds whatever the compiler, gcc or clang, x86 or ARM. The
-library file itself depends on the compiler.
+regression set) holds whatever the compiler, gcc or clang. The library file
+itself depends on the compiler.
 
 To read your own images of test seeds without a device:
 [Trying it on a development machine](handwritten_seeds.md#trying-it-on-a-development-machine).
@@ -163,8 +163,8 @@ The reader also runs in the MicroPython SeedSigner application of the
 [seedsigner-micropython-builder](https://github.com/kdmukai/seedsigner-micropython-builder)
 on the Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3. The engine is the one of this
 repository: when the compiler targets the ESP32-P4, it takes its vector path
-(PIE, the SIMD extension of the ESP32-P4 RISC-V cores, on both cores), with the
-same results as the scalar code.
+(PIE, the SIMD extension of the ESP32-P4 RISC-V cores, on both cores), written to
+give the same results as the scalar code.
 The files of the integration
 are in `tools/esp32p4/`:
 
@@ -209,10 +209,19 @@ IDF_PATH=~/esp-idf bash tools/esp32p4/build_firmware.sh /tmp/builder
 as its second and third arguments) and stops if the engine has no vector path
 (an engine older than this release). The image is in
 `/tmp/builder/build/WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_43/`; the build prints
-the `esptool` command that flashes it. With the Haller-2 weights, the
-readings on the board were those of x86, bit for bit. With the haller-2.1
-weights, the firmware of this recipe read the 16 demonstration pages with
-the same status and number of words as x86, in 5.24 s per page on average.
+the `esptool` command that flashes it. The firmware of this recipe read the 16
+demonstration pages with the same status and number of words as x86, in 5.24 s
+per page on average.
+
+Up to release 0.8.7-haller.1, the vector code of the engine could read a
+stale value on this chip (measured on revision v3.2): an ordinary load that
+closely follows a vector store can return what the memory held before the
+store. Some outputs of the reader network then differ from those of x86. In
+repeated readings of the 16 demonstration pages, internal values differed on
+some pages, and no word, status, fingerprint or Word Check Code changed; this
+is no bound for other pages. How often it happens depends on the compiled
+image. The engine now reads these values through registers. A firmware built
+from an earlier version should be built again.
 
 What can be compared without a board: the weights blob of the board,
 `haller_pie.bin` (the blob plus the reordered weights of the vector path,

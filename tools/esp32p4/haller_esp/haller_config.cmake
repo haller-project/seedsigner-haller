@@ -1,7 +1,7 @@
-# Build options of the engine Haller on the ESP32-P4 , shared by the
+# Build options of the engine Haller on the ESP32-P4, shared by the
 # firmware (CMakeLists.txt of the component) and an emulator of the board on a PC (MicroPython unix port). None changes a
-# result: the readings are those of x86 bit for bit (checked on the demo pages); a photo that needs more memory fails
-# to read (HallerError), it is never read otherwise.
+# result: the readings are meant to be those of x86 bit for bit (compared on the demo pages); a photo that needs more
+# memory fails to read (HallerError), it is never read otherwise.
 # Board (HALLER_ESP_BOARD_DEFINITIONS): the vector path of the ESP32-P4 (PIE, chosen by the compiler flag
 # __riscv_xespv) on the two cores (HW_PARALLEL: hw_parallel2 of haller_board.c); its reordered copies of the
 # weights (1.72 MB) are written once into the blob of the firmware (haller_pie.bin, pie_blob.sh) and read there in place

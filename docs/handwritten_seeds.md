@@ -647,8 +647,11 @@ The library is C99, compiled with `-ffp-contract=off`. Its mathematical
 functions are its own (`hw_math.h`), so that results do not depend on the C
 library: of it, only `ceil` (exact everywhere) is called
 (`tests/haller_internal/test_no_libm.py` checks it).
-Results are bit-identical on x86, ARMv6 (Pi Zero) and the RISC-V cores of the
-ESP32-P4. On ARMv6 the networks use the `SMLAD` instruction, on x86 SSE2
+Results are bit-identical on x86 and ARMv6 (Pi Zero). On the RISC-V cores of
+the ESP32-P4, the vector code is written to give the same bits; up to release
+0.8.7-haller.1 it could read a stale value (see
+[ESP32-P4](haller_build_recipes.md#4-esp32-p4)).
+On ARMv6 the networks use the `SMLAD` instruction, on x86 SSE2
 (AVX2 with `CFLAGS_ARCH=-mavx2`); `-DHW_GENERIC` selects portable C. All
 give the same bits.
 

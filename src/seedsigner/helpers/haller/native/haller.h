@@ -9,9 +9,10 @@
  * thread-safe.
  * Cryptography: the BIP32 fingerprint of a seed is computed by the host (haller_set_fingerprint). The library has only
  * the SHA-256 of the BIP39 checksum (one block, handwriting.c), run on every candidate seed.
- * Arithmetic: C99, compiled with -ffp-contract=off; results are bit-identical on x86, ARMv6 (Pi Zero) and the RISC-V
- * cores of the ESP32-P4. Every function of the reading whose last bits could depend on the platform is its own
- * (hw_math.h); of the C library only ceil, exact everywhere, is called.
+ * Arithmetic: C99, compiled with -ffp-contract=off; results are bit-identical on x86 and ARMv6 (Pi Zero), and the vector
+ * code of the ESP32-P4 is written to give the same bits (q8_read in handwriting.c: no vector store read back by a load).
+ * Every function of the reading whose last bits could depend on the platform is its own (hw_math.h); of the C library
+ * only ceil, exact everywhere, is called.
  * Secrets: the context and the result hold seed words. haller_wipe() clears the context; the caller clears its
  * copies of haller_result.
  */

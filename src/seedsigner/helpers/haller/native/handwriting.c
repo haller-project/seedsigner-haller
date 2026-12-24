@@ -221,17 +221,25 @@ static inline void q8_first(const int16_t *r0, const int16_t *r1, const int16_t 
         : : "r"(r0), "r"(r1), "r"(r2), "r"(k) : "t3", "t4", "t5", "memory");
 }
 
-/* the four esp.st.qacc.*.128.ip store the 8 lanes in order, each as 64 bits (its 40 bits sign-extended, low word
- * first): word 2 l holds the low 32 bits of lane l (checked on the board with sums above 2^32) */
+/* The low 32 bits of the 8 lanes, by registers only: esp.srcmb.s16.qacc with 0 as last operand shifts each lane right
+ * and keeps its low 16 bits without saturation, so bits 0-15 (shift 0, which leaves QACC as it was), then bits 16-31
+ * (shift 16), interleaved. Not through the memory: a scalar load that closely follows a vector store can return the
+ * bytes that the memory held before the store. */
 static inline void q8_read(int32_t s[8])
 {
-    uint32_t b[16] __attribute__((aligned(16)));
-    __asm__ volatile("mv t3, %0\n\t"
-                     "esp.st.qacc.l.l.128.ip t3, 16\n\tesp.st.qacc.l.h.128.ip t3, 16\n\t"
-                     "esp.st.qacc.h.l.128.ip t3, 16\n\tesp.st.qacc.h.h.128.ip t3, 16\n\t"
-                     : : "r"(b) : "t3", "memory");
-    for (int l = 0; l < 8; l++)
-        s[l] = (int32_t)b[2 * l];
+    /* registers that esp.movi.32.a takes */
+    register int32_t s0_ __asm__("t3"), s1_ __asm__("t4"), s2_ __asm__("t5"), s3_ __asm__("t6");
+    __asm__ volatile("li t3, 0\n\tesp.srcmb.s16.qacc q0, t3, 0\n\t"
+                     "li t3, 16\n\tesp.srcmb.s16.qacc q1, t3, 0\n\t"
+                     "esp.vzip.16 q0, q1\n\t"
+                     "esp.movi.32.a q0, %0, 0\n\tesp.movi.32.a q0, %1, 1\n\t"
+                     "esp.movi.32.a q0, %2, 2\n\tesp.movi.32.a q0, %3, 3\n\t"
+                     : "=r"(s0_), "=r"(s1_), "=r"(s2_), "=r"(s3_));
+    s[0] = s0_, s[1] = s1_, s[2] = s2_, s[3] = s3_;
+    __asm__ volatile("esp.movi.32.a q1, %0, 0\n\tesp.movi.32.a q1, %1, 1\n\t"
+                     "esp.movi.32.a q1, %2, 2\n\tesp.movi.32.a q1, %3, 3\n\t"
+                     : "=r"(s0_), "=r"(s1_), "=r"(s2_), "=r"(s3_));
+    s[4] = s0_, s[5] = s1_, s[6] = s2_, s[7] = s3_;
 }
 
 /* acc + sum of a[i] * b[i], i < n (n even), modulo 2^32 */

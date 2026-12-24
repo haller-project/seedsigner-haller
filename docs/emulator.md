@@ -129,8 +129,8 @@ session, one JSON line per connection: `{"cmd": "press", "key": "down"}`,
   image given, saved as JPEG at quality 95.
 - QR codes are not decoded; the screensaver is off; long presses (key
   repeat) are not emulated.
-- The readings are those of the device, bit for bit: the engine is the same C
-  code (see [Build recipes](haller_build_recipes.md)).
+- The readings are those of the Raspberry Pi, bit for bit: the engine is the
+  same C code (see [Build recipes](haller_build_recipes.md)).
 
 ## 7. Tests
 
@@ -192,8 +192,9 @@ The scan result gives the values of the Raspberry Pi emulator above:
 confidence High, checksum valid, fingerprint `e3e13082` and Word Check
 `YKY GNU` matching. The colors follow the theme of the board application:
 the fingerprint and the Word Check Code are not shown in green, and "Load
-seed" is not highlighted. The engine on the board, in the emulator and on x86 gives the same
-readings, bit for bit.
+seed" is not highlighted. The engine in the emulator and on x86 gives the same
+readings, bit for bit; for the board, see
+[Build recipes](haller_build_recipes.md#4-esp32-p4).
 
 Commands: `start`, `tap X Y [X Y ...] [--then EVENT]`, `swipe X0 Y0 X1 Y1`,
 `image [PAGE]`, `wait (--view NAME | --event KIND)`, `screenshot OUT.png
@@ -211,5 +212,6 @@ the words) and `console.log` (output of MicroPython).
   at half their size (`EMU_PY_HEAP_SCALE`), an estimate of their size on the
   32-bit board. The pressure on the memory of Python is approximate.
 - The engine runs its portable C code (two halves of each layer on two
-  threads), not the vector path of the board; both give the same bits.
+  threads), not the vector path of the board, which is written to give the
+  same bits.
 - Camera: no blur, noise, exposure or focus; QR codes are not decoded.

@@ -153,6 +153,15 @@ typedef int (*haller_fingerprint_fn)(const char *mnemonic, size_t length, uint8_
  * the library holds no cryptography, the host has its own (embit on the Pi; the firmware of the ESP32-P4). */
 void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *user);
 
+#if defined(HW_RECUT_CROPS) && defined(HW_LEAN_SEARCH)
+/* Device builds: room for the readings of words made during a reading, so that a second search that finds the same
+ * words does not read them again. `memory` (aligned on 8 bytes, kept by the caller until haller_wipe, which clears it)
+ * for the next readings of `ctx`, after haller_init; NULL or 0 bytes: none. The result is the same with any size; 40
+ * readings of haller_reading_size() bytes hold the words of a page of 24 with those read twice. */
+size_t haller_reading_size(void);
+void haller_set_readings(haller_ctx *ctx, void *memory, size_t size);
+#endif
+
 /* Reads the seed written on a gray photo (width x height, at most HALLER_MAX_SIDE each, rows `stride` bytes apart).
  * Returns HALLER_OK and fills `result`, with status HALLER_NOT_FOUND and its failure when no seed is found: not an
  * error. On an error, `result` is cleared. */

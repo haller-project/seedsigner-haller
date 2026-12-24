@@ -192,6 +192,20 @@ typedef struct {
                                      of the search part), NULL if no box */
 } hw_marks;
 
+#if defined(HW_RECUT_CROPS) && defined(HW_LEAN_SEARCH)
+#define HW_KEPT_READINGS 1
+/* A word reading of this photo, kept for a later search that finds the same word in the same place (hw_reading.c) */
+typedef struct hw_kept_reading {
+    uint64_t key;                 /* hash of what the reading depends on: corners, gray of the paper, penalty */
+    double fit;
+    float evidence;
+    uint32_t abbreviated;         /* bit i: the candidate i, abbreviated */
+    float score[30];              /* HW_CANDIDATES */
+    int16_t word[30];
+    int8_t ink, n, digits;
+} hw_kept_reading;
+#endif
+
 /* a crop of the reduced photo kept for the ink statistics (gray bytes, rows x cols) */
 typedef struct hw_stats_crop {
     uint8_t *pixels;
@@ -250,6 +264,10 @@ typedef struct {
     int analysis_keep;            /* board: hw_analyze keeps the compact state in the search part (read later only to
                                      put the most probable valid seeds of a layout into its pool); else the state stays
                                      in the scratch part and out->state is NULL */
+#endif
+#ifdef HW_KEPT_READINGS
+    hw_kept_reading *kept;        /* NULL, or the room lent by the host for word readings (haller_set_readings) */
+    int nkept, kept_capacity;
 #endif
     int words_only;               /* 0: a seed (seed_lengths, BIP39 checksum, fingerprint, Word Check Code); n: the
                                      first n words of a seed of n + 1 words (haller_read_words): n or n + 1 words
@@ -363,6 +381,10 @@ int hw_line_llr(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *llr);
  */
 int hw_read_code_line(hw_ctx *ctx, const uint8_t *pixels, int w, int h, double *llr, double *log_likelihood,
                       double *letters);
+
+/* The digits after the first letter of the free reading of a memo entry (the best class at each frame, the space merged
+ * into the blank, repeats and blanks collapsed). 0, or -1 if the scratch memory is too small. */
+int hw_free_digits(hw_ctx *ctx, const hw_line_memo *m, int *digits);
 
 /* Margins of a memo entry with scores read as a fingerprint: against the best dictionary word (margin) and against
  * the free reading (fit). Returns 0, or -1 if the scratch memory is too small. */
@@ -489,6 +511,8 @@ typedef struct hw_word_reading_s {
     hw_word_id abbreviated[2 * HW_CANDIDATES];
     double fit;
     hw_word_crop image;
+    int8_t digits;                /* 0 not known, else 1 + the digits after the first letter of the free reading of
+                                     the crop (hw_free_digits, at most 100) */
 } hw_word_reading;
 
 /* the crop of a word reading as a hw_crop, and the crop c (cut from quad, the layout's quad of the word) put in one */

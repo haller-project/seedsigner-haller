@@ -816,6 +816,12 @@ static void run(input *in)
     const int ready = !haller_init(&ctx, model, memory, need);
     if (ready)
         haller_set_fingerprint(ctx, host_fingerprint, NULL);
+#ifdef HW_KEPT_READINGS
+    const size_t room = haller_reading_size() * (control[7] % 48);
+    void *readings = malloc(room + 1);
+    if (ready)
+        haller_set_readings(ctx, readings, room);
+#endif
     if (ready && !haller_read(ctx, gray, w, h, stride, on_progress, &last, &r)) {
         if (getenv("HW_FUZZ_VERBOSE"))   /* what the input reaches: status, words, fingerprint line, code line */
             fprintf(stderr, "%dx%d status %d count %d fingerprint %d code %d\n", w, h, r.status, r.count,
@@ -843,6 +849,9 @@ static void run(input *in)
         }
         haller_wipe(ctx);
     }
+#ifdef HW_KEPT_READINGS
+    free(readings);
+#endif
     free(memory);
     free(gray);
 }

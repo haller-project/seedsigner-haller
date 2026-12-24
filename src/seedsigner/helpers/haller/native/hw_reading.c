@@ -137,25 +137,42 @@ typedef struct {
     int index;
 } ranked;
 
-static int ranked_compare(const void *x, const void *y, const void *context)
+/* the `cand` highest of n scores, decreasing, ties in word order: the head of a stable sort (the scores of the decoder
+   hold no NaN). best: room for cand. Returns their number. */
+static int highest(const float *score, int n, int cand, ranked *best)
 {
-    (void)context;
-    const float a = -((const ranked *)x)->score, b = -((const ranked *)y)->score;   /* decreasing scores */
-    return a < b ? -1 : (b < a ? 1 : 0);
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const float v = score[i];
+        if (m == cand && !(cand > 0 && v > best[m - 1].score))
+            continue;
+        int at = m < cand ? m++ : m - 1;
+        for (; at > 0 && v > best[at - 1].score; at--)
+            best[at] = best[at - 1];
+        best[at] = (ranked){v, i};
+    }
+    return m;
 }
+
+#ifdef HW_RECUT_CROPS
+/* the crop (k, variant) of the layout, without its pixels */
+static void word_crop(const hw_layout *l, int k, int variant, hw_crop *crop)
+{
+    memset(crop, 0, sizeof *crop);
+    crop->box = -1;
+    memcpy(crop->quad, l->quads + ((size_t)variant * l->count + k) * 8, sizeof crop->quad);
+    crop->fill = l->fill;
+    crop->framed = 2;
+    hw_crop_size(crop->quad, &crop->w, &crop->h);
+}
+#endif
 
 /* the crop (k, variant) of the layout: 0 and its memo entry (ink or not), < 0 on error */
 static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_crop *crop, hw_line_memo **m)
 {
-    const double *q = l->quads + ((size_t)variant * l->count + k) * 8;
-    crop->box = -1;
 #ifdef HW_RECUT_CROPS
     /* board: the pixels go back to the arena once read; cut again when read again, unless the memo holds the outputs */
-    memcpy(crop->quad, q, sizeof crop->quad);
-    crop->fill = l->fill;
-    crop->framed = 2;
-    crop->pixels = NULL;
-    hw_crop_size(q, &crop->w, &crop->h);
+    word_crop(l, k, variant, crop);
     uint8_t *px;
     const int done = hw_line_crop(ctx, crop, 0, crop->h, &px);
     if (done)
@@ -164,6 +181,8 @@ static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_cro
     hw_line_crop_done(ctx, crop, px);
     return r < 0 ? HW_FAIL : 0;
 #else
+    const double *q = l->quads + ((size_t)variant * l->count + k) * 8;
+    crop->box = -1;
     const int done = hw_crop_reduced(ctx, 1, q, l->fill, &crop->pixels, &crop->h, &crop->w);
     if (done)
         return done;
@@ -172,13 +191,75 @@ static int crop_memo(hw_ctx *ctx, const hw_layout *l, int k, int variant, hw_cro
 #endif
 }
 
+#ifdef HW_KEPT_READINGS
+_Static_assert(HW_CANDIDATES == 30 && HW_CANDIDATES <= 32, "hw_kept_reading holds HW_CANDIDATES candidates, one bit each");
+
+/*
+ * A second search (attempt, hw_seed.c) often finds the words of the first one again, in the same places: their readings
+ * are kept, when the host lends room for them, instead of being computed again. The first ones are kept until the room
+ * is full: a second search reads in the same order. The key is a hash of 64 bits, as for the crops of the memo.
+ */
+static uint64_t kept_key(const double *quad, int fill, double penalty)
+{
+    struct { double quad[8], penalty; int64_t fill; } k;
+    memcpy(k.quad, quad, sizeof k.quad);
+    k.penalty = penalty;
+    k.fill = fill;
+    return hw_crop_hash((const uint8_t *)&k, sizeof k, 1);
+}
+
+static int kept_get(const hw_ctx *ctx, uint64_t key, hw_word_reading *out, double *evidence)
+{
+    for (int i = 0; i < ctx->nkept; i++) {
+        const hw_kept_reading *r = &ctx->kept[i];
+        if (r->key != key)
+            continue;
+        out->ink = r->ink;
+        out->n = r->n;
+        out->digits = r->digits;
+        out->fit = r->fit;
+        for (int j = 0; j < r->n; j++) {
+            out->word[j] = r->word[j];
+            out->score[j] = (double)r->score[j];
+            if (r->abbreviated >> j & 1)
+                out->abbreviated[out->nabbreviated++] = r->word[j];
+        }
+        *evidence = (double)r->evidence;
+        return 1;
+    }
+    return 0;
+}
+
+static void kept_put(hw_ctx *ctx, uint64_t key, const hw_word_reading *w, double evidence)
+{
+    if (ctx->nkept >= ctx->kept_capacity)
+        return;
+    hw_kept_reading *r = &ctx->kept[ctx->nkept++];
+    r->key = key;
+    r->ink = (int8_t)w->ink;
+    r->n = (int8_t)w->n;
+    r->digits = w->digits;
+    r->fit = w->fit;
+    r->evidence = (float)evidence;   /* a float, or NaN */
+    r->abbreviated = 0;
+    for (int j = 0, a = 0; j < w->n; j++) {
+        r->word[j] = w->word[j];
+        r->score[j] = (float)w->score[j];   /* a float, or 0 */
+        if (a < w->nabbreviated && w->abbreviated[a] == w->word[j]) {   /* in the order of the candidates */
+            r->abbreviated |= 1u << j;
+            a++;
+        }
+    }
+}
+#endif
+
 /*
  * Reading of the crop (k, variant) with the penalty of the abbreviated forms: the `candidates` most likely words (ties
  * in word order), or the first `candidates` words with equal scores without ink. evidence: best abbreviated form less
  * best full word (NaN without ink).
  */
-static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double penalty, hw_word_reading *out,
-                     double *evidence)
+static int compute_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double penalty, hw_word_reading *out,
+                        double *evidence)
 {
     const hw_settings *s = ctx->s;
     const hw_engine *e = ctx->e;
@@ -191,6 +272,7 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     hw_word_crop_put(&out->image, &image, l->quads + ((size_t)variant * l->count + k) * 8);
     const int cand = s->candidates < HW_CANDIDATES ? s->candidates : HW_CANDIDATES;
     *evidence = __builtin_nan("");
+    out->digits = 1;
     if (!m->ink_width) {
         out->n = cand;
         for (int i = 0; i < cand; i++)
@@ -202,14 +284,16 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     /* the scores of the words stay in the scratch part (16 KB: kept in the memo they would empty it, a cache of the
        reader's outputs); a word is seldom read twice from the same crop */
     double free;
-    if (hw_free_reading_of(ctx, m, &free))
+    int digits;
+    if (hw_free_reading_of(ctx, m, &free) || hw_free_digits(ctx, m, &digits))
         return HW_FAIL;
+    out->digits = (int8_t)(1 + (digits < 100 ? digits : 100));
     hw_arena a = hw_scratch(ctx);
     float *model = hw_take(&a, (size_t)(n + e->abbreviated) * sizeof(float));
     if (!model || word_raw(ctx, a, m, model))
         return HW_FAIL;
     float *shortf = hw_take(&a, (size_t)n * sizeof(float)), *lead = hw_take(&a, (size_t)n * sizeof(float));
-    ranked *r = hw_take(&a, (size_t)n * sizeof(ranked)), *tmp = hw_take(&a, (size_t)n * sizeof(ranked));
+    ranked *r = hw_take(&a, (size_t)(cand > 0 ? cand : 1) * sizeof(ranked));
     if (a.failed)
         return HW_FAIL;
     for (int i = 0; i < n; i++)
@@ -227,12 +311,12 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     *evidence = (double)(best_short - best_full);
     hw_combine_forms(model, shortf, n, (float)penalty, s->abbreviations, model, lead);
     const float temperature = (float)s->temperature;
+    float *scaled = shortf;   /* (done with) */
     for (int i = 0; i < n; i++)
-        r[i].score = model[i] / temperature, r[i].index = i;
-    hw_stable_sort(r, (size_t)n, sizeof(ranked), ranked_compare, NULL, tmp);
-    out->n = cand;
+        scaled[i] = model[i] / temperature;
+    out->n = highest(scaled, n, cand, r);
     out->nabbreviated = 0;
-    for (int i = 0; i < cand; i++) {
+    for (int i = 0; i < out->n; i++) {
         out->word[i] = r[i].index;
         out->score[i] = (double)r[i].score;
         if (lead[r[i].index] > 0)
@@ -241,6 +325,30 @@ static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double
     /* fit: the best word less the free reading of the network (space merged into the blank) */
     out->fit = (double)model[r[0].index] - free;
     return 0;
+}
+
+/* compute_word, or the same reading made before of the same crop of the photo */
+static int read_word(hw_ctx *ctx, const hw_layout *l, int k, int variant, double penalty, hw_word_reading *out,
+                     double *evidence)
+{
+#ifdef HW_KEPT_READINGS
+    if (ctx->kept_capacity) {
+        const double *quad = l->quads + ((size_t)variant * l->count + k) * 8;
+        const uint64_t key = kept_key(quad, l->fill, penalty);
+        memset(out, 0, sizeof *out);
+        if (kept_get(ctx, key, out, evidence)) {
+            hw_crop image;
+            word_crop(l, k, variant, &image);
+            hw_word_crop_put(&out->image, &image, quad);
+            return 0;
+        }
+        if (compute_word(ctx, l, k, variant, penalty, out, evidence))
+            return HW_FAIL;
+        kept_put(ctx, key, out, *evidence);
+        return 0;
+    }
+#endif
+    return compute_word(ctx, l, k, variant, penalty, out, evidence);
 }
 
 /* ---------- probability of the best candidate, fusion of two readings ---------- */
@@ -350,9 +458,15 @@ static int seed_reading(hw_ctx *ctx, const hw_layout *l, const hw_word_reading *
     return hw_analyze(ctx, out->words, n, out->doubtful, min_seed_probability, &out->analysis);
 }
 
-/* the line number read on the crop of word k: the most probable number 1..count and its probability; 0 without ink */
-static int number_of(hw_ctx *ctx, const hw_layout *l, int k, int *value, double *probability)
+/* the line number read on the crop of a word: the most probable number 1..count (0 without ink) and its probability */
+typedef struct {
+    double probability;
+    int value;
+} line_number;
+
+static int number_of(hw_ctx *ctx, const hw_layout *l, int k, line_number *out)
 {
+    memset(out, 0, sizeof *out);
     hw_crop crop;
     hw_line_memo *m;
     if (crop_memo(ctx, l, k, 0, &crop, &m))
@@ -369,29 +483,25 @@ static int number_of(hw_ctx *ctx, const hw_layout *l, int k, int *value, double 
     for (int i = 1; i < count; i++)
         if (p[i] > p[best])
             best = i;
-    *value = best + 1;
-    *probability = p[best];
-    return 1;
+    out->value = best + 1;
+    out->probability = p[best];
+    return 0;
 }
 
 /* the index of the order fixed by the line numbers (numbers of probability >= number_probability, at least
-   min_number_votes votes and none for another order), -1 if none, -2 on error */
-static int numbered_order(hw_ctx *ctx, const hw_layout *l)
+   min_number_votes votes and none for another order), -1 if none */
+static int numbered_order(hw_ctx *ctx, const hw_layout *l, const line_number *number)
 {
     const hw_settings *s = ctx->s;
     int votes[3] = {0, 0, 0};
     for (int k = 0; k < l->count; k++) {
-        int value = 0;
-        double p = 0;
-        const int found = number_of(ctx, l, k, &value, &p);
-        if (found < 0)
-            return -2;
+        const int value = number[k].value;
         int positions[3], same = 1;
         for (int o = 0; o < l->orders.n; o++) {
             positions[o] = find(l->orders.order[o], l->count, k) + 1;
             same &= positions[o] == positions[0];
         }
-        if (!found || p < s->number_probability || same)
+        if (!value || number[k].probability < s->number_probability || same)
             continue;
         for (int o = 0; o < l->orders.n; o++)
             votes[o] += positions[o] == value;
@@ -489,12 +599,14 @@ static int read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probabil
     const int count = l->count;
     hw_word_reading *words = hw_take(&ctx->search, (size_t)count * sizeof(hw_word_reading));
     double *evidence = hw_take(&ctx->search, (size_t)count * sizeof(double));
-    if (!words || !evidence)
+    /* several orders: the line numbers, read with the words, when the outputs of their crops are in the memo */
+    line_number *number = l->orders.n > 1 ? hw_take(&ctx->search, (size_t)count * sizeof(line_number)) : NULL;
+    if (!words || !evidence || (l->orders.n > 1 && !number))
         return HW_FAIL;
     double penalty = s->abbreviation_penalty;
     for (int k = 0; k < count; k++) {
         stage_word(ctx, "words", k + 1, count);
-        if (read_word(ctx, l, k, 0, penalty, &words[k], &evidence[k]))
+        if (read_word(ctx, l, k, 0, penalty, &words[k], &evidence[k]) || (number && number_of(ctx, l, k, &number[k])))
             return HW_FAIL;
         if (ctx->event)
             ctx->event(ctx->user, HW_EVENT_WORD, l, k, &words[k]);
@@ -634,9 +746,7 @@ static int read_layout(hw_ctx *ctx, const hw_layout *l, double min_seed_probabil
         any |= readings[o].analysis.status != 0;
     if (any) {
         stage_word(ctx, "order", -1, -1);
-        const int o = numbered_order(ctx, l);
-        if (o == -2)
-            return HW_FAIL;
+        const int o = numbered_order(ctx, l, number);
         if (o >= 0) {
             *out = readings[o];
             in_order(words, out);

@@ -385,6 +385,22 @@ void haller_set_fingerprint(haller_ctx *ctx, haller_fingerprint_fn fn, void *use
     ctx->fingerprint_user = user;
 }
 
+#ifdef HW_KEPT_READINGS
+size_t haller_reading_size(void)
+{
+    return sizeof(hw_kept_reading);
+}
+
+void haller_set_readings(haller_ctx *ctx, void *memory, size_t size)
+{
+    if (!ctx)
+        return;
+    const size_t n = memory && !((uintptr_t)memory & 7) ? size / sizeof(hw_kept_reading) : 0;
+    ctx->readings = n ? memory : NULL;
+    ctx->readings_n = n < 1024 ? (int)n : 1024;
+}
+#endif
+
 /* the start of each part of the block of a reading: the cache (and the memory of a review), the work of one call,
    the copy of the photo followed by its objects */
 #define SCRATCH_AT MEMO_BYTES
@@ -667,6 +683,12 @@ void haller_wipe(haller_ctx *ctx)
     fprintf(stderr, "READER %ld %ld\n", ctx->hw.reader_runs, ctx->hw.reader_columns);
     stat_total = stat_total_nomemo = 0;
     stat_print(ctx);
+#endif
+#ifdef HW_KEPT_READINGS
+    if (ctx->readings) {
+        memset(ctx->readings, 0, (size_t)ctx->readings_n * sizeof(hw_kept_reading));
+        __asm__ __volatile__("" : : "r"(ctx->readings) : "memory");
+    }
 #endif
     clear_part(ctx, 0, ctx->marks.memo);
     clear_part(ctx, 1, ctx->marks.scratch);
@@ -997,6 +1019,10 @@ static int start_reading(haller_ctx *ctx, const uint8_t *rows, hw_rowsrc *src, i
     (void)src;
     if (hw_ctx_photo(&ctx->hw, rows, width, height))
         return HALLER_ERR_MEMORY;
+#endif
+#ifdef HW_KEPT_READINGS
+    ctx->hw.kept = ctx->readings;
+    ctx->hw.kept_capacity = ctx->readings_n;
 #endif
     ctx->hw.fingerprint = ctx->fingerprint;
     ctx->hw.fingerprint_user = ctx->fingerprint_user;

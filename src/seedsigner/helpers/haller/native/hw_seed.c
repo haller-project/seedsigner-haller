@@ -32,9 +32,12 @@ static int guard(hw_ctx *ctx, hw_seed_reading *r)
 static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
 {
     const hw_settings *s = ctx->s;
-    const int classes = ctx->e->classes;
     for (int k = 0; k < r->n; k++) {
         found[k] = 0;
+        /* counted when the word was read: the outputs of its crop have often left the memo since, and only one digit
+           asks for them again */
+        const int known = r->words[k].digits;
+        int digits = known - 1;
         hw_crop image;
         hw_word_crop_get(&r->words[k].image, &image);
         const hw_crop *c = &image;
@@ -43,47 +46,25 @@ static int word_roles(hw_ctx *ctx, const hw_seed_reading *r, uint8_t *found)
             continue;
         hw_line_memo *m;
         uint8_t *px;
-        if (hw_line_crop(ctx, c, 0, c->h, &px))
-            return HW_FAIL;
-        const int ink = hw_line_outputs(ctx, px, c->w, c->h, 0, &m);
-        hw_line_crop_done(ctx, c, px);
+        int ink = 1;
+        if (!known) {
+            if (hw_line_crop(ctx, c, 0, c->h, &px))
+                return HW_FAIL;
+            ink = hw_line_outputs(ctx, px, c->w, c->h, 0, &m);
+            hw_line_crop_done(ctx, c, px);
+        }
 #else
         if (!c->pixels || !c->w || !c->h)
             continue;
         hw_line_memo *m;
-        const int ink = hw_line_outputs(ctx, c->pixels, c->w, c->h, 0, &m);
+        const int ink = known ? 1 : hw_line_outputs(ctx, c->pixels, c->w, c->h, 0, &m);
 #endif
         if (ink < 0)
             return HW_FAIL;
         if (!ink)
             continue;
-        /* the best class at each frame (space merged into the blank), repeats and blanks collapsed: the free reading */
-        hw_arena a = hw_scratch(ctx);
-        float *lp = hw_take(&a, (size_t)HW_NUM_CLASSES * m->frames * sizeof(float));
-        int *text = hw_take(&a, (size_t)(m->frames + 1) * sizeof(int));
-        if (a.failed)
+        if (!known && hw_free_digits(ctx, m, &digits))
             return HW_FAIL;
-        if (classes == HW_NUM_CLASSES)
-            memcpy(lp, m->log_probs, (size_t)HW_NUM_CLASSES * m->frames * sizeof(float));
-        else
-            hw_merge_space(m->log_probs, classes, m->frames, lp);
-        int n = 0, previous = -1;
-        for (int t = 0; t < m->frames; t++) {
-            int best = 0;
-            for (int cl = 1; cl < HW_NUM_CLASSES; cl++)
-                if (lp[(size_t)cl * m->frames + t] > lp[(size_t)best * m->frames + t])
-                    best = cl;
-            if (best != previous && best > 0)
-                text[n++] = best;
-            previous = best;
-        }
-        int first_letter = -1, digits = 0;
-        for (int i = 0; i < n && first_letter < 0; i++)
-            if (text[i] < HW_FIRST_DIGIT)
-                first_letter = i;
-        if (first_letter >= 0)
-            for (int i = first_letter; i < n; i++)
-                digits += text[i] >= HW_FIRST_DIGIT;
         if (digits >= s->digit_words) {
             found[k] = 1;
         } else if (digits >= 1) {

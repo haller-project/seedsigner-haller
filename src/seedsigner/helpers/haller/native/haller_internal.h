@@ -28,6 +28,10 @@ struct haller_ctx {
     void *user;
     haller_fingerprint_fn fingerprint;   /* of the host (haller_set_fingerprint) */
     void *fingerprint_user;
+#ifdef HW_KEPT_READINGS
+    hw_kept_reading *readings;    /* of the host (haller_set_readings), or NULL */
+    int readings_n;
+#endif
     haller_progress progress;
     int64_t reported;             /* time of the last call (microseconds, monotonic) */
     int attempts, documents;

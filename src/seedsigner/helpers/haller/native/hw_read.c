@@ -162,6 +162,9 @@ int hw_ctx_photo(hw_ctx *ctx, const uint8_t *photo, int pw, int ph)
     ctx->analysis_keep = 0;
 #endif
     ctx->tried_lines = 0;
+#ifdef HW_KEPT_READINGS
+    ctx->nkept = 0;   /* readings of another photo */
+#endif
     ctx->fill = 0;
     ctx->nboxes = 0;
     ctx->det_boxes = 0;
@@ -586,6 +589,28 @@ static const float *merged_space(hw_ctx *ctx, hw_arena *a, const hw_line_memo *m
     if (out)
         hw_merge_space(m->log_probs, ctx->e->classes, m->frames, out);
     return out;
+}
+
+int hw_free_digits(hw_ctx *ctx, const hw_line_memo *m, int *digits)
+{
+    hw_arena a = hw_scratch(ctx);
+    const float *lp = merged_space(ctx, &a, m);
+    if (!lp)
+        return -1;
+    int previous = -1, letter = 0;
+    *digits = 0;
+    for (int t = 0; t < m->frames; t++) {
+        int best = 0;
+        for (int c = 1; c < HW_NUM_CLASSES; c++)
+            if (lp[(size_t)c * m->frames + t] > lp[(size_t)best * m->frames + t])
+                best = c;
+        if (best != previous && best > 0) {
+            letter |= best < HW_FIRST_DIGIT;
+            *digits += letter && best >= HW_FIRST_DIGIT;
+        }
+        previous = best;
+    }
+    return 0;
 }
 
 int hw_free_reading_of(hw_ctx *ctx, const hw_line_memo *m, double *out)

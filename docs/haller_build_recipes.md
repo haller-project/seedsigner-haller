@@ -210,18 +210,19 @@ as its second and third arguments) and stops if the engine has no vector path
 (an engine older than this release). The image is in
 `/tmp/builder/build/WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_43/`; the build prints
 the `esptool` command that flashes it. The firmware of this recipe read the 16
-demonstration pages with the same status and number of words as x86, in 5.24 s
-per page on average.
+demonstration pages with the same status and number of words as x86, in 5.17 s
+per page on average (5.24 s with the engine of release 0.8.7-haller.1).
 
 Up to release 0.8.7-haller.1, the vector code of the engine could read a
 stale value on this chip (measured on revision v3.2): an ordinary load that
 closely follows a vector store can return what the memory held before the
 store. Some outputs of the reader network then differ from those of x86. In
-repeated readings of the 16 demonstration pages, internal values differed on
-some pages, and no word, status, fingerprint or Word Check Code changed; this
-is no bound for other pages. How often it happens depends on the compiled
-image. The engine now reads these values through registers. A firmware built
-from an earlier version should be built again.
+repeated readings of the 16 demonstration pages, with one FreeRTOS setting
+changed to make the fault frequent, internal values differed on four pages, and
+no word, status, fingerprint or Word Check Code changed; this is no bound for
+other pages. How often it happens depends on the compiled image. The engine now
+reads these values through registers. A firmware built from an earlier version
+should be built again.
 
 What can be compared without a board: the weights blob of the board,
 `haller_pie.bin` (the blob plus the reordered weights of the vector path,
